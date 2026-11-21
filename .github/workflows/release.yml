@@ -82,6 +82,10 @@ jobs:
       # not type-check the tests, nothing on the release path does.
       - run: npm run typecheck:test
       - run: npm test
+      # npm trusted publishing (OIDC): the package trusts this workflow, so no
+      # long-lived token is needed. It needs npm >= 11.5.1 (Node 22 ships 10.x);
+      # NPM_TOKEN stays as the fallback when no trusted publisher is configured.
+      - run: npm install -g npm@^11.5.1
       - run: npm publish --provenance --access public
         env: { NODE_AUTH_TOKEN: '${{ secrets.NPM_TOKEN }}' }
 
@@ -123,6 +127,7 @@ jobs:
           echo "senddart@${VERSION} not visible on npm after 5m" >&2; exit 1
       - run: npm install
       - run: npm test
+      - run: npm install -g npm@^11.5.1 # trusted publishing, as in npm-sdk
       - run: npm publish --provenance --access public
         env: { NODE_AUTH_TOKEN: '${{ secrets.NPM_TOKEN }}' }
 
