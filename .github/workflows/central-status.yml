@@ -1,0 +1,33 @@
+name: Maven Central deployment status
+
+# Prints the state and any validation/publishing errors of Maven Central
+# deployments (the Central Publisher API), using the same credentials as the
+# release workflow. Nothing secret is printed: only the API's status JSON.
+#   gh workflow run central-status.yml --repo shekhu10/senddart-sdks -f ids="id1 id2"
+on:
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: Space-separated deployment ids (from the release log)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Query each deployment
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          IDS: ${{ inputs.ids }}
+        run: |
+          TOKEN=$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 -w0)
+          echo "::add-mask::$TOKEN"
+          for id in $IDS; do
+            echo "=== deployment $id"
+            curl -sS -X POST "https://central.sonatype.com/api/v1/publisher/status?id=${id}" \
+              -H "Authorization: Bearer ${TOKEN}" | jq '{deploymentState, deploymentName, purls, errors}'
+          done
