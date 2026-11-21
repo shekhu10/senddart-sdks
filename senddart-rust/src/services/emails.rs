@@ -12,6 +12,7 @@ use crate::services::email_types::{
     AttachmentMeta, BatchEmailOptions, CreateEmailResponse, Email, EmailSource,
     ForwardReceivedEmailOptions, ReceivedAttachment, ReceivedEmail, ReceivingAddressStats,
     ReplyReceivedEmailOptions, SendEmailBatchResponse, SendEmailOptions, SentEmailListItem,
+    UpdateReceivedEmailOptions,
 };
 use crate::types::{ListResponse, ObjectAck, PaginationParams, RemovedResponse, Result};
 
@@ -30,6 +31,11 @@ pub const FOLDER_SCHEDULED: &str = "scheduled";
 
 /// The `failed` mailbox folder — see [`FOLDER_OUTBOX`] for the legal set.
 pub const FOLDER_FAILED: &str = "failed";
+
+/// The one legal [`ListEmailsParams::with_campaign_scope`] value: one-off
+/// sends only, excluding campaign mail. Any other value is a
+/// `422 validation_error`.
+pub const CAMPAIGN_SCOPE_DIRECT: &str = "direct";
 
 /// Params for `emails.list_filtered`: cursor pagination plus optional
 /// server-side source filters.
@@ -55,12 +61,34 @@ pub struct ListEmailsParams {
     /// `opened`. Matched case-insensitively against the same value reads
     /// expose as `last_event`.
     pub status: Option<String>,
+    /// Any of these statuses (`bounced`, `canceled`, `clicked`, `complained`,
+    /// `delivered`, `delivery_delayed`, `failed`, `opened`, `queued`,
+    /// `replied`, `scheduled`, `sent`, `suppressed`); merged with `status`.
+    /// Sent comma-separated; an unknown value is a `422`.
+    pub statuses: Option<Vec<String>>,
+    /// Only emails sent with this API key.
+    pub api_key_id: Option<String>,
     /// Free-text search across recipients, subject, and sender.
     pub search: Option<String>,
+    /// Resend's name for `search`; set one of them.
+    pub query: Option<String>,
     /// Mailbox folder: [`FOLDER_OUTBOX`], [`FOLDER_SENT`],
     /// [`FOLDER_SCHEDULED`], or [`FOLDER_FAILED`]. Any other value is a
     /// `422 validation_error`.
     pub folder: Option<String>,
+    /// Only emails that reached this engagement: `delivered`, `opened`,
+    /// `clicked`, `replied`, `bounced` or `complained`. Any other value is a
+    /// `422 validation_error`.
+    pub engagement: Option<String>,
+    /// [`CAMPAIGN_SCOPE_DIRECT`] keeps one-off sends only (no campaign mail).
+    pub campaign_scope: Option<String>,
+    /// Only emails created at or after this ISO 8601 date-time (e.g.
+    /// `2026-01-31T00:00:00Z`). Named `created_*` because `after`/`before`
+    /// are the page cursors. Must be earlier than `created_before`; a
+    /// malformed value is a `422`.
+    pub created_after: Option<String>,
+    /// Only emails created before this ISO 8601 date-time.
+    pub created_before: Option<String>,
 }
 
 impl ListEmailsParams {
@@ -115,11 +143,54 @@ impl ListEmailsParams {
         self
     }
 
+    /// Any of these statuses (merged with `status`).
+    pub fn with_statuses(mut self, statuses: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.statuses = Some(statuses.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Only emails sent with this API key.
+    pub fn with_api_key_id(mut self, api_key_id: impl Into<String>) -> Self {
+        self.api_key_id = Some(api_key_id.into());
+        self
+    }
+
+    /// Resend's name for [`with_search`](Self::with_search).
+    pub fn with_query(mut self, query: impl Into<String>) -> Self {
+        self.query = Some(query.into());
+        self
+    }
+
     /// Mailbox folder: [`FOLDER_OUTBOX`], [`FOLDER_SENT`],
     /// [`FOLDER_SCHEDULED`], or [`FOLDER_FAILED`]. Any other value is a
     /// `422 validation_error`.
     pub fn with_folder(mut self, folder: impl Into<String>) -> Self {
         self.folder = Some(folder.into());
+        self
+    }
+
+    /// Only emails that reached this engagement (`delivered`, `opened`,
+    /// `clicked`, `replied`, `bounced`, `complained`).
+    pub fn with_engagement(mut self, engagement: impl Into<String>) -> Self {
+        self.engagement = Some(engagement.into());
+        self
+    }
+
+    /// [`CAMPAIGN_SCOPE_DIRECT`]: one-off sends only.
+    pub fn with_campaign_scope(mut self, campaign_scope: impl Into<String>) -> Self {
+        self.campaign_scope = Some(campaign_scope.into());
+        self
+    }
+
+    /// Only emails created at or after this ISO 8601 date-time.
+    pub fn with_created_after(mut self, created_after: impl Into<String>) -> Self {
+        self.created_after = Some(created_after.into());
+        self
+    }
+
+    /// Only emails created before this ISO 8601 date-time.
+    pub fn with_created_before(mut self, created_before: impl Into<String>) -> Self {
+        self.created_before = Some(created_before.into());
         self
     }
 
@@ -149,11 +220,34 @@ impl ListEmailsParams {
         if let Some(status) = &self.status {
             q.push(("status", status.clone()));
         }
+        if let Some(statuses) = &self.statuses {
+            if !statuses.is_empty() {
+                q.push(("statuses", statuses.join(",")));
+            }
+        }
+        if let Some(api_key_id) = &self.api_key_id {
+            q.push(("api_key_id", api_key_id.clone()));
+        }
         if let Some(search) = &self.search {
             q.push(("search", search.clone()));
         }
+        if let Some(query) = &self.query {
+            q.push(("query", query.clone()));
+        }
         if let Some(folder) = &self.folder {
             q.push(("folder", folder.clone()));
+        }
+        if let Some(engagement) = &self.engagement {
+            q.push(("engagement", engagement.clone()));
+        }
+        if let Some(campaign_scope) = &self.campaign_scope {
+            q.push(("campaign_scope", campaign_scope.clone()));
+        }
+        if let Some(created_after) = &self.created_after {
+            q.push(("created_after", created_after.clone()));
+        }
+        if let Some(created_before) = &self.created_before {
+            q.push(("created_before", created_before.clone()));
         }
         q
     }
@@ -169,6 +263,14 @@ pub struct ListReceivedEmailsParams {
     /// Only messages received for this address (matches the `received_for`
     /// recipients).
     pub received_for: Option<String>,
+    /// Matches sender, recipients and subject.
+    pub search: Option<String>,
+    /// Resend's name for `search`; set one of them.
+    pub query: Option<String>,
+    /// ISO 8601; a malformed value is a `422`.
+    pub created_after: Option<String>,
+    /// ISO 8601; a malformed value is a `422`.
+    pub created_before: Option<String>,
 }
 
 impl ListReceivedEmailsParams {
@@ -196,6 +298,26 @@ impl ListReceivedEmailsParams {
         self
     }
 
+    pub fn with_search(mut self, search: impl Into<String>) -> Self {
+        self.search = Some(search.into());
+        self
+    }
+
+    pub fn with_query(mut self, query: impl Into<String>) -> Self {
+        self.query = Some(query.into());
+        self
+    }
+
+    pub fn with_created_after(mut self, created_after: impl Into<String>) -> Self {
+        self.created_after = Some(created_after.into());
+        self
+    }
+
+    pub fn with_created_before(mut self, created_before: impl Into<String>) -> Self {
+        self.created_before = Some(created_before.into());
+        self
+    }
+
     fn to_query(&self) -> Vec<(&'static str, String)> {
         let mut q = Vec::new();
         if let Some(limit) = self.limit {
@@ -209,6 +331,16 @@ impl ListReceivedEmailsParams {
         }
         if let Some(received_for) = &self.received_for {
             q.push(("received_for", received_for.clone()));
+        }
+        for (key, value) in [
+            ("search", &self.search),
+            ("query", &self.query),
+            ("created_after", &self.created_after),
+            ("created_before", &self.created_before),
+        ] {
+            if let Some(v) = value {
+                q.push((key, v.clone()));
+            }
         }
         q
     }
@@ -257,6 +389,20 @@ impl ReceivingSvc {
         let path = format!("/emails/receiving/{}", seg(email_id));
         self.config
             .send(self.config.request(Method::GET, &path))
+            .await
+    }
+
+    /// Mark a received email read or unread (write scope). Returns the full
+    /// [`ReceivedEmail`] with `read` / `read_at` updated. Read state is
+    /// account-wide. `PATCH /emails/receiving/:id`
+    pub async fn update(
+        &self,
+        email_id: &str,
+        options: UpdateReceivedEmailOptions,
+    ) -> Result<ReceivedEmail> {
+        let path = format!("/emails/receiving/{}", seg(email_id));
+        self.config
+            .send(self.config.request(Method::PATCH, &path).json(&options))
             .await
     }
 
@@ -389,7 +535,7 @@ impl ReceivingSvc {
 /// `senddart.emails`.
 #[derive(Clone, Debug)]
 pub struct EmailsSvc {
-    config: Arc<Config>,
+    pub(crate) config: Arc<Config>,
     /// Inbound email sub-resource.
     pub receiving: ReceivingSvc,
 }

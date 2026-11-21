@@ -1174,23 +1174,35 @@ test('api-keys list forwards pagination flags', async () => {
   ]);
 });
 
-test('api-keys exposes list only — create/update/delete are dashboard-only', async () => {
-  // Key lifecycle needs a signed-in dashboard session, so the CLI ships no
-  // subcommand for it: a leaked key cannot mint a replacement or widen its own
-  // scope from a terminal. Unknown subcommands must fail without calling the SDK.
+test('api-keys create / update / delete map to the SDK (full-access keys only, D3)', async () => {
+  // Decision D3: a full-access key may now create, re-scope and revoke keys;
+  // a sending-only key is refused server-side with 401 restricted_api_key.
+  const created = lastCall(await runCli(['api-keys', 'create', '--name', 'CI', '--permission', 'sending_access', '--domain-id', 'd1,d2']));
+  assert.deepEqual([created.resource, created.method, created.args], [
+    'apiKeys', 'create', [{ name: 'CI', permission: 'sending_access', domain_ids: ['d1', 'd2'] }],
+  ]);
+  const updated = lastCall(await runCli(['api-keys', 'update', 'key_1', '--name', 'CI 2', '--all-domains']));
+  assert.deepEqual([updated.resource, updated.method, updated.args], [
+    'apiKeys', 'update', ['key_1', { name: 'CI 2', domain_ids: null }],
+  ]);
+  const removed = lastCall(await runCli(['api-keys', 'delete', 'key_1']));
+  assert.deepEqual([removed.resource, removed.method, removed.args], ['apiKeys', 'remove', ['key_1']]);
+
+  // Usage errors stay local: no SDK call.
   for (const argv of [
-    ['api-keys', 'create', '--name', 'CI'],
-    ['api-keys', 'update', 'key_1', '--name', 'CI'],
-    ['api-keys', 'delete', 'key_1'],
+    ['api-keys', 'create'],
+    ['api-keys', 'update', 'key_1'],
+    ['api-keys', 'update', 'key_1', '--domain-id', 'd1', '--all-domains'],
   ]) {
     const r = await runCli(argv);
-    assert.equal(r.exitCode, 1, `expected ${argv[1]} to be rejected`);
+    assert.equal(r.exitCode, 1, `expected ${argv.join(' ')} to be rejected`);
     assert.equal(r.calls.length, 0);
   }
 
   const help = await runCli(['api-keys', '--help']);
-  assert.match(help.out, /list/);
-  assert.doesNotMatch(help.out, /^\s*(create|update|delete)\b/m);
+  assert.match(help.out, /^\s*(create|update|delete|list)\b/m);
+  assert.match(help.out, /full-access/);
+  assert.doesNotMatch(help.out, /dashboard/);
 });
 
 test('domains records-csv writes the CSV, defaulting to <id>-dns-records.csv', async () => {

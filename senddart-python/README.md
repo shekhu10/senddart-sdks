@@ -138,6 +138,48 @@ except senddart.SendDartError as e:
     print(e.sent_count)
 ```
 
+A key without the scope a call needs answers `401 restricted_api_key` (for
+example a sending-only key calling `ApiKeys.create`). Inbox refusals also carry
+a machine `code` in `e.body["code"]` (e.g. `receiving_choice_required`).
+
+Enabling an automation whose contacts have waited more than an hour while it
+was off answers `409 waiting_enrollments` (never retried). `e.waiting` is how
+many contacts are waiting and `e.oldest` the oldest due time; repeat the update
+with `on_waiting`:
+
+```python
+try:
+    senddart.Automations.update(automation_id, {"status": "enabled"})
+except senddart.SendDartError as e:
+    if e.name != "waiting_enrollments":
+        raise
+    print(e.waiting, e.oldest)     # 12 '2026-11-20T08:00:00.000Z'
+    senddart.Automations.update(automation_id, {"status": "enabled", "on_waiting": "resume"})
+    # or "skip_waiting": skip them and enable for new contacts only
+```
+
+### Response headers and rate limits
+
+Methods keep returning the parsed body. The status code and headers of the
+most recent response are on `senddart.last_response()`, with header names
+lower-cased and the `RateLimit-Limit` / `RateLimit-Remaining` /
+`RateLimit-Reset` / `Retry-After` headers parsed into a `senddart.RateLimit`:
+
+```python
+senddart.Emails.send(params)
+info = senddart.last_response()
+print(info.status_code, info.header("ratelimit-remaining"))
+limits = info.rate_limit          # RateLimit(limit=10, remaining=9, reset=1, retry_after=None)
+if limits.remaining == 0:
+    time.sleep(limits.reset or 1)
+```
+
+`last_response()` is thread-local — each thread sees its own latest call — so
+read it straight after the call it describes. It is `None` before the first
+call and after a call that got no HTTP response (network error, timeout,
+missing API key). A raised `SendDartError` carries the same data on
+`e.headers` and `e.rate_limit`, which is most useful on a 429.
+
 ## The domain-first model
 
 SendDart is DOMAIN-FIRST: each of your verified sending domains has its own
@@ -160,7 +202,9 @@ Each resource is a class with methods following a consistent
 `Emails` (with nested `Emails.Receiving`), `Batch`,
 `Domains`, `Audiences`, `Contacts`, `ContactProperties`, `Campaigns`,
 `Segments`, `Topics`, `Templates`, `Automations`, `Webhooks`, `Events`,
-`ApiKeys` (list only — see below), `Logs`, `Polls`.
+`ApiKeys`, `Logs`, `Polls`, `Account`, `Inboxes` (with nested
+`Inboxes.Labels`, `Inboxes.Threads`, `Inboxes.Drafts`, `Inboxes.Agent`),
+`Suppressions`, `Usage`.
 
 ```python
 # Emails
@@ -168,17 +212,28 @@ senddart.Emails.send(params)
 senddart.Emails.list({"limit": 20, "after": cursor})   # cursor pagination
 senddart.Emails.list({"status": "bounced", "search": "acme.com"})  # filters
 senddart.Emails.list({"folder": "sent"})  # outbox / sent / scheduled / failed — any other value 422s
+senddart.Emails.list({
+    "engagement": "opened",                   # delivered / opened / clicked / replied / bounced / complained
+    "campaign_scope": "direct",               # one-off sends only, no campaign mail
+    "created_after": "2026-01-01T00:00:00Z",  # ISO 8601 range (after/before are the cursors)
+    "created_before": "2026-01-31T00:00:00Z",
+})
+senddart.Emails.list({"statuses": ["bounced", "failed"], "api_key_id": "41", "query": "acme"})
 senddart.Emails.get(email_id)
 senddart.Emails.update(email_id, {"scheduled_at": "2026-08-01T09:00:00Z"})  # reschedule
 senddart.Emails.cancel(email_id)
 senddart.Emails.sources()                # per-campaign/automation send metrics
+senddart.Emails.metrics({"start_date": "2026-11-01", "end_date": "2026-11-21", "dimensions": ["period", "domain"]})
+senddart.Emails.share(email_id)          # public read-only link, valid 48 h
 senddart.Emails.list_attachments(email_id)
 senddart.Emails.get_attachment(email_id, attachment_id)
 
 # Inbound email
 senddart.Emails.Receiving.list()
+senddart.Emails.Receiving.list({"query": "invoice", "created_after": "2026-11-01T00:00:00Z"})
 senddart.Emails.Receiving.list_addresses()    # per-address inbound stats
 senddart.Emails.Receiving.get(email_id)
+senddart.Emails.Receiving.update(email_id, {"read": True})   # mark read / unread
 senddart.Emails.Receiving.list_attachments(email_id)
 senddart.Emails.Receiving.get_attachment(email_id, attachment_id)  # -> bytes
 senddart.Emails.Receiving.get_raw(email_id)                            # -> bytes (RFC822)
@@ -186,15 +241,17 @@ senddart.Emails.Receiving.forward(email_id, {"from": "me@yourdomain.com", "to": 
 senddart.Emails.Receiving.reply(email_id, {"from": "me@yourdomain.com", "html": "<p>Thanks!</p>"})
 senddart.Emails.Receiving.remove(email_id)
 
-# Domains (incl. claiming a domain verified elsewhere + one-click DNS)
+# Domains (incl. claiming a domain verified elsewhere)
 senddart.Domains.create({"name": "yourdomain.com"})
 senddart.Domains.verify(domain_id)
 senddart.Domains.claim({"name": "yourdomain.com"})
 senddart.Domains.verify_claim(domain_id)
-senddart.Domains.detect_dns(domain_id)
-senddart.Domains.apply_cloudflare_dns(domain_id, {"token": cf_token})
 senddart.Domains.mx_check("yourdomain.com")   # live MX lookup
 senddart.Domains.records_csv(domain_id)       # -> bytes (text/csv)
+# Deprecated: detect_dns, apply_cloudflare_dns, apply_godaddy_dns and
+# apply_namecheap_dns raise a DeprecationWarning. Automatic DNS setup was retired
+# on 2026-10-15 and the API answers 410 dns_setup_disabled — add the records from
+# Domains.get / Domains.records_csv at your DNS provider. Removed in 2.0.
 
 # Contacts (domain-first)
 senddart.Contacts.create({"domain": "yourdomain.com", "email": "user@example.com", "first_name": "Ada"})
@@ -208,6 +265,12 @@ senddart.Contacts.batch({"audience_id": aud_id, "contacts": [{"email": "a@b.com"
 senddart.Contacts.batch({"domain": "yourdomain.com", "contacts": [{"email": "a@b.com"}]})
 senddart.Contacts.import_csv({"audience_id": aud_id, "csv": "email,company\na@b.com,Acme"})
 senddart.Contacts.create_import_upload({"audience_id": aud_id, "filename": "big.csv", "size": 90_000_000})
+# After the PUT: check the file before importing it (read-only)
+senddart.Contacts.preview_import({"audience_id": aud_id, "storage_key": storage_key})
+# Map columns yourself (one column must be email): preview and import take `mapping`
+mapping = {"E-mail": "email", "Given name": "first_name", "Notes": "ignore", "Company": "company"}
+senddart.Contacts.preview_import({"audience_id": aud_id, "storage_key": storage_key, "mapping": mapping})
+senddart.Contacts.import_csv({"audience_id": aud_id, "storage_key": storage_key, "mapping": mapping})
 senddart.Contacts.add_to_segment(contact_id, segment_id)
 senddart.Contacts.list_segments(contact_id)
 senddart.Contacts.update_topics(contact_id, {"topics": [{"id": topic_id, "subscription": "opt_in"}]})
@@ -220,10 +283,31 @@ senddart.Campaigns.create({"domain": "yourdomain.com", "from": sender, "subject"
 senddart.Campaigns.send(campaign_id, {"scheduled_at": "tomorrow at 9am"})
 senddart.Campaigns.stats(campaign_id)
 senddart.Campaigns.engagement(campaign_id)   # who opened / clicked / replied
+senddart.Campaigns.recipients(campaign_id, {"type": "clicked", "limit": 50})  # page with after=<last id>
+senddart.Campaigns.clicked_links(campaign_id, {"limit": 10})                  # most-clicked first
 senddart.Campaigns.ab(campaign_id)
+senddart.Campaigns.update(campaign_id, {"name": "Spring launch"})  # rename works in any status; other fields are draft-only
+senddart.Campaigns.duplicate(campaign_id)                     # new draft copy
+senddart.Campaigns.test(campaign_id, {"to": ["me@yourdomain.com"]})  # 1-5 addresses, subject gets "[Test] "
+senddart.Campaigns.save_as_template(campaign_id)              # new draft template
+senddart.Campaigns.continue_sending(campaign_id)              # resume a paused campaign
+senddart.Campaigns.batches(campaign_id)                       # daily-batch progress
+bounced = senddart.Campaigns.bounced_contacts(campaign_id)    # {"count", "sample", "version"}
+senddart.Campaigns.remove_bounced_contacts(campaign_id, {"version": bounced["version"]})
+followup = senddart.Campaigns.create_followup(campaign_id, {
+    "condition": "opened", "delay_days": 2, "delay_hours": 0, "html": "<p>One more thing…</p>",
+})
+senddart.Campaigns.get_followup(campaign_id, followup["id"])
+senddart.Campaigns.update_followup(campaign_id, followup["id"], {   # send the full body again
+    "condition": "opened", "delay_days": 3, "delay_hours": 0, "html": "<p>Last call</p>",
+    "resend_previously_sent": False,
+})
+senddart.Campaigns.remove_followup(campaign_id, followup["id"])   # cancels it
 senddart.Segments.create({"domain": "yourdomain.com", "name": "VIP", "filter": {"status": "subscribed"}})
 senddart.Segments.list({"domain": "yourdomain.com"})
 senddart.Segments.contacts(segment_id)   # preview who matches
+preview = senddart.Segments.move(segment_id, {"destination_id": other_id, "all": True, "preview": True})
+senddart.Segments.move(segment_id, {"destination_id": other_id, "all": True, "expected_count": preview["count"]})
 
 # Topics (domain-first)
 senddart.Topics.create({"domain": "yourdomain.com", "name": "Product updates", "default_subscription": "opt_in"})
@@ -233,14 +317,33 @@ senddart.Topics.list({"domain": "yourdomain.com"})
 senddart.Templates.create({"name": "Welcome", "subject": "Hi {{first_name}}", "html": html})
 senddart.Templates.duplicate(template_id)
 senddart.Templates.publish(template_id)
+senddart.Templates.list({"folder_id": "root"})   # or a folder id; rows carry folder_id
 senddart.Emails.send({"from": sender, "to": to, "template_id": tmpl_id, "variables": {"first_name": "Ada"}})
 
 # Audiences
 senddart.Audiences.list()
 senddart.Audiences.import_sheet(audience_id, {"url": sheet_url})
 
-# API keys (listing only — creating, re-scoping and revoking is dashboard-only)
-senddart.ApiKeys.list()
+# API keys (create / update / remove need a full-access key)
+senddart.ApiKeys.list()     # rows include total_uses and created_by
+key = senddart.ApiKeys.create({"name": "Production", "permission": "sending_access", "domain_ids": [domain_id]})
+key["token"]                # the secret, shown once
+senddart.ApiKeys.update(key["id"], {"name": "Production (EU)"})
+senddart.ApiKeys.remove(key["id"])
+
+# Suppressions
+senddart.Suppressions.create({"email": "someone@example.com"})
+senddart.Suppressions.list({"origin": "bounce", "search": "example.com"})
+senddart.Suppressions.get("someone@example.com")    # by id or address
+senddart.Suppressions.remove("someone@example.com")
+senddart.Suppressions.batch_add({"emails": ["a@example.com", "b@example.com"]})
+senddart.Suppressions.batch_remove({"ids": ["12"], "emails": ["b@example.com"]})
+
+# Usage meters and limits (limit None = unlimited)
+senddart.Usage.get()
+
+# Account the key belongs to (plan, status, timezone)
+senddart.Account.get()
 
 # Logs & Polls
 senddart.Logs.list({"limit": 100, "method": "POST", "status": 429})
@@ -249,16 +352,49 @@ senddart.Polls.list()
 senddart.Polls.get(email_id)
 ```
 
-### API keys are managed in the dashboard
+### Managing API keys
 
-`ApiKeys.list()` is the whole surface: the SDK deliberately exposes no method to
-create, re-scope or revoke a key. Key lifecycle belongs to a signed-in dashboard
-session, and the API enforces it — `POST /api-keys`, `PATCH /api-keys/:id` and
-`DELETE /api-keys/:id` answer `403 dashboard_only` to any API-key caller,
-whatever its permission. That is the point: a key that leaks cannot mint itself
-a replacement, widen its own access, or revoke the keys you would use to shut it
-off. Create and revoke keys at
-[senddart.com](https://www.senddart.com) instead.
+`ApiKeys.create`, `ApiKeys.update` and `ApiKeys.remove` work with a
+**full-access** key (or in the dashboard). A sending-only key is refused with
+`401 restricted_api_key`, so a leaked sending key cannot mint itself a
+full-access one. A domain restriction (`domain_id` / `domain_ids`) is only valid
+on a `sending_access` key; the secret `token` is returned once, by `create`.
+
+### Inboxes
+
+Shared inboxes: conversations (threads), their emails, labels, drafts and the
+AI agent settings. Path ids come first, in path order, then one params dict.
+
+```python
+inbox = senddart.Inboxes.create({"email_address": "support@yourdomain.com", "name": "Support"})
+senddart.Inboxes.list()
+senddart.Inboxes.update(inbox["id"], {"from_name": "Acme Support"})
+
+label = senddart.Inboxes.Labels.create(inbox["id"], {"name": "Billing", "color": "amber"})
+senddart.Inboxes.Labels.list(inbox["id"])
+
+threads = senddart.Inboxes.Threads.list(inbox["id"], {"folder": "inbox", "unread": True})
+senddart.Inboxes.Threads.search(inbox["id"], {"query": "refund", "from": "ada@example.com"})
+thread_id = threads["data"][0]["id"]
+senddart.Inboxes.Threads.update(inbox["id"], thread_id, {"read": True, "assignee": "me@yourdomain.com"})
+senddart.Inboxes.Threads.add_labels(inbox["id"], thread_id, {"labels": [label["id"]]})
+senddart.Inboxes.Threads.set_labels(inbox["id"], thread_id, {"labels": []})   # clear
+emails = senddart.Inboxes.Threads.list_emails(inbox["id"], thread_id)
+email_id = emails["data"][-1]["id"]
+senddart.Inboxes.Threads.reply(inbox["id"], thread_id, email_id, {"html": "<p>Done!</p>"},
+                               options={"idempotency_key": "reply-1"})
+senddart.Inboxes.Threads.forward(inbox["id"], thread_id, email_id, {"to": "billing@yourdomain.com"})
+
+draft = senddart.Inboxes.Drafts.create(inbox["id"], {"mode": "reply", "email_id": email_id, "html": "<p>Hi</p>"})
+senddart.Inboxes.Drafts.update(inbox["id"], draft["id"], {"subject": "Re: your order"})
+senddart.Inboxes.Drafts.send(inbox["id"], draft["id"])
+
+senddart.Inboxes.Agent.get(inbox["id"])
+senddart.Inboxes.Agent.update(inbox["id"], {"instructions": "Be brief.", "tone": {"length": 30}})
+```
+
+Replying, forwarding and sending a draft need a full-access key and honour
+`idempotency_key`.
 
 ### Automations & Events
 
@@ -287,12 +423,21 @@ senddart.Events.send({
 })
 senddart.Events.create({"name": "signup.completed", "schema": {"plan": "string"}})
 senddart.Events.update(event_id, {"schema": {"plan": "string", "seats": "number"}})
+senddart.Events.get("signup.completed")   # by id or by name
 
 # Inspect execution
-runs = senddart.Automations.runs(automation["id"], {"limit": 25, "status": "failed"})
+runs = senddart.Automations.runs(automation["id"], {
+    "limit": 25, "status": "running,failed", "created_after": "2026-11-01T00:00:00Z",
+})
 senddart.Automations.get_run(automation["id"], runs["data"][0]["id"])
+senddart.Automations.cancel_run(automation["id"], runs["data"][0]["id"])
 senddart.Automations.stop(automation["id"])
+senddart.Automations.duplicate(automation["id"])   # disabled copy
 ```
+
+`Automations.list` rows also carry `runs`, the automation's run count, and
+`status` may read `draining` while an automation being switched off finishes
+its in-flight runs.
 
 The step graph is edited while the automation is **disabled** —
 `add_step` / `update_step` / `delete_step` (and changing `domain`, `trigger` or
@@ -316,7 +461,27 @@ senddart.Webhooks.list()
 senddart.Webhooks.update(hook["id"], {"status": "disabled"})
 senddart.Webhooks.rotate(hook["id"])    # new secret, returned once
 senddart.Webhooks.test(hook["id"])
+
+# What the endpoint was sent, and redelivery
+events = senddart.Webhooks.list_events(hook["id"], {"status": "failed", "type": "email.bounced"})
+event_id = events["data"][0]["id"]
+senddart.Webhooks.get_event(hook["id"], event_id)            # with payload
+senddart.Webhooks.list_event_attempts(hook["id"], event_id)
+senddart.Webhooks.replay_event(hook["id"], event_id)
 ```
+
+Event names: `email.sent`, `email.delivered`, `email.delivery_delayed`,
+`email.bounced`, `email.complained`, `email.opened`, `email.clicked`,
+`email.failed`, `email.scheduled`, `email.suppressed`, `email.received`,
+`email.replied`, `email.unsubscribed`, `contact.created`, `contact.updated`,
+`contact.deleted`, `contact.topics.updated`, `domain.created`,
+`domain.updated`, `domain.deleted`, `suppression.added`,
+`suppression.removed`, `topic.created`, `topic.updated`, `topic.deleted`,
+`inbox.created`, `inbox.updated`, `inbox.deleted`, `inbox.email.received`,
+`inbox.email.sent`, `inbox.thread.created`, `inbox.thread.assigned`,
+`inbox.thread.unassigned`, `inbox.thread.folder.updated`,
+`inbox.thread.labels.updated`, `inbox.draft.created`, `inbox.draft.updated`,
+`inbox.draft.deleted` and `inbox.draft.sent`.
 
 Verify incoming deliveries locally (no HTTP request) — pass the EXACT raw
 request body string, the `svix-*` headers, and your signing secret:
@@ -340,6 +505,23 @@ page = senddart.Campaigns.list({"limit": 25})
 while page["has_more"]:
     page = senddart.Campaigns.list({"limit": 25, "after": page["data"][-1]["id"]})
 ```
+
+Or let `senddart.auto_paginate` do it: a generator that yields every item and
+fetches the next page (`limit=100` unless you set one) only as you iterate.
+Filters pass through; for lists that also take an id, wrap the call:
+
+```python
+for campaign in senddart.auto_paginate(senddart.Campaigns.list):
+    print(campaign["id"])
+
+for contact in senddart.auto_paginate(senddart.Contacts.list, {"domain": "yourdomain.com"}):
+    ...
+
+failed = senddart.auto_paginate(lambda p: senddart.Automations.runs(automation_id, p), {"status": "failed"})
+```
+
+It pages forward only (`before` raises `ValueError`); start part-way with your
+own `after`.
 
 Called with **no** pagination params, most list endpoints return the whole
 collection up to a 1,000-item ceiling (`Campaigns`, `Contacts`, `Segments`,

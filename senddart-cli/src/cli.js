@@ -21,6 +21,10 @@ const RESOURCES = [
   require('./commands/events'),
   require('./commands/logs'),
   require('./commands/polls'),
+  require('./commands/account'),
+  require('./commands/inboxes'),
+  require('./commands/suppressions'),
+  require('./commands/usage'),
 ];
 
 /**

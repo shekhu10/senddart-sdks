@@ -177,7 +177,7 @@ check_same('client: custom baseUrl', 'https://api.staging.senddart.com/emails/em
 $mb->emails->get('em_1');
 check('client: default base URL', str_starts_with($t->last()['url'], 'https://www.senddart.com/api/'));
 check('client: user-agent header present', in_array('User-Agent: senddart-php/' . \SendDart\SendDart::VERSION, $t->last()['headers'], true));
-check_same('client: version', '1.0.0', \SendDart\SendDart::VERSION);
+check_same('client: version', '1.1.0', \SendDart\SendDart::VERSION);
 
 // The API rejects a blank User-Agent with a 403 before authenticating, so every
 // request — JSON and raw/binary alike — must carry a non-empty one.

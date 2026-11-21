@@ -2,6 +2,32 @@
 
 const { collect, parseJson, clean, toInt, withPagination, pagination } = require('../helpers');
 
+/** Same rule and help text as `emails send --idempotency-key` (1-255 characters, server-validated). */
+const IDEMPOTENCY_KEY_HELP = 'idempotency key for safe retries (1-255 characters)';
+
+/** Flags shared by `campaigns followup-create` and `campaigns followup-update`. */
+function withFollowupFlags(cmd) {
+  return cmd
+    .requiredOption('--condition <condition>', "who gets it: 'delivered' | 'opened' | 'clicked' | 'replied'")
+    .requiredOption('--delay-days <n>', 'whole days to wait after the condition is met (0-7)')
+    .requiredOption('--delay-hours <n>', 'extra hours to wait (0-23)')
+    .requiredOption('--html <html>', 'follow-up HTML body')
+    .option('--subject <subject>', "subject line (default: the campaign's subject)")
+    .option('--auto-followup', 'keep sending to recipients who meet the condition later on');
+}
+
+/** Map the follow-up flags onto the API body. */
+function followupBody(opts) {
+  return clean({
+    condition: opts.condition,
+    delay_days: toInt(opts.delayDays, '--delay-days'),
+    delay_hours: toInt(opts.delayHours, '--delay-hours'),
+    html: opts.html,
+    subject: opts.subject,
+    auto_followup: opts.autoFollowup,
+  });
+}
+
 /** Flags shared by `campaigns create` and `campaigns update`. */
 function withCampaignBodyFlags(cmd) {
   return cmd
@@ -91,7 +117,7 @@ function register({ group, leaf, act }) {
 
   act(
     withCampaignBodyFlags(
-      leaf(campaigns, 'update <id>', 'Update a draft campaign')
+      leaf(campaigns, 'update <id>', 'Update a draft campaign (a --name-only rename works in any status)')
         .option('--domain <domain>', 're-target another sending domain (clears segment and topic)')
         .option('--from <from>', 'sender')
         .option('--subject <subject>', 'subject line')
@@ -145,9 +171,96 @@ function register({ group, leaf, act }) {
     ({ client, args: [id] }) => client.campaigns.ab(id),
   );
 
+  act(leaf(campaigns, 'duplicate <id>', 'Copy a campaign (any status) into a new draft'), ({ client, args: [id] }) =>
+    client.campaigns.duplicate(id),
+  );
+
+  act(
+    leaf(campaigns, 'test <id>', "Send the campaign's saved content as one [Test] email to up to 5 addresses")
+      .requiredOption('--to <address>', 'recipient (repeatable or comma-separated; max 5)', collect)
+      .option('--idempotency-key <key>', IDEMPOTENCY_KEY_HELP),
+    ({ client, opts, args: [id] }) =>
+      client.campaigns.test(
+        id,
+        { to: opts.to },
+        opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : undefined,
+      ),
+  );
+
+  act(
+    leaf(campaigns, 'save-template <id>', "Save a campaign's content as a new draft template"),
+    ({ client, args: [id] }) => client.campaigns.saveAsTemplate(id),
+  );
+
+  act(
+    leaf(campaigns, 'continue <id>', 'Resume a paused campaign once the server checks pass'),
+    ({ client, args: [id] }) => client.campaigns.continueSending(id),
+  );
+
+  act(
+    leaf(campaigns, 'bounced-contacts <id>', 'Audience contacts that bounced on this campaign (count, sample, version)'),
+    ({ client, args: [id] }) => client.campaigns.bouncedContacts(id),
+  );
+
+  act(
+    // `version` is positional: `--version` is the program's own flag.
+    leaf(
+      campaigns,
+      'remove-bounced-contacts <id> <version>',
+      "Delete the bounced contacts from the campaign's audience (<version> = the one `campaigns bounced-contacts` printed)",
+    ),
+    ({ client, args: [id, version] }) => client.campaigns.removeBouncedContacts(id, { version }),
+  );
+
+  act(leaf(campaigns, 'batches <id>', 'Daily-batch send progress'), ({ client, args: [id] }) =>
+    client.campaigns.batches(id),
+  );
+
+  act(
+    withFollowupFlags(leaf(campaigns, 'followup-create <id>', 'Add a follow-up to a sending or sent campaign (max 5 active)')),
+    ({ client, opts, args: [id] }) => client.campaigns.createFollowup(id, followupBody(opts)),
+  );
+
+  act(
+    leaf(campaigns, 'followup-get <id> <followupId>', 'Retrieve a follow-up and its delivery counts'),
+    ({ client, args: [id, followupId] }) => client.campaigns.getFollowup(id, followupId),
+  );
+
+  act(
+    withFollowupFlags(leaf(campaigns, 'followup-update <id> <followupId>', "Replace a follow-up's settings (send every flag again)"))
+      .option('--resend-previously-sent', 'also send the new content to recipients who already got it'),
+    ({ client, opts, args: [id, followupId] }) =>
+      client.campaigns.updateFollowup(id, followupId, clean({
+        ...followupBody(opts),
+        resend_previously_sent: opts.resendPreviouslySent,
+      })),
+  );
+
+  act(
+    leaf(campaigns, 'followup-cancel <id> <followupId>', 'Cancel a follow-up (pending deliveries stop)'),
+    ({ client, args: [id, followupId] }) => client.campaigns.removeFollowup(id, followupId),
+  );
+
+  act(
+    leaf(campaigns, 'recipients <id>', 'One page of the people a campaign went to (page with --after = the last row id)')
+      .option('--type <type>', 'only one outcome: delivered | opened | clicked | bounced | complained | failed | suppressed')
+      .option('--limit <n>', 'rows per page (1-100, default 20)')
+      .option('--after <id>', 'the id of the last recipient on the previous page'),
+    ({ client, opts, args: [id] }) =>
+      client.campaigns.recipients(id, clean({ type: opts.type, limit: toInt(opts.limit, '--limit'), after: opts.after })),
+  );
+
+  act(
+    leaf(campaigns, 'clicked-links <id>', 'Every tracked link with its click total, most-clicked first')
+      .option('--limit <n>', 'how many links (1-100, default 50)'),
+    ({ client, opts, args: [id] }) =>
+      client.campaigns.clickedLinks(id, clean({ limit: toInt(opts.limit, '--limit') })),
+  );
+
   act(leaf(campaigns, 'delete <id>', 'Delete a campaign'), ({ client, args: [id] }) =>
     client.campaigns.remove(id),
   );
 }
+
 
 module.exports = { register };

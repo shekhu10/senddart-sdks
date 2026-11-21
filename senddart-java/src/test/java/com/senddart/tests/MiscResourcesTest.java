@@ -117,19 +117,19 @@ public final class MiscResourcesTest {
         mb.events().remove("evt_1");
         Check.eq("event def remove url", "https://api.test/events/evt_1", t.lastUrl);
 
-        // --- api keys (listing only; lifecycle is dashboard-only) ---
+        // --- api keys (list; create / update / revoke need a full-access key) ---
         mb.apiKeys().list();
         Check.eq("apiKey list url", "https://api.test/api-keys", t.lastUrl);
         Check.eq("apiKey list method", "GET", t.lastMethod);
-        // Minting, re-scoping and revoking keys are dashboard-only operations, so
-        // ApiKeys exposes list() and nothing else. In Java this is enforced at
-        // compile time — calling apiKeys().create(...) would not compile — and
-        // the reflection sweep below keeps the surface from growing back.
+        // Since D3 a full-access key may also mint, re-scope and revoke keys (a
+        // sending-only key gets 401 restricted_api_key). The reflection sweep
+        // pins the surface to exactly those four verbs.
         Set<String> apiKeyMethods = new TreeSet<>();
         for (Method m : ApiKeys.class.getDeclaredMethods()) {
             if (Modifier.isPublic(m.getModifiers())) apiKeyMethods.add(m.getName());
         }
-        Check.eq("ApiKeys public surface is list() only", "[list]", apiKeyMethods.toString());
+        Check.eq("ApiKeys public surface is list/create/update/remove",
+                "[create, list, remove, update]", apiKeyMethods.toString());
 
         // --- logs with filters ---
         mb.logs().list(ListLogsParams.builder().limit(100).method("POST").status(429).build());

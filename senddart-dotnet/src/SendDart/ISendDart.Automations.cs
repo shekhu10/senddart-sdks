@@ -13,7 +13,17 @@ public partial interface ISendDart
     /// <summary>List automations. GET /automations</summary>
     Task<ListResponse<Automation>> AutomationListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default);
 
-    /// <summary>Update an automation (name / status / domain / connections). PATCH /automations/:id</summary>
+    /// <summary>
+    /// Update an automation (name / status / domain / connections). PATCH /automations/:id
+    /// <para>
+    /// Re-enabling an automation whose contacts have been waiting more than an
+    /// hour answers 409 <c>waiting_enrollments</c> (read
+    /// <see cref="SendDartException.Waiting"/> / <see cref="SendDartException.Oldest"/>)
+    /// and changes nothing; repeat the call with
+    /// <see cref="AutomationUpdateOptions.OnWaiting"/> set to <c>resume</c> or
+    /// <c>skip_waiting</c>. That 409 is not retried automatically.
+    /// </para>
+    /// </summary>
     Task<Automation> AutomationUpdateAsync(string automationId, AutomationUpdateOptions options, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -54,6 +64,20 @@ public partial interface ISendDart
     /// <summary>Retrieve a single automation run with its step trace. GET /automations/:id/runs/:runId</summary>
     Task<AutomationRun> AutomationRetrieveRunAsync(string automationId, string runId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Stop one running run; the contact leaves the flow and the run ends
+    /// <c>cancelled</c>. A run that had already finished comes back with its own
+    /// status and <c>Cancelled</c> false. Write scope.
+    /// POST /automations/:id/runs/:run_id/cancel
+    /// </summary>
+    Task<AutomationRunCancelled> AutomationCancelRunAsync(string automationId, string runId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Copy an automation with its steps and connections. The copy starts
+    /// <c>disabled</c>. POST /automations/:id/duplicate
+    /// </summary>
+    Task<Automation> AutomationDuplicateAsync(string automationId, CancellationToken cancellationToken = default);
+
     /// <summary>Stop an automation — prevents new runs; in-progress runs finish. POST /automations/:id/stop</summary>
     Task<Automation> AutomationStopAsync(string automationId, CancellationToken cancellationToken = default);
 
@@ -93,6 +117,9 @@ public partial interface ISendDart
 
     /// <summary>List custom-event definitions. GET /events</summary>
     Task<ListResponse<EventDefinition>> EventListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default);
+
+    /// <summary>One custom-event definition, by its id OR its name. GET /events/:id</summary>
+    Task<EventDefinition> EventRetrieveAsync(string eventIdOrName, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Replace a custom-event definition's payload schema (pass null to clear
@@ -136,6 +163,23 @@ public partial interface ISendDart
 
     /// <summary>Delete a webhook. DELETE /webhooks/:id</summary>
     Task<RemovedResponse> WebhookDeleteAsync(string webhookId, CancellationToken cancellationToken = default);
+
+    /// <summary>What this endpoint was sent, newest first (one row per message id). GET /webhooks/:id/events</summary>
+    Task<ListResponse<WebhookEvent>> WebhookListEventsAsync(string webhookId, WebhookListEventsOptions? options = null, CancellationToken cancellationToken = default);
+
+    /// <summary>One event, with the payload that was sent. GET /webhooks/:id/events/:event_id</summary>
+    Task<WebhookEvent> WebhookRetrieveEventAsync(string webhookId, string eventId, CancellationToken cancellationToken = default);
+
+    /// <summary>Every delivery attempt of one event. GET /webhooks/:id/events/:event_id/attempts</summary>
+    Task<ListResponse<WebhookEventAttempt>> WebhookListEventAttemptsAsync(string webhookId, string eventId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Send one event again, now (same payload and message id, one attempt, no
+    /// automatic retries). A disabled endpoint, one no longer listening for the
+    /// type, or a test event is a 422. Write scope.
+    /// POST /webhooks/:id/events/:event_id/replay
+    /// </summary>
+    Task<WebhookEventReplay> WebhookReplayEventAsync(string webhookId, string eventId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Verify a webhook delivery's Svix-style signature against your endpoint's

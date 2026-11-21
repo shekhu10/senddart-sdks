@@ -90,6 +90,54 @@ class Webhooks extends Resource
     }
 
     /**
+     * What this endpoint was sent, newest first — one event per message id:
+     * ['object' => 'webhook_event', 'id' => 'msg_…', 'webhook_id', 'type',
+     * 'status' ('delivered' | 'failed' | 'retrying'), 'attempts',
+     * 'response_status', 'error', 'created_at', 'last_attempt_at'].
+     * GET /webhooks/:id/events
+     *
+     * @param array $params 'status', 'type' (an event name); paging 'limit'
+     *                      (1-100, default 20) and 'after' (no 'before').
+     */
+    public function listEvents(string $id, array $params = []): array
+    {
+        return $this->client->request(
+            'GET',
+            '/webhooks/' . Client::e($id) . '/events' . $this->listQuery($params, ['limit', 'after', 'status', 'type'])
+        );
+    }
+
+    /** One event, with the 'payload' that was sent. GET /webhooks/:id/events/:eventId */
+    public function getEvent(string $id, string $eventId): array
+    {
+        return $this->client->request('GET', '/webhooks/' . Client::e($id) . '/events/' . Client::e($eventId));
+    }
+
+    /**
+     * Every try at delivering one event, oldest first: ['object' =>
+     * 'webhook_event_attempt', 'id', 'event_id', 'attempt', 'status'
+     * ('succeeded' | 'failed'), 'response_status', 'error', 'created_at'].
+     * GET /webhooks/:id/events/:eventId/attempts
+     */
+    public function listEventAttempts(string $id, string $eventId): array
+    {
+        return $this->client->request('GET', '/webhooks/' . Client::e($id) . '/events/' . Client::e($eventId) . '/attempts');
+    }
+
+    /**
+     * Send one event again now (same payload and message id, one attempt, no
+     * automatic retries). Needs write access. A disabled endpoint, one no
+     * longer listening for the type, or a test event is a 422
+     * validation_error. POST /webhooks/:id/events/:eventId/replay
+     *
+     * @return array ['object' => 'webhook_event_replay', 'id', 'attempt', 'event']
+     */
+    public function replayEvent(string $id, string $eventId): array
+    {
+        return $this->client->request('POST', '/webhooks/' . Client::e($id) . '/events/' . Client::e($eventId) . '/replay');
+    }
+
+    /**
      * Verify a webhook delivery's Svix-style signature against your endpoint's
      * signing secret (`{id}.{timestamp}.{body}` → base64 HMAC-SHA256, tagged
      * `v1,`). A pure local computation — makes no HTTP request.

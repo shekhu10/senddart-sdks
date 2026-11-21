@@ -442,6 +442,14 @@ impl DomainsSvc {
 
     /// Detect the domain's DNS provider and available one-click apply methods.
     /// `GET /domains/:id/dns/detect`
+    ///
+    /// **Retired:** the API answers `410 dns_setup_disabled` since
+    /// 2026-10-15. Add the records from [`get`](Self::get) /
+    /// [`records_csv`](Self::records_csv) at your DNS provider instead.
+    #[deprecated(
+        since = "1.1.0",
+        note = "Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from domains.get / records_csv at your DNS provider. This method will be removed in 2.0."
+    )]
     pub async fn detect_dns(&self, domain_id: &str) -> Result<DnsDetection> {
         let path = format!("/domains/{}/dns/detect", seg(domain_id));
         self.config
@@ -451,6 +459,14 @@ impl DomainsSvc {
 
     /// Apply this domain's DNS records via the Cloudflare API, then
     /// auto-verify. `POST /domains/:id/dns/cloudflare`
+    ///
+    /// **Retired:** the API answers `410 dns_setup_disabled` since
+    /// 2026-10-15. Add the records from [`get`](Self::get) /
+    /// [`records_csv`](Self::records_csv) at your DNS provider instead.
+    #[deprecated(
+        since = "1.1.0",
+        note = "Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from domains.get / records_csv at your DNS provider. This method will be removed in 2.0."
+    )]
     pub async fn apply_cloudflare_dns(&self, domain_id: &str, token: &str) -> Result<Value> {
         let path = format!("/domains/{}/dns/cloudflare", seg(domain_id));
         self.config
@@ -464,6 +480,14 @@ impl DomainsSvc {
 
     /// Apply this domain's DNS records via the GoDaddy API, then auto-verify.
     /// `POST /domains/:id/dns/godaddy`
+    ///
+    /// **Retired:** the API answers `410 dns_setup_disabled` since
+    /// 2026-10-15. Add the records from [`get`](Self::get) /
+    /// [`records_csv`](Self::records_csv) at your DNS provider instead.
+    #[deprecated(
+        since = "1.1.0",
+        note = "Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from domains.get / records_csv at your DNS provider. This method will be removed in 2.0."
+    )]
     pub async fn apply_godaddy_dns(
         &self,
         domain_id: &str,
@@ -483,6 +507,14 @@ impl DomainsSvc {
     /// Apply this domain's DNS records via the Namecheap API (existing
     /// records preserved), then auto-verify. Namecheap must have the calling
     /// server's IP whitelisted. `POST /domains/:id/dns/namecheap`
+    ///
+    /// **Retired:** the API answers `410 dns_setup_disabled` since
+    /// 2026-10-15. Add the records from [`get`](Self::get) /
+    /// [`records_csv`](Self::records_csv) at your DNS provider instead.
+    #[deprecated(
+        since = "1.1.0",
+        note = "Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from domains.get / records_csv at your DNS provider. This method will be removed in 2.0."
+    )]
     pub async fn apply_namecheap_dns(
         &self,
         domain_id: &str,

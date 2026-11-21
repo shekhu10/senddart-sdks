@@ -18,7 +18,7 @@ public partial class SendDartClient : ISendDart, IDisposable
     public const string DefaultBaseUrl = "https://www.senddart.com/api";
 
     /// <summary>SDK version. Keep in sync with the csproj &lt;Version&gt;.</summary>
-    public const string Version = "1.0.0";
+    public const string Version = "1.1.0";
 
     /// <summary>
     /// Sent as <c>User-Agent</c> on every request. The API rejects a request with
@@ -33,7 +33,8 @@ public partial class SendDartClient : ISendDart, IDisposable
     /// 256. A key outside 1–255 is rejected by the API with
     /// 400 <c>invalid_idempotency_key</c>.
     /// <para>
-    /// The header is honoured by <c>POST /emails</c>, <c>POST /emails/batch</c>, and received-email reply/forward
+    /// The header is honoured by <c>POST /emails</c>, <c>POST /emails/batch</c>, received-email reply/forward
+    /// and the inbox sends (thread reply/forward, draft send)
     /// ONLY; every other endpoint ignores it, so a retry there creates a second
     /// resource.
     /// </para>
@@ -53,6 +54,10 @@ public partial class SendDartClient : ISendDart, IDisposable
     private readonly string _baseUrl;
     private readonly TimeSpan _timeout;
     private readonly int _maxRetries;
+    private SendDartResponseInfo? _lastResponse;
+
+    /// <inheritdoc/>
+    public SendDartResponseInfo? LastResponse => Volatile.Read(ref _lastResponse);
 
     /// <summary>Create a client with the default configuration.</summary>
     /// <param name="apiKey">Your SendDart API key, e.g. <c>mb_xxxxxxxxx</c>.</param>
@@ -131,7 +136,7 @@ public partial class SendDartClient : ISendDart, IDisposable
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            throw CreateError((int)response.StatusCode, text);
+            throw CreateError((int)response.StatusCode, text).WithResponse(SendDartResponseInfo.From(response));
         }
         try
         {
@@ -157,7 +162,7 @@ public partial class SendDartClient : ISendDart, IDisposable
         if (!response.IsSuccessStatusCode)
         {
             var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            throw CreateError((int)response.StatusCode, text);
+            throw CreateError((int)response.StatusCode, text).WithResponse(SendDartResponseInfo.From(response));
         }
         return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -172,7 +177,7 @@ public partial class SendDartClient : ISendDart, IDisposable
         if (!response.IsSuccessStatusCode)
         {
             // Errors on these routes still use the JSON envelope, not the document type.
-            throw CreateError((int)response.StatusCode, text);
+            throw CreateError((int)response.StatusCode, text).WithResponse(SendDartResponseInfo.From(response));
         }
         return text;
     }
@@ -222,6 +227,8 @@ public partial class SendDartClient : ISendDart, IDisposable
             if ((status != 429 && status != 503) || attempt >= _maxRetries
                 || !RetryAllowed(status, await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false), isRead, protectedSend))
             {
+                // The final answer of this call (a retried attempt is never recorded).
+                Volatile.Write(ref _lastResponse, SendDartResponseInfo.From(response));
                 return response;
             }
 

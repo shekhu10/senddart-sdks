@@ -119,6 +119,7 @@ public final class Contacts extends Resource {
             body.put("csv", request.getCsv());
             if (request.getFileName() != null) body.put("file_name", request.getFileName());
         }
+        if (request.getMapping() != null) body.put("mapping", request.getMapping());
         return api.request("POST", "/audiences/" + enc(request.getAudienceId()) + "/contacts/import" + q, body);
     }
 
@@ -139,6 +140,37 @@ public final class Contacts extends Resource {
         body.put("filename", filename);
         body.put("size", size);
         return api.request("POST", "/audiences/" + enc(audienceId) + "/contacts/import/upload", body);
+    }
+
+    /**
+     * Check an uploaded CSV before importing it — nothing is written. Pass the
+     * {@code storage_key} from {@link #createImportUpload(String, String, long)}
+     * after the PUT. Answers {@code object: 'contact_import_preview'} with
+     * {@code file_name}, {@code size_bytes}, {@code has_header},
+     * {@code columns}, {@code property_keys}, {@code source_rows},
+     * {@code valid_rows}, {@code unique_contacts}, {@code duplicate_rows},
+     * {@code invalid_rows}, {@code existing_contacts}, {@code new_contacts},
+     * {@code sample} (up to 20 parsed contacts), {@code warnings},
+     * {@code header_row} (the first row's cells), {@code header_is_data}
+     * (true when that row holds an address, so it is data, not a header) and
+     * {@code mapping} (what each header is read as).
+     * {@code POST /audiences/:id/contacts/import/preview}
+     */
+    public SendDartResponse previewImport(String audienceId, String storageKey) {
+        return previewImport(audienceId, storageKey, null);
+    }
+
+    /**
+     * {@link #previewImport(String, String)} with a header {@code mapping}
+     * (CSV header &rarr; {@code email}, {@code first_name}, {@code last_name},
+     * {@code unsubscribed}, {@code ignore} or a property key), to check it
+     * before {@link #importCsv(ImportContactsRequest)} uses it.
+     */
+    public SendDartResponse previewImport(String audienceId, String storageKey, Map<String, String> mapping) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("storage_key", storageKey);
+        if (mapping != null) body.put("mapping", new LinkedHashMap<>(mapping));
+        return api.request("POST", "/audiences/" + enc(audienceId) + "/contacts/import/preview", body);
     }
 
     /**

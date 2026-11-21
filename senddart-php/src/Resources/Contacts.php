@@ -137,7 +137,11 @@ class Contacts extends Resource
      *                      'on_conflict' => 'upsert'|'skip',
      *                      'create_properties' => bool,
      *                      'segment_id' => add every imported email to this
-     *                      segment (must belong to the same audience)]
+     *                      segment (must belong to the same audience),
+     *                      'mapping' => ['<CSV header>' => 'email' |
+     *                      'first_name' | 'last_name' | 'unsubscribed' |
+     *                      'ignore' | '<property key>'] (one column must be
+     *                      email; a field once)]
      */
     public function import(array $params): array
     {
@@ -153,7 +157,7 @@ class Contacts extends Resource
         }
 
         $body = [];
-        foreach (['csv', 'storage_key', 'file_name'] as $key) {
+        foreach (['csv', 'storage_key', 'file_name', 'mapping'] as $key) {
             if (isset($params[$key])) {
                 $body[$key] = $params[$key];
             }
@@ -174,6 +178,7 @@ class Contacts extends Resource
      * file never passes through the API. PUT the file to the returned
      * 'upload_url', then hand the returned 'storage_key' to {@see import()}.
      * POST /audiences/:id/contacts/import/upload
+     * Check the file first with {@see previewImport()} if you like.
      *
      * The returned 'upload_url' is a bearer credential — do not log it.
      *
@@ -191,6 +196,40 @@ class Contacts extends Resource
         return $this->client->request(
             'POST',
             '/audiences/' . Client::e((string) $params['audienceId']) . '/contacts/import/upload',
+            $body
+        );
+    }
+
+    /**
+     * Dry-run an uploaded CSV before importing it: columns, row counts,
+     * duplicates, invalid rows, how many contacts are new vs existing, and up
+     * to 20 parsed sample rows. Nothing is written.
+     * POST /audiences/:id/contacts/import/preview
+     *
+     * @param array $params ['audienceId' => …, 'storage_key' => from
+     *                      {@see createImportUpload()}, after the file was PUT,
+     *                      'mapping' => as in {@see import()}]
+     *
+     * @return array{
+     *     object: 'contact_import_preview', file_name: string, size_bytes: int,
+     *     has_header: bool, header_row: list<string>, header_is_data: bool,
+     *     mapping: array<string, string>, columns: list<string>, property_keys: list<string>,
+     *     source_rows: int, valid_rows: int, unique_contacts: int,
+     *     duplicate_rows: int, invalid_rows: int, existing_contacts: int,
+     *     new_contacts: int, sample: list<array>, warnings: list<string>
+     * }
+     */
+    public function previewImport(array $params): array
+    {
+        $body = [];
+        foreach (['storage_key', 'mapping'] as $key) {
+            if (isset($params[$key])) {
+                $body[$key] = $params[$key];
+            }
+        }
+        return $this->client->request(
+            'POST',
+            '/audiences/' . Client::e((string) $params['audienceId']) . '/contacts/import/preview',
             $body
         );
     }

@@ -32,6 +32,10 @@ function register({ group, leaf, act }) {
       client.events.create(clean({ name: opts.name, schema: parseJson(opts.schema, '--schema') })),
   );
 
+  act(leaf(events, 'get <idOrName>', 'Retrieve a custom-event definition by its id or name'), ({ client, args: [id] }) =>
+    client.events.get(id),
+  );
+
   act(withPagination(leaf(events, 'list', 'List custom-event definitions')), ({ client, opts }) =>
     client.events.list(pagination(opts)),
   );

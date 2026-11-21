@@ -191,16 +191,16 @@ check_same('events.update: body', ['schema' => ['plan' => 'string']], $t->lastJs
 $mb->events->remove('evt_1');
 check_same('events.remove: path', '/events/evt_1', $t->lastPath());
 
-// ---- api keys (listing only; lifecycle is dashboard-only) ----
+// ---- api keys (D3: a full-access key may create / update / remove) ----
 $mb->apiKeys->list();
 check_same('apiKeys.list: path', '/api-keys', $t->lastPath());
 $mb->apiKeys->list(['limit' => 5]);
 check_same('apiKeys.list: pagination', '/api-keys?limit=5', $t->lastPath());
-foreach (['create', 'update', 'remove', 'delete', 'revoke'] as $absent) {
-    check(
-        "apiKeys.$absent: absent (key lifecycle is dashboard-only)",
-        !method_exists($mb->apiKeys, $absent)
-    );
+foreach (['create', 'update', 'remove'] as $present) {
+    check("apiKeys.$present: present", method_exists($mb->apiKeys, $present));
+}
+foreach (['delete', 'revoke'] as $absent) {
+    check("apiKeys.$absent: absent (PHP keeps `remove`)", !method_exists($mb->apiKeys, $absent));
 }
 
 // ---- logs (method/status filters) ----

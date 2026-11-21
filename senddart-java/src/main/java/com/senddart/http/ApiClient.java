@@ -1,11 +1,13 @@
 package com.senddart.http;
 
+import com.senddart.ResponseMeta;
 import com.senddart.SendDartException;
 import com.senddart.SendDartResponse;
 import com.senddart.json.Json;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Internal request executor shared by all resources. Adds the standard
@@ -24,6 +26,8 @@ public final class ApiClient {
     private final String baseUrl;
     private final String userAgent;
     private final HttpTransport transport;
+    /** Status + headers of the most recent HTTP response on this client (any thread). */
+    private final AtomicReference<ResponseMeta> lastResponse = new AtomicReference<>();
 
     public ApiClient(String apiKey, String baseUrl, String userAgent, HttpTransport transport) {
         if (apiKey == null || apiKey.isEmpty()) {
@@ -51,8 +55,17 @@ public final class ApiClient {
 
     public SendDartResponse request(String method, String path, Object body, String idempotencyKey) {
         HttpResult res = exec(method, path, body, idempotencyKey, true);
-        return new SendDartResponse(res.statusCode(), res.bodyText());
+        return new SendDartResponse(res.statusCode(), res.bodyText(), res.headers());
     }
+
+    /**
+     * Status and headers of the most recent HTTP response this client received
+     * (success or error), or {@code null} before the first one. Updated
+     * atomically, but with several threads sharing a client it is whichever
+     * response landed last — read {@link SendDartResponse#headers()} or
+     * {@link SendDartException#getHeaders()} for a specific call.
+     */
+    public ResponseMeta lastResponse() { return lastResponse.get(); }
 
     /** For endpoints that stream raw bytes (attachment downloads, raw MIME). */
     public byte[] requestRaw(String method, String path) {
@@ -74,6 +87,7 @@ public final class ApiClient {
             throw new SendDartException(0, "network_error",
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
         }
+        lastResponse.set(new ResponseMeta(res.statusCode(), res.headers()));
         if (res.statusCode() < 200 || res.statusCode() >= 300) {
             throw errorFrom(res);
         }
@@ -111,6 +125,6 @@ public final class ApiClient {
         } catch (RuntimeException ignored) {
             // Non-JSON error body — keep the fallbacks.
         }
-        return new SendDartException(statusCode, name, message, body);
+        return new SendDartException(statusCode, name, message, body, res.headers());
     }
 }

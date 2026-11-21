@@ -105,12 +105,14 @@ shape:
 
 `emails` (with nested `emails.receiving`), `batch`, `domains`, `audiences`,
 `contacts`, `contactProperties`, `campaigns`, `segments`, `topics`,
-`templates`, `automations`, `webhooks`, `logs`, `events`, `apiKeys`, `polls`.
+`templates`, `automations`, `webhooks`, `logs`, `events`, `apiKeys`, `polls`,
+`account`, `inboxes` (with nested `labels`, `threads`, `drafts`, `agent`),
+`suppressions`, `usage`.
 
 Several deliberately do not: `emails` sends rather than creates (`send`, plus
 `list` / `get` / `update` / `cancel`) and `batch` is `send`-only; `logs` and
-`polls` are read-only (`list` + `get`); `events` has no `get`; and `apiKeys` is
-list-only by design — see [API keys](#api-keys).
+`polls` are read-only (`list` + `get`); `usage` is `get`-only; and `apiKeys`
+writes need a full-access key — see [API keys](#api-keys).
 
 ```ts
 // Emails
@@ -118,8 +120,13 @@ await mb.emails.send({ from, to, subject, html });   // to: 1-50 recipients
 await mb.emails.list({ limit: 20, after });          // cursor pagination
 await mb.emails.list({ status: 'bounced', search: 'ada@' });
 await mb.emails.list({ folder: 'scheduled' });       // outbox | sent | scheduled | failed — any other value is rejected (422)
+await mb.emails.list({ engagement: 'clicked', campaign_scope: 'direct' }); // one-off sends someone clicked
+await mb.emails.list({ created_after: '2026-11-01T00:00:00Z', created_before: '2026-12-01T00:00:00Z' });
+await mb.emails.list({ statuses: ['bounced', 'failed'], api_key_id: '7', query: 'invoice' }); // statuses merge with status
 await mb.emails.get(id);
 await mb.emails.sources();                           // per-campaign/automation metrics + api/individual one-off roll-ups
+await mb.emails.metrics({ start_date: '2026-11-01', end_date: '2026-11-07', dimensions: ['period', 'domain'] }); // ≤92 UTC days
+await mb.emails.share(id);                           // public read-only link, 48 h; replaces the previous one
 await mb.emails.listAttachments(id);
 await mb.emails.getAttachment(id, attachmentId);
 await mb.emails.update(id, { scheduled_at });        // reschedule
@@ -127,8 +134,10 @@ await mb.emails.cancel(id);
 
 // Inbound email — `from` must be one of your verified sending addresses
 await mb.emails.receiving.list();
+await mb.emails.receiving.list({ search: 'refund', created_after: '2026-11-01T00:00:00Z' }); // `query` is an alias of `search`
 await mb.emails.receiving.get(id);
 await mb.emails.receiving.listAddresses();               // per-address inbound stats
+await mb.emails.receiving.update(id, { read: true });    // mark read (false = unread)
 await mb.emails.receiving.forward(id, { from: 'hello@yourdomain.com', to: 'delivered@test.senddart.com' });
 await mb.emails.receiving.reply(id, { from: 'hello@yourdomain.com', text: 'Thanks!' });
 
@@ -141,6 +150,10 @@ await mb.domains.verify(id);
 await mb.domains.recordsCsv(id);   // DNS records as CSV text
 await mb.domains.claim({ name: 'example.com' });
 await mb.domains.verifyClaim(id);
+// detectDns / applyCloudflareDns / applyGoDaddyDns / applyNamecheapDns are
+// deprecated: automatic DNS setup was retired and the API answers
+// 410 dns_setup_disabled. Add the records from domains.get / recordsCsv at
+// your DNS provider. They will be removed in 2.0.
 
 // Contacts are DOMAIN-FIRST: each sending domain has its own contact pool
 // (the same address on two domains is two records with separate consent).
@@ -153,6 +166,14 @@ await mb.contacts.remove({ id });
 // Bulk: ONE request per batch, not one per contact (max 10,000).
 await mb.contacts.batch({ domain: 'example.com', contacts: [{ email }] });
 await mb.contacts.batch({ audienceId, contacts: [{ email }], on_conflict: 'skip' });
+// Large CSV: upload, preview (nothing written), then import.
+const { data: upload } = await mb.contacts.createImportUpload({ audienceId, filename: 'list.csv', size });
+// …PUT the file to upload.upload_url…
+await mb.contacts.previewImport({ audienceId, storage_key: upload!.storage_key }); // header_row, header_is_data, mapping
+// Optional column mapping (one column must map to `email`):
+const mapping = { 'E-mail': 'email', Company: 'company', Notes: 'ignore' };
+await mb.contacts.previewImport({ audienceId, storage_key: upload!.storage_key, mapping });
+await mb.contacts.import({ audienceId, storage_key: upload!.storage_key, mapping });
 await mb.contacts.addToSegment(contactId, segmentId);
 await mb.contacts.updateTopics(contactId, {
   topics: [{ id: 'topic_1', subscription: 'opt_in' }],
@@ -168,39 +189,108 @@ await mb.campaigns.create({ domain: 'example.com', from, subject, html, segment_
 await mb.campaigns.send(id, { scheduled_at });
 await mb.campaigns.stats(id);       // counts, rates, top links
 await mb.campaigns.engagement(id);  // who opened / clicked / replied
+await mb.campaigns.recipients(id, { type: 'clicked', limit: 50 }); // page with `after` = last row id
+await mb.campaigns.clickedLinks(id, { limit: 10 });                // most-clicked first
+await mb.campaigns.update(id, { name: 'Renamed' }); // a name-only rename works in any status; other edits are draft-only
+await mb.campaigns.test(id, { to: ['delivered@test.senddart.com'] }); // [Test] copy to ≤5 inboxes
+await mb.campaigns.duplicate(id);       // new draft copy
+await mb.campaigns.saveAsTemplate(id);  // new draft template
+await mb.campaigns.batches(id);         // daily-batch progress
+await mb.campaigns.continueSending(id); // resume a paused send after checks
+const { data: bounced } = await mb.campaigns.bouncedContacts(id); // count, sample, version
+await mb.campaigns.removeBouncedContacts(id, { version: bounced!.version });
+// Follow-ups (campaign must be sending or sent; at most 5 active)
+const { data: fu } = await mb.campaigns.createFollowup(id, {
+  condition: 'opened', delay_days: 1, delay_hours: 0, html: '<p>Did you see this?</p>',
+});
+await mb.campaigns.getFollowup(id, fu!.id);
+await mb.campaigns.updateFollowup(id, fu!.id, { condition: 'opened', delay_days: 2, delay_hours: 0, html: '<p>…</p>' });
+await mb.campaigns.removeFollowup(id, fu!.id); // cancels it
 await mb.segments.create({ domain: 'example.com', name, filter: { status: 'subscribed' } });
 await mb.segments.list({ domain: 'example.com' });
 await mb.segments.contacts(id);   // preview who matches
+await mb.segments.move(id, { destination_id, all: true, preview: true }); // then again without preview
 
 // Templates — every :id route also accepts the template's alias.
 // Edits land on the DRAFT; sends always use the published snapshot.
 await mb.templates.create({ name, subject, html });
+await mb.templates.list({ folder_id: 'root' });   // a folder id, or 'root' = no folder; rows carry folder_id
 await mb.templates.duplicate(id);
 await mb.templates.publish(id);
 await mb.emails.send({ from, to, template_id, variables: { first_name: 'Ada' } });
 
-// API keys — read-only. Listing shows each key's non-secret prefix, permission,
-// domain scoping and last-used time. See "API keys" below.
-await mb.apiKeys.list();
+// API keys — writes need a full-access key. See "API keys" below.
+await mb.apiKeys.list();             // rows include total_uses and created_by
+
+// Account — the account this key belongs to (plan, status, timezone)
+await mb.account.get();
+// Usage meters and limits (`limit: null` = unlimited)
+await mb.usage.get();
+
+// Suppression list — addresses SendDart will not send to
+await mb.suppressions.create({ email: 'ada@example.com' });         // 201 new, 200 already listed
+await mb.suppressions.list({ origin: 'bounce', search: 'example.com', limit: 50 });
+await mb.suppressions.get('ada@example.com');                       // by id or by address
+await mb.suppressions.remove('ada@example.com');                    // by address: every row for it
+const { data: added } = await mb.suppressions.batchAdd({ emails: ['a@x.com', 'b@x.com'] }); // ≤1000; see added.skipped
+await mb.suppressions.batchRemove({ emails: ['a@x.com'], ids: ['42'] });
+```
+
+### Inboxes
+
+Shared inboxes: one address on a domain you send from, its conversations
+(threads), labels, drafts and AI agent settings. Reads need read access;
+changes need a full-access key; replies, forwards and draft sends need write
+**and** send scope and honour an `idempotencyKey`. Inbox errors carry a `code`
+(e.g. `receiving_choice_required`, `address_taken`) next to `name`.
+
+```ts
+const { data: inbox } = await mb.inboxes.create({ email_address: 'support@example.com', name: 'Support' });
+const inboxId = inbox!.id;
+await mb.inboxes.list();
+await mb.inboxes.update(inboxId, { from_name: 'Ada from Support', view_mode: 'board' });
+
+const { data: label } = await mb.inboxes.labels.create(inboxId, { name: 'Urgent', color: 'red' });
+await mb.inboxes.labels.list(inboxId);
+
+// Threads page forward with `after` (the last thread id)
+const { data: threads } = await mb.inboxes.threads.list(inboxId, { folder: 'inbox', unread: true, limit: 20 });
+await mb.inboxes.threads.search(inboxId, { query: 'invoice', from: 'carol@example.org' });
+const threadId = threads!.data[0].id;
+await mb.inboxes.threads.update(inboxId, threadId, { read: true, assignee: 'ada@example.com' });
+await mb.inboxes.threads.addLabels(inboxId, threadId, { labels: [label!.id] });
+await mb.inboxes.threads.setLabels(inboxId, threadId, { labels: [] });   // clears them
+await mb.inboxes.threads.removeLabel(inboxId, threadId, label!.id);
+await mb.inboxes.threads.remove(inboxId, threadId);                      // to Trash; again = for good
+
+const { data: emails } = await mb.inboxes.threads.listEmails(inboxId, threadId);
+const emailId = emails!.data.at(-1)!.id;
+await mb.inboxes.threads.reply(inboxId, threadId, emailId, { text: 'Refund issued.' }, { idempotencyKey: 'refund-1041' });
+await mb.inboxes.threads.forward(inboxId, threadId, emailId, { to: ['colleague@example.org'] });
+
+const { data: draft } = await mb.inboxes.drafts.create(inboxId, { mode: 'reply', email_id: emailId, text: 'Hi' });
+await mb.inboxes.drafts.update(inboxId, draft!.id, { subject: 'Your refund' });
+await mb.inboxes.drafts.send(inboxId, draft!.id);    // { object: 'email', id, inbox_id, thread_id }
+
+await mb.inboxes.agent.get(inboxId);
+await mb.inboxes.agent.update(inboxId, { actions: ['draft_reply'], tone: { length: 30, register: 20 } });
 ```
 
 ### API keys
 
-`apiKeys.list()` is the whole resource. There is no `create`, `update` or
-`remove`, and that is deliberate: **keys are created, re-scoped and revoked in
-the [SendDart dashboard](https://www.senddart.com/app/api-keys)**,
-behind a signed-in session.
-
-Because every SDK call authenticates with an API key, leaving key lifecycle out
-of the SDK means a key that leaks cannot mint itself a replacement, widen its
-own permission or domain scope, or revoke the keys around it — the blast radius
-of a leaked key stays fixed at what that key could already do. The API enforces
-the same rule: `POST /api-keys`, `PATCH /api-keys/:id` and `DELETE /api-keys/:id`
-answer `403 dashboard_only` to any API-key caller.
+Any key that can read may list keys. Creating, editing and revoking keys need
+a **full-access** key (or the dashboard). A sending-only key gets
+`401 restricted_api_key`, so a leaked sending key cannot mint itself a wider
+one. The full secret is returned once, in `create`'s `token`.
 
 ```ts
 const { data } = await mb.apiKeys.list();
 data!.data.forEach((k) => console.log(k.name, k.token, k.permission, k.last_used_at));
+
+const { data: key } = await mb.apiKeys.create({ name: 'CI', permission: 'sending_access', domain_ids: [domainId] });
+console.log(key!.token);                       // store it now — shown only here
+await mb.apiKeys.update(key!.id, { name: 'CI (prod)' }); // permission / domain_ids too; full_access clears a restriction
+await mb.apiKeys.remove(key!.id);              // revoke
 ```
 
 ### Topics
@@ -229,7 +319,9 @@ await mb.contacts.updateTopics(contactId, {
 ### Webhooks
 
 The endpoint must be `https://` and must not resolve to a private address.
-Event names come from the `WebhookEvent` union (`WEBHOOK_EVENTS` lists them all).
+Event names come from the `WebhookEvent` union (`WEBHOOK_EVENTS` lists them all),
+including `suppression.added|removed`, `topic.created|updated|deleted`,
+`contact.topics.updated` and the `inbox.*` events.
 
 ```ts
 const { data: hook } = await mb.webhooks.create({
@@ -241,6 +333,13 @@ const { data: hook } = await mb.webhooks.create({
 await mb.webhooks.list();
 await mb.webhooks.update(hook!.id, { status: 'disabled' }); // `events` replaces, never merges
 await mb.webhooks.remove(hook!.id);
+
+// What the endpoint was sent (newest first), each attempt, and a manual replay
+const { data: events } = await mb.webhooks.listEvents(hook!.id, { status: 'failed', type: 'email.bounced', limit: 20 });
+const eventId = events!.data[0].id;                  // msg_… (the svix-id)
+await mb.webhooks.getEvent(hook!.id, eventId);       // includes `payload`
+await mb.webhooks.listEventAttempts(hook!.id, eventId);
+await mb.webhooks.replayEvent(hook!.id, eventId);    // one attempt now, same payload and id
 
 // A test delivery answers 200 even when it failed — check `ok`, not `error`.
 const { data: probe } = await mb.webhooks.test(hook!.id);
@@ -274,6 +373,10 @@ await mb.automations.addStep(automation!.id, {
   config: { template_id: 'tmpl_welcome' },
 });
 await mb.automations.update(automation!.id, { status: 'enabled' });
+// Re-enabling after contacts waited over an hour answers 409 waiting_enrollments
+// (error.waiting, error.oldest) — repeat with on_waiting: 'resume' | 'skip_waiting'.
+await mb.automations.update(automation!.id, { status: 'enabled', on_waiting: 'skip_waiting' });
+await mb.automations.duplicate(automation!.id); // disabled copy
 
 // Or let AI draft the graph from a prompt (automation must be disabled)
 await mb.automations.createWithAi(automation!.id, { prompt: 'Wait 2 days, then send the welcome email' });
@@ -282,12 +385,17 @@ await mb.automations.createWithAi(automation!.id, { prompt: 'Wait 2 days, then s
 await mb.events.send({ name: 'signup.completed', domain: 'yourdomain.com', email: 'delivered@test.senddart.com', data: { plan: 'pro' } });
 
 // Inspect execution
-const { data: runs } = await mb.automations.runs(automation!.id, { limit: 25, status: 'failed' });
+const { data: runs } = await mb.automations.runs(automation!.id, { limit: 25, status: ['failed', 'cancelled'], created_after: '2026-11-01' });
 await mb.automations.getRun(automation!.id, runs!.data[0].id);
+await mb.automations.cancelRun(automation!.id, runs!.data[0].id); // `cancelled: false` if it had already finished
+
+// Event definitions, by id or name
+await mb.events.get('signup.completed');
 ```
 
 `automations.list()` omits `steps` and `connections` — retrieve a single
-automation to get its graph.
+automation to get its graph. List rows carry `runs` (total runs), and a
+disabled automation with contacts still mid-flow reads `status: 'draining'`.
 
 ### Logs
 
@@ -311,6 +419,17 @@ do {
 } while (/* data!.has_more */ after);
 ```
 
+Or let `autoPaginate` fetch the pages (lazily, 100 per request by default). A
+failed page throws `SendDartPaginationError` (its `error` is the API error):
+
+```ts
+import { autoPaginate } from 'senddart';
+
+for await (const contact of autoPaginate((page) => mb.contacts.list({ domain: 'example.com', ...page }))) {
+  console.log(contact.email);
+}
+```
+
 Some list endpoints return **everything** when you pass no pagination params at
 all: `domains`, `apiKeys`, `topics`, `campaigns`, `contacts`, `segments`,
 `contactProperties` and `polls`. Pass `limit` if you want a bounded page.
@@ -324,6 +443,21 @@ normal 1–100 paging.
 
 An unknown cursor is not an error — it returns an empty page with
 `has_more: false`.
+
+### Response headers and rate limits
+
+Every result also carries the response `headers` (names lower-cased; `null`
+when no response arrived), so you can watch your rate limit:
+
+```ts
+import { parseRateLimit } from 'senddart';
+
+const { data, error, headers } = await mb.emails.send(payload);
+const { limit, remaining, reset, retryAfter } = parseRateLimit(headers);
+```
+
+`reset` and `retryAfter` are seconds. The client already retries 429s for you
+(see Options); the headers are for pacing your own work.
 
 ### Idempotency
 
@@ -339,7 +473,7 @@ await mb.batch.send(payloads, { idempotencyKey: 'nightly-digest-2026-08-08' });
   255, not 256. The exported `IDEMPOTENCY_KEY_MAX_LENGTH` carries that number.
   The SDK sends the key verbatim and lets the **server** be the authority: an
   out-of-range key comes back as `400 invalid_idempotency_key`.
-- **`emails.send`, `batch.send`, and received-email reply/forward honour the header.** Everywhere else —
+- **`emails.send`, `batch.send`, received-email reply/forward, `campaigns.test`, and inbox thread reply/forward and draft send honour the header.** Everywhere else —
   including `events.send` — it is accepted and forwarded but ignored, so a retry
   there creates a second resource. De-duplicate on your side instead.
 - Reusing a key with a different payload is a `409 invalid_idempotent_request`;

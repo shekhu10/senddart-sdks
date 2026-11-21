@@ -3,6 +3,7 @@ package senddart
 import (
 	"context"
 	"net/http"
+	"net/url"
 )
 
 // TemplateVariable is a variable definition on a saved template.
@@ -52,6 +53,10 @@ type Template struct {
 	Variables              []TemplateVariable `json:"variables,omitempty"`
 	CreatedAt              string             `json:"created_at"`
 	UpdatedAt              string             `json:"updated_at"`
+	// FolderId is the template's folder; empty when it is in no folder.
+	FolderId string `json:"folder_id"`
+	// CreatedBy is who made the template; empty when not recorded.
+	CreatedBy string `json:"created_by"`
 }
 
 // TemplateListItem is one row of TemplatesService.List (GET /templates).
@@ -77,6 +82,22 @@ type TemplateListItem struct {
 	HasUnpublishedVersions bool   `json:"has_unpublished_versions"`
 	CreatedAt              string `json:"created_at"`
 	UpdatedAt              string `json:"updated_at"`
+	// FolderId is the template's folder; empty when it is in no folder.
+	FolderId string `json:"folder_id"`
+}
+
+// TemplateFolderRoot is the ListTemplatesRequest.FolderId value for templates
+// in no folder.
+const TemplateFolderRoot = "root"
+
+// ListTemplatesRequest lists templates with an optional folder filter.
+type ListTemplatesRequest struct {
+	Limit  int
+	After  string
+	Before string
+	// FolderId keeps the templates of one folder, or TemplateFolderRoot for
+	// those in no folder.
+	FolderId string
 }
 
 // Template field limits enforced by the API. Exceeding one is a 422
@@ -174,6 +195,28 @@ func (s *TemplatesService) List(params *ListParams) (*ListResponse[TemplateListI
 // ListWithContext lists templates. Rows are TemplateListItem. GET /templates
 func (s *TemplatesService) ListWithContext(ctx context.Context, params *ListParams) (*ListResponse[TemplateListItem], error) {
 	return request[ListResponse[TemplateListItem]](ctx, s.client, http.MethodGet, listPath("/templates", params), nil, nil)
+}
+
+// ListFiltered lists templates with an optional folder filter.
+// GET /templates?folder_id=
+func (s *TemplatesService) ListFiltered(params *ListTemplatesRequest) (*ListResponse[TemplateListItem], error) {
+	return s.ListFilteredWithContext(context.Background(), params)
+}
+
+// ListFilteredWithContext lists templates with an optional folder filter.
+func (s *TemplatesService) ListFilteredWithContext(ctx context.Context, params *ListTemplatesRequest) (*ListResponse[TemplateListItem], error) {
+	q := url.Values{}
+	if params != nil {
+		(&ListParams{Limit: params.Limit, After: params.After, Before: params.Before}).apply(q)
+		if params.FolderId != "" {
+			q.Set("folder_id", params.FolderId)
+		}
+	}
+	path := "/templates"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return request[ListResponse[TemplateListItem]](ctx, s.client, http.MethodGet, path, nil, nil)
 }
 
 // Update updates a template; returns the slim ack { object, id }.

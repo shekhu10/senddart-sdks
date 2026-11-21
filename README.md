@@ -2,7 +2,7 @@
 
 Official client libraries and tools for the [SendDart](https://www.senddart.com) email API — one package per ecosystem, all mirroring the same resource surface (emails, receiving, domains, contacts, segments, topics, campaigns, templates, automations, webhooks, events, API keys, logs, polls) with the platform's domain-first model and Svix-style webhook signature verification.
 
-**SDK release: v1.0.0.** Grab your API key from the [SendDart dashboard](https://www.senddart.com) → API Keys, and you're one snippet away from the inbox.
+**SDK release: v1.1.0.** Grab your API key from the [SendDart dashboard](https://www.senddart.com) → API Keys, and you're one snippet away from the inbox.
 
 | Package | Language | Install | Registry |
 |---|---|---|---|
@@ -11,7 +11,7 @@ Official client libraries and tools for the [SendDart](https://www.senddart.com)
 | [`senddart-go`](./senddart-go) | Go ≥ 1.22 | `go get github.com/shekhu10/senddart-sdks/senddart-go` | Go modules |
 | [`senddart-ruby`](./senddart-ruby) | Ruby ≥ 2.7 | `gem install senddart` | [RubyGems](https://rubygems.org/gems/senddart) |
 | [`senddart-php`](./senddart-php) | PHP ≥ 8.1 | `composer require senddart/senddart` | Packagist |
-| [`senddart-java`](./senddart-java) | Java ≥ 11 | `com.senddart:senddart:1.0.0` | Maven Central |
+| [`senddart-java`](./senddart-java) | Java ≥ 11 | `com.senddart:senddart:1.1.0` | Maven Central |
 | [`senddart-dotnet`](./senddart-dotnet) | .NET 8 | `dotnet add package SendDart` | [NuGet](https://www.nuget.org/packages/SendDart) |
 | [`senddart-rust`](./senddart-rust) | Rust ≥ 1.75 | `cargo add senddart` | [crates.io](https://crates.io/crates/senddart) |
 | [`senddart-cli`](./senddart-cli) | Node CLI | `npm i -g senddart-cli` | [npm](https://www.npmjs.com/package/senddart-cli) |
@@ -126,7 +126,7 @@ echo 'sent ' . $sent['id'];
 <dependency>
   <groupId>com.senddart</groupId>
   <artifactId>senddart</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
 </dependency>
 ```
 
@@ -200,11 +200,13 @@ senddart emails send \
   --subject 'Hello from SendDart' --html '<p>Your first email 🎉</p>'
 ```
 
-The CLI covers the full surface — `senddart <resource> <action>` for emails, batches, receiving, domains, contacts, segments, topics, campaigns, templates, automations, webhooks, events, keys, logs, and polls. `senddart --help` lists everything.
+The CLI covers the full surface — `senddart <resource> <action>` for emails, batches, receiving, domains, contacts, segments, topics, campaigns, templates, automations, webhooks, events, keys, logs, polls, and account. `senddart --help` lists everything.
 
 ## Beyond sending
 
 Each package README documents its full surface: batch sends, scheduling (`scheduled_at`), template sends with variables, inbound email, domain management with DNS records, audiences (contacts/segments/topics), campaigns, automations, API keys, logs, polls — and **webhook signature verification** (Svix-compatible `svix-id`/`svix-timestamp`/`svix-signature` headers with `whsec_…` secrets) so your webhook handlers can trust what they receive.
+
+Every SDK also covers campaign tooling (test sends, duplicate, save as template, continue a paused send, bounced-contact cleanup, daily batches, follow-ups), segment moves, CSV import previews, inbound read/unread and the account endpoint (`GET /user`). Each one exposes the response's rate-limit headers (`RateLimit-Limit` / `-Remaining` / `-Reset`, `Retry-After`) and, where the language makes it natural, an auto-paginating helper for list endpoints — see the package README for its exact shape. The four automatic-DNS-setup methods are deprecated: the API answers `410 dns_setup_disabled`, and they will be removed in 2.0.
 
 ## Repository layout & contributing
 

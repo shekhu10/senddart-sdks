@@ -1,5 +1,9 @@
 package com.senddart.requests;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * Bulk-import contacts ({@code POST /audiences/:id/contacts/import}). Upserts
  * by email. By default every non-builtin CSV column is auto-registered as a
@@ -17,6 +21,12 @@ package com.senddart.requests;
  *       beyond your contact allowance are reported as {@code limit_skipped}
  *       instead of failing the request.</li>
  * </ul>
+ *
+ * <p>{@link Builder#mapping(Map)} says what each CSV header is read as (JSON
+ * body only): {@code email}, {@code first_name}, {@code last_name},
+ * {@code unsubscribed}, {@code ignore} or a custom property key. Exactly one
+ * column must be {@code email} and a field may be used once; a bad mapping is
+ * a {@code 422 validation_error}.
  */
 public final class ImportContactsRequest {
     private final String audienceId;
@@ -26,6 +36,7 @@ public final class ImportContactsRequest {
     private final String onConflict;
     private final String segmentId;
     private final Boolean createProperties;
+    private final Map<String, String> mapping;
 
     private ImportContactsRequest(Builder b) {
         if (b.audienceId == null) throw new IllegalStateException("ImportContactsRequest: audienceId is required");
@@ -42,6 +53,7 @@ public final class ImportContactsRequest {
         this.onConflict = b.onConflict;
         this.segmentId = b.segmentId;
         this.createProperties = b.createProperties;
+        this.mapping = b.mapping == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(b.mapping));
     }
 
     public static Builder builder() { return new Builder(); }
@@ -53,6 +65,8 @@ public final class ImportContactsRequest {
     public String getOnConflict() { return onConflict; }
     public String getSegmentId() { return segmentId; }
     public Boolean getCreateProperties() { return createProperties; }
+    /** The header mapping, or {@code null} for the automatic one. */
+    public Map<String, String> getMapping() { return mapping; }
 
     public static final class Builder {
         private String audienceId;
@@ -62,6 +76,7 @@ public final class ImportContactsRequest {
         private String onConflict;
         private String segmentId;
         private Boolean createProperties;
+        private Map<String, String> mapping;
 
         public Builder audienceId(String audienceId) { this.audienceId = audienceId; return this; }
         /** Inline CSV text (header row optional); max 5 MB and 10,000 rows. */
@@ -75,6 +90,15 @@ public final class ImportContactsRequest {
         /** Also add every imported email to this segment; it must belong to this audience. */
         public Builder segmentId(String segmentId) { this.segmentId = segmentId; return this; }
         public Builder createProperties(boolean createProperties) { this.createProperties = createProperties; return this; }
+
+        /** CSV header &rarr; field ({@code email}, {@code first_name}, {@code last_name}, {@code unsubscribed}, {@code ignore} or a property key). */
+        public Builder mapping(Map<String, String> mapping) { this.mapping = mapping == null ? null : new LinkedHashMap<>(mapping); return this; }
+        /** Map one CSV header; call again for each column. */
+        public Builder mapping(String header, String field) {
+            if (this.mapping == null) this.mapping = new LinkedHashMap<>();
+            this.mapping.put(header, field);
+            return this;
+        }
 
         public ImportContactsRequest build() { return new ImportContactsRequest(this); }
     }

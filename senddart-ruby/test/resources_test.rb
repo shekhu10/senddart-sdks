@@ -175,10 +175,13 @@ class ResourcesTest < Minitest::Test
     assert_request :get, "/api-keys?limit=10"
   end
 
-  # Key lifecycle is dashboard-only, so the SDK exposes nothing that would
-  # reach POST /api-keys, PATCH /api-keys/:id or DELETE /api-keys/:id.
-  def test_api_key_lifecycle_methods_are_absent
-    %i[create update delete remove revoke].each do |name|
+  # Since D3 a full-access key may create, update and revoke keys, so the SDK
+  # exposes create / update / delete (Ruby's verb) and nothing else.
+  def test_api_key_lifecycle_methods
+    %i[create update delete].each do |name|
+      assert_respond_to SendDart::ApiKeys, name, "SendDart::ApiKeys.#{name} must exist"
+    end
+    %i[remove revoke].each do |name|
       refute_respond_to SendDart::ApiKeys, name, "SendDart::ApiKeys.#{name} must not exist"
     end
   end
@@ -206,5 +209,70 @@ class ResourcesTest < Minitest::Test
 
     SendDart::Polls.get("email_1")
     assert_request :get, "/polls/email_1"
+  end
+
+  def test_automation_duplicate_returns_the_disabled_copy
+    stub_response!(201, { "object" => "automation", "id" => "auto_2", "status" => "disabled", "steps" => [] })
+    copy = SendDart::Automations.duplicate("auto_1")
+    assert_request :post, "/automations/auto_1/duplicate"
+    assert_nil last_request.body
+    assert_equal "auto_2", copy["id"]
+    assert_equal "disabled", copy["status"]
+  end
+
+  def test_automation_update_forwards_on_waiting
+    SendDart::Automations.update("auto_1", { status: "enabled", on_waiting: "skip_waiting" })
+    assert_request :patch, "/automations/auto_1"
+    assert_equal({ "status" => "enabled", "on_waiting" => "skip_waiting" }, last_body)
+  end
+
+  def test_waiting_enrollments_409_exposes_waiting_and_oldest_and_is_not_retried
+    stub_response!(409, { "statusCode" => 409, "name" => "waiting_enrollments",
+                          "message" => "12 contacts have been waiting.", "waiting" => 12,
+                          "oldest" => "2026-11-20T08:00:00.000Z" })
+    err = assert_raises(SendDart::Error) { SendDart::Automations.update("auto_1", { status: "enabled" }) }
+    assert_equal 409, err.status_code
+    assert_equal "waiting_enrollments", err.name
+    assert_equal 12, err.waiting
+    assert_equal "2026-11-20T08:00:00.000Z", err.oldest
+    assert_equal 1, @requests.size
+
+    stub_response!(409, { "name" => "waiting_enrollments", "waiting" => 3, "oldest" => nil })
+    err = assert_raises(SendDart::Error) { SendDart::Automations.update("auto_1", { status: "enabled" }) }
+    assert_equal 3, err.waiting
+    assert_nil err.oldest
+  end
+
+  def test_waiting_and_oldest_are_nil_on_other_errors
+    stub_response!(422, { "name" => "validation_error", "message" => "Bad." })
+    err = assert_raises(SendDart::Error) { SendDart::Automations.get("auto_1") }
+    assert_nil err.waiting
+    assert_nil err.oldest
+  end
+
+  def test_list_rows_carry_the_new_fields
+    stub_response!(200, { "object" => "list", "has_more" => false,
+                          "data" => [{ "id" => "auto_1", "runs" => 7 }] })
+    assert_equal 7, SendDart::Automations.list["data"].first["runs"]
+
+    stub_response!(200, { "object" => "list", "has_more" => false,
+                          "data" => [{ "id" => "key_1", "total_uses" => 41, "created_by" => nil }] })
+    key = SendDart::ApiKeys.list["data"].first
+    assert_equal 41, key["total_uses"]
+    assert key.key?("created_by")
+    assert_nil key["created_by"]
+  end
+
+  def test_account_get
+    stub_response!(200, { "id" => 42, "email" => "you@yourdomain.com", "plan" => "free", "stored_plan" => "pro",
+                          "plan_expires_at" => "2026-10-01T00:00:00Z", "account_status" => "active",
+                          "timezone_name" => nil, "timezone_offset" => nil, "created_at" => "2025-01-01T00:00:00Z" })
+    account = SendDart::Account.get
+    assert_request :get, "/user"
+    assert_nil last_request.body
+    assert_equal 42, account["id"]
+    assert_equal "free", account["plan"]
+    assert_equal "pro", account["stored_plan"]
+    assert_equal "active", account["account_status"]
   end
 end

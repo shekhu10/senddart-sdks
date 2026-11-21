@@ -71,7 +71,8 @@ test('emails.send issues POST /emails with auth + body and returns { data }', as
   assert.equal(calls[0].url, 'https://api.test/emails');
   assert.equal(calls[0].headers.Authorization, 'Bearer mb_test');
   assert.equal(calls[0].body.subject, 'Hi');
-  assert.deepEqual(res, { data: { id: 'e-1' }, error: null });
+  // The stub carries no Headers object, so `headers` is null (see the header tests in api_1_1.test.ts).
+  assert.deepEqual(res, { data: { id: 'e-1' }, error: null, headers: null });
 });
 
 test('emails.send forwards the Idempotency-Key header', async () => {
@@ -126,7 +127,7 @@ test('retries a 429 (honoring Retry-After) then succeeds; a 422 is not retried',
   const mb = new SendDart('mb_test', { baseUrl: 'https://api.test', fetch: fn, maxRetries: 2 });
   const res = await mb.emails.send({ from: 'a@x.com', to: 'b@y.com', subject: 'Hi', html: 'x' });
   assert.equal(n, 2, 'the 429 was retried exactly once');
-  assert.deepEqual(res, { data: { id: 'ok' }, error: null });
+  assert.deepEqual(res, { data: { id: 'ok' }, error: null, headers: null });
   assert.ok(seenSignals.every((s) => s), 'every attempt carried a timeout AbortSignal');
 });
 
@@ -993,22 +994,22 @@ test('apiKeys.list accepts pagination', async () => {
   ]);
 });
 
-test('apiKeys exposes list only — key lifecycle is dashboard-only', async () => {
-  const mb = new SendDart('mb_test', { baseUrl: 'https://api.test' });
-  // Creating, re-scoping and revoking keys require a signed-in dashboard
-  // session, so the SDK ships no method for them: a leaked key cannot mint a
-  // replacement or widen its own scope. Absent at compile time too — each
-  // access below is a type error, which is what @ts-expect-error asserts.
-  for (const method of ['create', 'update', 'remove', 'revoke', 'delete'] as const) {
+test('apiKeys exposes the key lifecycle — create, update, remove (full-access keys only)', async () => {
+  // Decision D3: a full-access key may now create, re-scope and revoke keys
+  // (as Resend); a sending-only key is refused server-side with
+  // 401 restricted_api_key. The SDK ships the methods; `revoke` / `delete`
+  // stay absent (the verb is `remove`, as on every other resource).
+  const { fn, calls } = mockFetch(200, { object: 'api_key', id: '9', deleted: true });
+  const mb = new SendDart('mb_test', { baseUrl: 'https://api.test', fetch: fn });
+  for (const method of ['revoke', 'delete'] as const) {
     assert.equal((mb.apiKeys as unknown as Record<string, unknown>)[method], undefined);
   }
-  // @ts-expect-error apiKeys.create does not exist
-  assert.equal(mb.apiKeys.create, undefined);
-  // @ts-expect-error apiKeys.update does not exist
-  assert.equal(mb.apiKeys.update, undefined);
-  // @ts-expect-error apiKeys.remove does not exist
-  assert.equal(mb.apiKeys.remove, undefined);
+  assert.equal(typeof mb.apiKeys.create, 'function');
+  assert.equal(typeof mb.apiKeys.update, 'function');
+  assert.equal(typeof mb.apiKeys.remove, 'function');
   assert.equal(typeof mb.apiKeys.list, 'function');
+  await mb.apiKeys.remove('9');
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ['DELETE https://api.test/api-keys/9']);
 });
 
 test('logs + events map to the right routes', async () => {

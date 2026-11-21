@@ -14,8 +14,18 @@ import java.util.Map;
  * <p>Changing the {@code domain}, {@code trigger}, {@code trigger_config} or
  * {@code connections} requires the automation to be DISABLED first — each is a
  * {@code 422 validation_error} on an enabled one.
+ *
+ * <p>Enabling an automation whose contacts have been waiting more than an
+ * hour answers {@code 409 waiting_enrollments} (see
+ * {@code SendDartException#getWaiting()} / {@code getOldest()}); repeat the
+ * request with {@link Builder#onWaiting(String)}.
  */
 public final class UpdateAutomationRequest implements JsonPayload {
+    /** {@code on_waiting}: run each waiting contact's next step now. */
+    public static final String ON_WAITING_RESUME = "resume";
+    /** {@code on_waiting}: skip the waiting contacts; the automation runs for new contacts only. */
+    public static final String ON_WAITING_SKIP_WAITING = "skip_waiting";
+
     private final Map<String, Object> body;
 
     private UpdateAutomationRequest(Map<String, Object> body) { this.body = body; }
@@ -31,6 +41,13 @@ public final class UpdateAutomationRequest implements JsonPayload {
         public Builder name(String name) { m.put("name", name); return this; }
         /** {@code "enabled"} or {@code "disabled"}. */
         public Builder status(String status) { m.put("status", status); return this; }
+        /**
+         * What to do with contacts left waiting while the automation was off,
+         * when this update enables it: {@link UpdateAutomationRequest#ON_WAITING_RESUME}
+         * or {@link UpdateAutomationRequest#ON_WAITING_SKIP_WAITING}. Needed
+         * after a {@code 409 waiting_enrollments}.
+         */
+        public Builder onWaiting(String onWaiting) { m.put("on_waiting", onWaiting); return this; }
         /** Re-point at another of your domains (disabled automations only). */
         public Builder domain(String domain) { m.put("domain", domain); return this; }
 

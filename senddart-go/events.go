@@ -128,6 +128,17 @@ func (s *EventsService) ListWithContext(ctx context.Context, params *ListParams)
 	return request[ListResponse[EventDefinition]](ctx, s.client, http.MethodGet, listPath("/events", params), nil, nil)
 }
 
+// Get retrieves one custom-event definition by its id or its name.
+// GET /events/:id
+func (s *EventsService) Get(idOrName string) (*EventDefinition, error) {
+	return s.GetWithContext(context.Background(), idOrName)
+}
+
+// GetWithContext retrieves one custom-event definition. GET /events/:id
+func (s *EventsService) GetWithContext(ctx context.Context, idOrName string) (*EventDefinition, error) {
+	return request[EventDefinition](ctx, s.client, http.MethodGet, "/events/"+esc(idOrName), nil, nil)
+}
+
 // Update updates a custom-event definition's payload schema (the name is
 // immutable). PATCH /events/:id
 func (s *EventsService) Update(id string, params *UpdateEventRequest) (*EventDefinition, error) {

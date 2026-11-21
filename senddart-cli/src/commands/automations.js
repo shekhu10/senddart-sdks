@@ -44,13 +44,18 @@ function register({ group, leaf, act }) {
       .option('--name <name>', 'new name')
       .option('--status <status>', "'enabled' | 'disabled'")
       .option('--trigger-at <iso>', "update the 'senddart:schedule' trigger's ISO 8601 fire time (with --trigger-timezone)")
-      .option('--trigger-timezone <tz>', "IANA timezone the schedule was picked in, e.g. 'America/New_York'"),
+      .option('--trigger-timezone <tz>', "IANA timezone the schedule was picked in, e.g. 'America/New_York'")
+      .option(
+        '--on-waiting <choice>',
+        "when enabling answers 409 waiting_enrollments: 'resume' runs waiting contacts' next step now, 'skip_waiting' enables for new contacts only",
+      ),
     ({ client, opts, args: [id] }) =>
       client.automations.update(
         id,
         clean({
           name: opts.name,
           status: opts.status,
+          on_waiting: opts.onWaiting,
           trigger_config:
             opts.triggerAt || opts.triggerTimezone
               ? clean({ at: opts.triggerAt, timezone: opts.triggerTimezone })
@@ -106,18 +111,31 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    withPagination(leaf(automations, 'runs <id>', "List an automation's runs, newest first")).option(
-      '--status <status>',
-      "keep only runs in these statuses: 'running' | 'completed' | 'failed' | 'skipped' (repeatable or comma-separated); filtering happens before paging",
-      collect,
-    ),
+    withPagination(leaf(automations, 'runs <id>', "List an automation's runs, newest first"))
+      .option(
+        '--status <status>',
+        "keep only runs in these statuses: 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled' | 'quota_exceeded' (repeatable or comma-separated); filtering happens before paging",
+        collect,
+      )
+      .option('--created-after <iso>', 'runs created at or after this ISO 8601 date or date-time')
+      .option('--created-before <iso>', 'runs created before this ISO 8601 date or date-time'),
     ({ client, opts, args: [id] }) =>
-      client.automations.runs(id, clean({ ...pagination(opts), status: opts.status })),
+      client.automations.runs(id, clean({
+        ...pagination(opts),
+        status: opts.status,
+        created_after: opts.createdAfter,
+        created_before: opts.createdBefore,
+      })),
   );
 
   act(
     leaf(automations, 'run <id> <runId>', 'Retrieve a single automation run'),
     ({ client, args: [id, runId] }) => client.automations.getRun(id, runId),
+  );
+
+  act(
+    leaf(automations, 'cancel-run <id> <runId>', "Stop one running run (a finished run comes back with cancelled: false)"),
+    ({ client, args: [id, runId] }) => client.automations.cancelRun(id, runId),
   );
 
   act(
@@ -147,6 +165,11 @@ function register({ group, leaf, act }) {
             : undefined,
         }),
       ),
+  );
+
+  act(
+    leaf(automations, 'duplicate <id>', 'Copy an automation (trigger, steps, connections) into a new disabled one'),
+    ({ client, args: [id] }) => client.automations.duplicate(id),
   );
 
   act(leaf(automations, 'delete <id>', 'Delete an automation'), ({ client, args: [id] }) =>

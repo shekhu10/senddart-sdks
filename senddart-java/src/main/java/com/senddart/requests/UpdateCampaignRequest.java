@@ -9,7 +9,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Body of {@code PATCH /campaigns/:id}. */
+/**
+ * Body of {@code PATCH /campaigns/:id}. A body with only {@code name} renames
+ * the campaign in any status; any other field still needs a {@code draft}.
+ */
 public final class UpdateCampaignRequest implements JsonPayload {
     private final Map<String, Object> body;
 

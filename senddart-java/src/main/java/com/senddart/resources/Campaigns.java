@@ -3,11 +3,16 @@ package com.senddart.resources;
 import com.senddart.ListParams;
 import com.senddart.SendDartResponse;
 import com.senddart.http.ApiClient;
+import com.senddart.http.Query;
+import com.senddart.requests.CampaignFollowupRequest;
 import com.senddart.requests.CreateCampaignRequest;
+import com.senddart.requests.ListCampaignRecipientsParams;
 import com.senddart.requests.UpdateCampaignRequest;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -22,7 +27,7 @@ public final class Campaigns extends Resource {
         return api.request("POST", "/campaigns", request);
     }
 
-    /** {@code GET /campaigns/:id} */
+    /** The campaign, incl. {@code updated_at}. {@code GET /campaigns/:id} */
     public SendDartResponse get(String id) {
         return api.request("GET", "/campaigns/" + enc(id));
     }
@@ -30,7 +35,8 @@ public final class Campaigns extends Resource {
     /**
      * List campaigns. With no pagination params the route skips paging and
      * answers with all of them — capped at <strong>1,000</strong> rows, with
-     * {@code has_more} true if that ceiling bites. {@code GET /campaigns}
+     * {@code has_more} true if that ceiling bites. Rows carry
+     * {@code updated_at}. {@code GET /campaigns}
      */
     public SendDartResponse list() { return list(null); }
 
@@ -38,7 +44,11 @@ public final class Campaigns extends Resource {
         return api.request("GET", "/campaigns" + paginate(params));
     }
 
-    /** {@code PATCH /campaigns/:id} */
+    /**
+     * A body with only {@code name} renames the campaign in any status;
+     * changing anything else needs a {@code draft} campaign.
+     * {@code PATCH /campaigns/:id}
+     */
     public SendDartResponse update(String id, UpdateCampaignRequest request) {
         return api.request("PATCH", "/campaigns/" + enc(id), request);
     }
@@ -118,8 +128,185 @@ public final class Campaigns extends Resource {
         return api.request("GET", "/campaigns/" + enc(id) + "/ab");
     }
 
+    /** The first page of a campaign's recipients (20). {@code GET /campaigns/:id/recipients} */
+    public SendDartResponse recipients(String id) { return recipients(id, null); }
+
+    /**
+     * One page of the people a campaign went to, optionally only those with
+     * one outcome. Answers {@code { object: 'list', has_more, data }}; each row
+     * is {@code { object: 'campaign_recipient', id, email, contact_id, status,
+     * sent_at, opened_at, clicked_at, open_count, click_count }}. Page on with
+     * {@code after} = the last row's {@code id}. A marketing-analytics feature:
+     * plans without it get the plan-limit error.
+     * {@code GET /campaigns/:id/recipients}
+     */
+    public SendDartResponse recipients(String id, ListCampaignRecipientsParams params) {
+        Query q = new Query();
+        if (params != null) params.applyTo(q);
+        return api.request("GET", "/campaigns/" + enc(id) + "/recipients" + q);
+    }
+
+    /**
+     * Every tracked link of a campaign with its click total, most-clicked
+     * first (up to 50): {@code { object: 'list', data: [{ object:
+     * 'campaign_link', url, clicks }] }}. {@code GET /campaigns/:id/clicked-links}
+     */
+    public SendDartResponse clickedLinks(String id) {
+        return api.request("GET", "/campaigns/" + enc(id) + "/clicked-links");
+    }
+
+    /** {@link #clickedLinks(String)} with a {@code limit} of 1–100. */
+    public SendDartResponse clickedLinks(String id, int limit) {
+        return api.request("GET", "/campaigns/" + enc(id) + "/clicked-links" + new Query().add("limit", limit));
+    }
+
     /** {@code DELETE /campaigns/:id} */
     public SendDartResponse remove(String id) {
         return api.request("DELETE", "/campaigns/" + enc(id));
+    }
+
+    /**
+     * Copy a campaign, in any status, into a new {@code draft} (follow-up rules
+     * are copied too). Answers 201 {@code { object: 'campaign', id, name }} —
+     * the NEW campaign's id. {@code POST /campaigns/:id/duplicate}
+     */
+    public SendDartResponse duplicate(String id) {
+        return api.request("POST", "/campaigns/" + enc(id) + "/duplicate");
+    }
+
+    /**
+     * Send the campaign's saved content once to 1–5 addresses, to check it in a
+     * real inbox. The subject is prefixed {@code [Test] }, merge tags render
+     * sample/fallback values, and the campaign's status does not change.
+     * Answers {@code { object: 'email', id, to }}. Needs send scope.
+     * {@code POST /campaigns/:id/test}
+     */
+    public SendDartResponse test(String id, List<String> to) {
+        return test(id, to, null);
+    }
+
+    /**
+     * {@link #test(String, List)} with an {@code Idempotency-Key} (1–255
+     * characters), so a retried click cannot send the test twice.
+     */
+    public SendDartResponse test(String id, List<String> to, String idempotencyKey) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("to", to == null ? null : new ArrayList<>(to));
+        return api.request("POST", "/campaigns/" + enc(id) + "/test", body, idempotencyKey);
+    }
+
+    /** {@link #test(String, List)} for one address, or several comma-separated. */
+    public SendDartResponse test(String id, String to) {
+        return test(id, to, null);
+    }
+
+    /** {@link #test(String, String)} with an {@code Idempotency-Key}. */
+    public SendDartResponse test(String id, String to, String idempotencyKey) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("to", to);
+        return api.request("POST", "/campaigns/" + enc(id) + "/test", body, idempotencyKey);
+    }
+
+    /**
+     * Save the campaign's content as a new {@code draft} template. Answers 201
+     * {@code { object: 'template', id, name }}; a campaign with no content is a
+     * {@code 422 validation_error}. {@code POST /campaigns/:id/template}
+     */
+    public SendDartResponse saveAsTemplate(String id) {
+        return api.request("POST", "/campaigns/" + enc(id) + "/template");
+    }
+
+    /**
+     * Resume a campaign the server {@code paused} (reputation or sending-limit
+     * pause) once its checks pass. Answers
+     * {@code { id, status: 'queued', remaining }}. A campaign that is not
+     * paused, changed meanwhile, or has nothing left is a
+     * {@code 409 validation_error}; quota, plan-limit and reputation gates
+     * answer with their usual error names. Needs send scope. Named
+     * {@code continueSending} because {@code continue} is a Java keyword.
+     * {@code POST /campaigns/:id/continue}
+     */
+    public SendDartResponse continueSending(String id) {
+        return api.request("POST", "/campaigns/" + enc(id) + "/continue");
+    }
+
+    /**
+     * Contacts in the campaign's audience that have bounced:
+     * {@code { count, sample, version }} — {@code sample} is up to 25 emails,
+     * {@code version} a 64-hex fingerprint to pass to
+     * {@link #removeBouncedContacts(String, String)}.
+     * {@code GET /campaigns/:id/bounced-contacts}
+     */
+    public SendDartResponse bouncedContacts(String id) {
+        return api.request("GET", "/campaigns/" + enc(id) + "/bounced-contacts");
+    }
+
+    /**
+     * Remove the bounced contacts reviewed with {@link #bouncedContacts(String)}.
+     * Answers {@code { removed }}. If the list changed since that call it is a
+     * {@code 409 validation_error} — fetch again; a {@code version} that is not
+     * 64 hex characters is a 422. {@code POST /campaigns/:id/bounced-contacts}
+     */
+    public SendDartResponse removeBouncedContacts(String id, String version) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("version", version);
+        return api.request("POST", "/campaigns/" + enc(id) + "/bounced-contacts", body);
+    }
+
+    /**
+     * Daily-batch progress: {@code remaining_count}, {@code current_batch_id},
+     * {@code can_send}, {@code history_complete}, {@code in_progress} and
+     * {@code data[]} (newest first, at most 100; each with {@code id},
+     * {@code requested_count}, {@code selected_count}, {@code created_at},
+     * {@code attempted_count}, {@code sent_count}, {@code failed_count}).
+     * Not a paginated list — no {@code object} / {@code has_more}.
+     * {@code GET /campaigns/:id/batches}
+     */
+    public SendDartResponse batches(String id) {
+        return api.request("GET", "/campaigns/" + enc(id) + "/batches");
+    }
+
+    /**
+     * Add a managed follow-up to a campaign that is {@code sending} or
+     * {@code sent} (at most 5 active; more is a 422). Needs write and send
+     * scope. Answers 201 {@code { object: 'campaign_followup', id, recipients }}.
+     * {@code POST /campaigns/:id/followups}
+     */
+    public SendDartResponse createFollowup(String id, CampaignFollowupRequest request) {
+        return api.request("POST", "/campaigns/" + enc(id) + "/followups", request);
+    }
+
+    /**
+     * One follow-up: {@code condition}, {@code delay_days}, {@code delay_hours},
+     * {@code delay}, {@code subject}, {@code html}, {@code status},
+     * {@code mode} ({@code manual} | {@code auto}), {@code auto_followup},
+     * {@code run_at}, {@code sent_count}, {@code content_version},
+     * {@code active}, {@code delivery_counts} ({@code pending}, {@code sending},
+     * {@code sent}, {@code failed}, {@code canceled}), {@code created_at},
+     * {@code updated_at}. {@code GET /campaigns/:id/followups/:followupId}
+     */
+    public SendDartResponse getFollowup(String id, String followupId) {
+        return api.request("GET", "/campaigns/" + enc(id) + "/followups/" + enc(followupId));
+    }
+
+    /**
+     * Replace a follow-up. Send the FULL body again (it is validated like
+     * {@link #createFollowup}); set {@code resendPreviouslySent(true)} to also
+     * re-send the edited version to contacts who got the old one. Answers
+     * {@code { object: 'campaign_followup', id, recipients }}.
+     * {@code PATCH /campaigns/:id/followups/:followupId}
+     */
+    public SendDartResponse updateFollowup(String id, String followupId, CampaignFollowupRequest request) {
+        return api.request("PATCH", "/campaigns/" + enc(id) + "/followups/" + enc(followupId), request);
+    }
+
+    /**
+     * Cancel a follow-up: its pending deliveries stop and its sent history is
+     * kept. Answers {@code { object: 'campaign_followup', id, canceled: true }}
+     * (not the usual {@code deleted} ack).
+     * {@code DELETE /campaigns/:id/followups/:followupId}
+     */
+    public SendDartResponse removeFollowup(String id, String followupId) {
+        return api.request("DELETE", "/campaigns/" + enc(id) + "/followups/" + enc(followupId));
     }
 }

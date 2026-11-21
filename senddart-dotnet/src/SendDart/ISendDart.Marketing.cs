@@ -17,7 +17,11 @@ public partial interface ISendDart
     /// </summary>
     Task<ListResponse<CampaignListItem>> CampaignListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default);
 
-    /// <summary>Update a draft campaign. PATCH /campaigns/:id</summary>
+    /// <summary>
+    /// Update a campaign. A rename (only <c>Name</c> set) is allowed in any
+    /// status; every other change requires a <c>draft</c> campaign.
+    /// PATCH /campaigns/:id
+    /// </summary>
     Task<IdResponse> CampaignUpdateAsync(string campaignId, CampaignUpdateOptions options, CancellationToken cancellationToken = default);
 
     /// <summary>Send a campaign now, or schedule it with <paramref name="scheduledAt"/>. POST /campaigns/:id/send</summary>
@@ -70,6 +74,112 @@ public partial interface ISendDart
     /// <summary>Delete a campaign. DELETE /campaigns/:id</summary>
     Task<RemovedResponse> CampaignDeleteAsync(string campaignId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// One page of the people a campaign went to, optionally only one outcome
+    /// (<c>Type</c>). Page on with <c>After</c> = the last row's id. A
+    /// marketing-analytics feature (plan-gated). GET /campaigns/:id/recipients
+    /// </summary>
+    Task<ListResponse<CampaignRecipient>> CampaignListRecipientsAsync(string campaignId, CampaignListRecipientsOptions? options = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Every tracked link with its click total, most-clicked first;
+    /// <paramref name="limit"/> 1–100 (default 50). GET /campaigns/:id/clicked-links
+    /// </summary>
+    Task<ListResponse<CampaignLink>> CampaignListClickedLinksAsync(string campaignId, int? limit = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Copy a campaign (any status) into a new <c>draft</c>; its follow-up rules
+    /// are copied too. POST /campaigns/:id/duplicate
+    /// </summary>
+    Task<NamedObjectRef> CampaignDuplicateAsync(string campaignId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Send a test copy of a campaign to 1–5 addresses. The subject is prefixed
+    /// <c>[Test] </c>, merge tags render sample/fallback values, and the
+    /// campaign's status is unchanged. Needs send scope.
+    /// POST /campaigns/:id/test
+    /// </summary>
+    /// <param name="campaignId">Id of the campaign.</param>
+    /// <param name="to">1–5 recipients (a single string converts implicitly).</param>
+    /// <param name="idempotencyKey">
+    /// Optional <c>Idempotency-Key</c> (1–255 characters, server-checked).
+    /// Replaying it returns the original answer instead of sending again.
+    /// </param>
+    /// <param name="cancellationToken">Token to cancel the request.</param>
+    Task<CampaignTestSend> CampaignTestAsync(string campaignId, EmailAddressList to, string? idempotencyKey = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Save a campaign's content as a new draft template. A campaign with no
+    /// content is a 422 <c>validation_error</c>. POST /campaigns/:id/template
+    /// </summary>
+    Task<NamedObjectRef> CampaignSaveAsTemplateAsync(string campaignId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Resume a campaign the system <c>paused</c> (reputation or limit pause)
+    /// after the server re-checks quota and reputation. Needs send scope.
+    /// POST /campaigns/:id/continue
+    /// <para>
+    /// 409 <c>validation_error</c> when it is not paused, changed meanwhile, or
+    /// has nobody left; 429 <c>daily_quota_exceeded</c> / plan-limit names (see
+    /// <see cref="SendDartException.Limit"/>) or a reputation gate
+    /// (<see cref="SendDartException.Reputation"/>) when it still cannot send.
+    /// </para>
+    /// </summary>
+    Task<CampaignContinueResult> CampaignContinueSendingAsync(string campaignId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// How many of the campaign's audience contacts have hard-bounced, a sample
+    /// of up to 25 addresses, and a <c>Version</c> token to pass to
+    /// <see cref="CampaignRemoveBouncedContactsAsync"/>.
+    /// GET /campaigns/:id/bounced-contacts
+    /// </summary>
+    Task<CampaignBouncedContacts> CampaignRetrieveBouncedContactsAsync(string campaignId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Remove the bounced contacts reviewed with
+    /// <see cref="CampaignRetrieveBouncedContactsAsync"/>. <paramref name="version"/>
+    /// is that call's <c>Version</c>; if the list changed since, the API answers
+    /// 409 <c>validation_error</c> — retrieve again and re-confirm.
+    /// POST /campaigns/:id/bounced-contacts
+    /// </summary>
+    Task<CampaignBouncedContactsRemoved> CampaignRemoveBouncedContactsAsync(string campaignId, string version, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The campaign's send batches (newest first, at most 100) plus how many
+    /// recipients remain and whether another batch can be sent. Not a
+    /// paginated list. GET /campaigns/:id/batches
+    /// </summary>
+    Task<CampaignBatches> CampaignRetrieveBatchesAsync(string campaignId, CancellationToken cancellationToken = default);
+
+    // ---- Campaign follow-ups (managed) ----
+
+    /// <summary>
+    /// Add a follow-up to a campaign that is <c>sending</c> or <c>sent</c>: an
+    /// email to recipients matching <c>Condition</c>, after
+    /// <c>DelayDays</c> + <c>DelayHours</c>. At most 5 active follow-ups per
+    /// campaign (else 422). Needs write and send scope.
+    /// POST /campaigns/:id/followups
+    /// </summary>
+    Task<CampaignFollowupWriteResult> CampaignCreateFollowupAsync(string campaignId, CampaignFollowupCreateOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>Retrieve a follow-up with its delivery counts. GET /campaigns/:id/followups/:followupId</summary>
+    Task<CampaignFollowupDetail> CampaignRetrieveFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Replace a follow-up. Send the FULL definition again (validated exactly
+    /// like create); set <c>ResendPreviouslySent</c> to also re-send it to
+    /// recipients who already got the previous version. Needs write and send
+    /// scope. PATCH /campaigns/:id/followups/:followupId
+    /// </summary>
+    Task<CampaignFollowupWriteResult> CampaignUpdateFollowupAsync(string campaignId, string followupId, CampaignFollowupUpdateOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Cancel a follow-up — pending deliveries stop; sent history stays. Answers
+    /// <c>{ canceled: true }</c>, not the usual delete shape.
+    /// DELETE /campaigns/:id/followups/:followupId
+    /// </summary>
+    Task<CampaignFollowupCanceled> CampaignDeleteFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default);
+
     // ---- Segments (domain-first) ----
 
     /// <summary>
@@ -102,6 +212,16 @@ public partial interface ISendDart
     /// <summary>Delete a segment. DELETE /segments/:id</summary>
     Task<RemovedResponse> SegmentDeleteAsync(string segmentId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Move one contact (<c>ContactId</c>) or every contact (<c>All</c>) from
+    /// this segment to <c>DestinationId</c>. Set <c>Preview</c> to get the count
+    /// without moving, then pass it back as <c>ExpectedCount</c> so a source that
+    /// changed meanwhile is a 409 instead of a surprise. Contacts that do not
+    /// fit the destination's rules make the whole move a 422; a busy segment is
+    /// a 503 <c>application_error</c>. POST /segments/:id/move
+    /// </summary>
+    Task<SegmentMoveResult> SegmentMoveAsync(string segmentId, SegmentMoveOptions options, CancellationToken cancellationToken = default);
+
     // ---- Topics (domain-first) ----
 
     /// <summary>Create a topic on a sending domain. <c>options.Domain</c> is REQUIRED. POST /topics</summary>
@@ -133,6 +253,12 @@ public partial interface ISendDart
     /// <see cref="TemplateRetrieveAsync"/> for those. GET /templates
     /// </summary>
     Task<ListResponse<TemplateListItem>> TemplateListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// List templates in one folder (<c>FolderId</c>), or in none
+    /// (<see cref="TemplateListOptions.RootFolder"/>). GET /templates?folder_id=
+    /// </summary>
+    Task<ListResponse<TemplateListItem>> TemplateListAsync(TemplateListOptions options, CancellationToken cancellationToken = default);
 
     /// <summary>Update a template (creates a new draft version). PATCH /templates/:id</summary>
     Task<ObjectRef> TemplateUpdateAsync(string templateId, TemplateUpdateOptions options, CancellationToken cancellationToken = default);

@@ -5,6 +5,7 @@ import com.senddart.SendDartResponse;
 import com.senddart.http.ApiClient;
 import com.senddart.http.Query;
 import com.senddart.requests.CreateSegmentRequest;
+import com.senddart.requests.SegmentMoveRequest;
 import com.senddart.requests.UpdateSegmentRequest;
 
 /**
@@ -52,6 +53,20 @@ public final class Segments extends Resource {
     /** {@code PATCH /segments/:id} */
     public SendDartResponse update(String id, UpdateSegmentRequest request) {
         return api.request("PATCH", "/segments/" + enc(id), request);
+    }
+
+    /**
+     * Move one contact, or all of them, from this segment to another. Answers
+     * {@code { source_id, destination_id, source_name, destination_name,
+     * count, preview, moved }}. Run it with {@code preview(true)} first, then
+     * again with {@code expectedCount(count)} so a segment that changed in
+     * between is a 409 rather than a different move. Bad input or segment
+     * rules that cannot hold the contacts are a {@code 422 validation_error};
+     * a busy segment is {@code 503 application_error}.
+     * {@code POST /segments/:id/move}
+     */
+    public SendDartResponse move(String id, SegmentMoveRequest request) {
+        return api.request("POST", "/segments/" + enc(id) + "/move", request);
     }
 
     /** {@code DELETE /segments/:id} */

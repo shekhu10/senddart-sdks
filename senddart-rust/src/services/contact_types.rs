@@ -263,6 +263,10 @@ pub struct ImportCsvOptions {
     /// File name recorded on the archived source file (default
     /// `contacts.csv`).
     pub file_name: Option<String>,
+    /// CSV header → what the column is read as: `email`, `first_name`,
+    /// `last_name`, `unsubscribed`, `ignore` or a property key. One column
+    /// must be `email`, and a field is used once.
+    pub mapping: Option<HashMap<String, String>>,
 }
 
 impl ImportCsvOptions {
@@ -288,6 +292,14 @@ impl ImportCsvOptions {
 
     pub fn with_file_name(mut self, file_name: impl Into<String>) -> Self {
         self.file_name = Some(file_name.into());
+        self
+    }
+
+    /// Map one CSV header to a field (call once per column).
+    pub fn with_mapping(mut self, header: impl Into<String>, field: impl Into<String>) -> Self {
+        self.mapping
+            .get_or_insert_with(HashMap::new)
+            .insert(header.into(), field.into());
         self
     }
 }
@@ -338,6 +350,63 @@ pub struct ContactImportUpload {
     pub expires_in: u64,
     /// Upload size ceiling in bytes (256 MB).
     pub max_bytes: u64,
+}
+
+/// One parsed row in a [`ContactImportPreview`] sample.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ContactImportPreviewRow {
+    pub email: String,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub unsubscribed: Option<bool>,
+    pub properties: Option<HashMap<String, Value>>,
+}
+
+/// What importing an uploaded CSV WOULD do
+/// (`POST /audiences/:id/contacts/import/preview`). Read-only — nothing is
+/// written.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ContactImportPreview {
+    pub object: String,
+    pub file_name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub has_header: bool,
+    #[serde(default)]
+    pub columns: Vec<String>,
+    /// Custom-property keys the columns map to.
+    #[serde(default)]
+    pub property_keys: Vec<String>,
+    #[serde(default)]
+    pub source_rows: u64,
+    #[serde(default)]
+    pub valid_rows: u64,
+    #[serde(default)]
+    pub unique_contacts: u64,
+    #[serde(default)]
+    pub duplicate_rows: u64,
+    #[serde(default)]
+    pub invalid_rows: u64,
+    /// Contacts that already exist (an import would update or skip them).
+    #[serde(default)]
+    pub existing_contacts: u64,
+    #[serde(default)]
+    pub new_contacts: u64,
+    /// Up to 20 parsed rows.
+    #[serde(default)]
+    pub sample: Vec<ContactImportPreviewRow>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// The file's first row, as read.
+    #[serde(default)]
+    pub header_row: Vec<String>,
+    /// The first row holds an email address, so it is data, not a header.
+    #[serde(default)]
+    pub header_is_data: bool,
+    /// What each header is read as: the mapping sent, else the automatic one.
+    #[serde(default)]
+    pub mapping: HashMap<String, String>,
 }
 
 /// Cursor paging + filters for listing contacts. On the flat `/contacts`

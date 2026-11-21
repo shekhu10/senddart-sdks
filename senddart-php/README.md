@@ -72,11 +72,25 @@ exception and return `null` on an ordinary error:
     if ($sent = $e->getSent()) {
         echo "{$e->getSentCount()} already went out: " . implode(', ', array_column($sent, 'id'));
     }
+
+    // 409 waiting_enrollments from automations->update(): enabling an
+    // automation whose contacts waited over an hour. Not retryable as-is —
+    // repeat the update with 'on_waiting' => 'resume' or 'skip_waiting'.
+    if ($e->getName() === 'waiting_enrollments') {
+        echo "{$e->getWaiting()} waiting since {$e->getOldest()}";
+    }
+
+    // The response headers — on a 429, how long to back off.
+    echo $e->getRateLimit()?->retryAfter;   // Retry-After, in seconds
+    echo $e->getHeader('RateLimit-Reset');
 }
 ```
 
 `$e->getBody()` is the whole parsed error body, so a field newer than this SDK
-version is still reachable.
+version is still reachable — inbox refusals, for example, carry a machine
+`'code'` there (e.g. `'receiving_choice_required'`). A key without the scope a
+call needs is a `401 restricted_api_key` (for example a sending-only key calling
+`$senddart->apiKeys->create()`).
 
 ### Attachments
 
@@ -117,7 +131,9 @@ The client exposes one property per resource, each following a consistent
 `emails` (with nested `emails->receiving`), `batch`,
 `domains`, `audiences`, `contacts`, `contactProperties`, `campaigns`, `segments`,
 `topics`, `templates`, `automations`, `webhooks`, `logs`, `events`,
-`apiKeys` (list only — see below), `polls`.
+`apiKeys`, `polls`, `account`, `inboxes` (with `inboxes->labels`,
+`inboxes->threads`, `inboxes->drafts`, `inboxes->agent`), `suppressions`,
+`usage`.
 
 ```php
 // Emails
@@ -125,8 +141,17 @@ $senddart->emails->send(['from' => …, 'to' => …, 'subject' => …, 'html' =>
 $senddart->emails->list(['limit' => 20, 'after' => $cursor]); // cursor pagination
 $senddart->emails->list(['status' => 'bounced', 'search' => 'ada@']); // server-side filters
 $senddart->emails->list(['folder' => 'scheduled']); // outbox | sent | scheduled | failed — any other value is rejected (422)
+$senddart->emails->list([
+    'engagement' => 'opened',            // delivered | opened | clicked | replied | bounced | complained
+    'campaign_scope' => 'direct',        // one-off sends only, campaign mail excluded
+    'created_after' => '2026-01-01T00:00:00Z', // ISO 8601; created_after < created_before
+    'created_before' => '2026-01-31T00:00:00Z',// (named created_* because after/before are the cursors)
+]);
+$senddart->emails->list(['statuses' => ['bounced', 'failed'], 'api_key_id' => '41', 'query' => 'acme']); // several statuses; the sending key
 $senddart->emails->get($id);
 $senddart->emails->sources();                                 // per-campaign/automation send metrics
+$senddart->emails->metrics(['start_date' => '2026-11-01', 'end_date' => '2026-11-21', 'dimensions' => ['period', 'domain']]);
+$senddart->emails->share($id);                                // public read-only link, valid 48 h
 $senddart->emails->listAttachments(id: $id);
 $senddart->emails->getAttachment(id: $id, attachmentId: $attachmentId);
 $senddart->emails->update($id, ['scheduled_at' => $ts]);      // reschedule
@@ -134,8 +159,10 @@ $senddart->emails->cancel($id);
 
 // Inbound email
 $senddart->emails->receiving->list();
+$senddart->emails->receiving->list(['query' => 'invoice', 'created_after' => '2026-11-01T00:00:00Z']);
 $senddart->emails->receiving->listAddresses();                    // per-address inbound stats
 $senddart->emails->receiving->get($id);
+$senddart->emails->receiving->update($id, ['read' => true]);      // mark read/unread → 'read', 'read_at'
 $senddart->emails->receiving->forward($id, ['from' => 'me@yourdomain.com', 'to' => 'team@you.com']);
 $senddart->emails->receiving->reply($id, ['from' => 'me@yourdomain.com', 'text' => 'Thanks!']);
 $bytes = $senddart->emails->receiving->getAttachment($id, $attachmentId); // raw bytes
@@ -148,15 +175,17 @@ $res = $senddart->batch->send([ /* up to 100 email payloads */ ]);
 // the mail has NOT gone out yet — the worker sends it on its next tick.
 if ($res['queued'] ?? false) { /* not transmitted yet — poll $senddart->emails->get($id) */ }
 
-// Domains (incl. claiming a domain verified elsewhere + one-click DNS)
+// Domains (incl. claiming a domain verified elsewhere)
 $senddart->domains->create(['name' => 'example.com']);
 $senddart->domains->verify($id);
 $senddart->domains->claim(['name' => 'example.com']);
 $senddart->domains->verifyClaim($id);
-$senddart->domains->detectDns($id);
-$senddart->domains->applyCloudflareDns($id, ['token' => $cfToken]);
 $senddart->domains->mxCheck('example.com');   // live MX lookup
-$csv = $senddart->domains->recordsCsv($id);   // DNS records as CSV text
+$csv = $senddart->domains->recordsCsv($id);   // DNS records as CSV text — add them at your DNS provider
+// Deprecated: detectDns(), applyCloudflareDns(), applyGoDaddyDns() and
+// applyNamecheapDns(). Automatic DNS setup was retired on 2026-10-15 and the
+// API answers 410 dns_setup_disabled; each call reports E_USER_DEPRECATED.
+// They will be removed in 2.0 — use get() / recordsCsv() instead.
 
 // Contacts are DOMAIN-FIRST: each sending domain has its own contact pool
 // (the same address on two domains is two records with separate consent).
@@ -172,7 +201,14 @@ $senddart->contacts->import(['audienceId' => $audienceId, 'csv' => $csvText]);
 // Large files: mint a presigned slot, PUT the file to $slot['upload_url']
 // yourself (it is a bearer credential — do not log it), then import by key.
 $slot = $senddart->contacts->createImportUpload(['audienceId' => $audienceId, 'filename' => 'leads.csv', 'size' => $bytes]);
+$preview = $senddart->contacts->previewImport(['audienceId' => $audienceId, 'storage_key' => $slot['storage_key']]);
+// dry run — columns, valid/invalid/duplicate rows, new vs existing, 20 sample rows; nothing is written
 $senddart->contacts->import(['audienceId' => $audienceId, 'storage_key' => $slot['storage_key']]);
+// Map columns yourself (one column must be email): previewImport and import both take 'mapping';
+// the preview answers 'header_row', 'header_is_data' and the 'mapping' it used.
+$mapping = ['E-mail' => 'email', 'Given name' => 'first_name', 'Notes' => 'ignore', 'Company' => 'company'];
+$senddart->contacts->previewImport(['audienceId' => $audienceId, 'storage_key' => $slot['storage_key'], 'mapping' => $mapping]);
+$senddart->contacts->import(['audienceId' => $audienceId, 'storage_key' => $slot['storage_key'], 'mapping' => $mapping]);
 $senddart->contacts->addToSegment($contactId, $segmentId);
 $senddart->contacts->updateTopics($contactId, ['topics' => [['id' => 'top_1', 'subscription' => 'opt_in']]]);
 
@@ -186,41 +222,116 @@ $senddart->campaigns->create(['domain' => 'example.com', 'from' => …, 'subject
 $senddart->campaigns->send($id, ['scheduled_at' => $ts]);
 $senddart->campaigns->stats($id);       // counts, rates, top links
 $senddart->campaigns->engagement($id);  // who opened / clicked / replied
+$senddart->campaigns->recipients($id, ['type' => 'clicked', 'limit' => 50]); // page with 'after' => last id
+$senddart->campaigns->clickedLinks($id, ['limit' => 10]);                    // most-clicked first
+$senddart->campaigns->update($id, ['name' => 'Spring launch']); // a name-only rename works in any status; other edits are draft-only
+$senddart->campaigns->duplicate($id);       // new draft copy (follow-up rules included)
+$senddart->campaigns->saveAsTemplate($id);  // new draft template from its content
+$senddart->campaigns->test($id, ['to' => ['me@yourdomain.com']], ['idempotencyKey' => 'test-1']); // 1-5 addresses, subject '[Test] …'
+$senddart->campaigns->continueSending($id); // resume a 'paused' campaign → ['status' => 'queued', 'remaining' => …]
+$senddart->campaigns->batches($id);         // daily-batch progress + history (not a paginated list)
+$bounced = $senddart->campaigns->bouncedContacts($id); // count, ≤25 sample addresses, version
+$senddart->campaigns->removeBouncedContacts($id, ['version' => $bounced['version']]); // 409 if the list changed — fetch again
+
+// Campaign follow-ups (campaign must be sending/sent; at most 5 active)
+$fu = $senddart->campaigns->createFollowup($id, [
+    'condition' => 'opened', 'delay_days' => 2, 'delay_hours' => 0, // delivered | opened | clicked | replied
+    'html' => '<p>In case you missed it…</p>',                    // 'subject' omitted → the campaign's subject
+]);
+$senddart->campaigns->getFollowup($id, $fu['id']);                  // incl. delivery_counts
+$senddart->campaigns->updateFollowup($id, $fu['id'], [/* the FULL create payload */ 'resend_previously_sent' => false]);
+$senddart->campaigns->removeFollowup($id, $fu['id']);               // cancels → ['canceled' => true]
+
 $senddart->segments->create(['domain' => 'yourdomain.com', 'name' => 'VIP']);
 $senddart->segments->list(['domain' => 'yourdomain.com']);
 $senddart->segments->contacts($id);   // preview who matches
+$senddart->segments->move($id, ['destination_id' => $otherId, 'all' => true, 'preview' => true]); // count only
+$senddart->segments->move($id, ['destination_id' => $otherId, 'contact_id' => $contactId]);       // or 'all' => true
 
 // Templates
 $senddart->templates->create(['name' => $name, 'subject' => $subject, 'html' => $html]);
 $senddart->templates->duplicate($id);
 $senddart->templates->publish($id);
+$senddart->templates->list(['folder_id' => 'root']); // or a folder id; rows carry 'folder_id'
 $senddart->emails->send(['from' => …, 'to' => …, 'template_id' => $templateId, 'variables' => ['first_name' => 'Ada']]);
 
 // Audiences (incl. Google Sheet import)
 $senddart->audiences->importSheet($audienceId, ['url' => $sheetUrl]);
 
-// API keys (listing only — creating, re-scoping and revoking is dashboard-only)
-$senddart->apiKeys->list();
+// API keys (create / update / remove need a full-access key)
+$senddart->apiKeys->list();   // rows include 'total_uses' and 'created_by'
+$key = $senddart->apiKeys->create(['name' => 'Production', 'permission' => 'sending_access', 'domain_ids' => [$domainId]]);
+$key['token'];                // the secret, shown once
+$senddart->apiKeys->update($key['id'], ['name' => 'Production (EU)']);
+$senddart->apiKeys->remove($key['id']);
+
+// Suppressions
+$senddart->suppressions->create(['email' => 'someone@example.com']);
+$senddart->suppressions->list(['origin' => 'bounce', 'search' => 'example.com']);
+$senddart->suppressions->get('someone@example.com');    // by id or address
+$senddart->suppressions->remove('someone@example.com');
+$senddart->suppressions->batchAdd(['emails' => ['a@example.com', 'b@example.com']]); // 'data' + 'skipped'
+$senddart->suppressions->batchRemove(['ids' => ['12'], 'emails' => ['b@example.com']]);
+
+// Usage meters and limits ('limit' => null means unlimited)
+$senddart->usage->get();
+
+// The account that owns the key: effective 'plan' (lapse-aware), 'stored_plan',
+// 'plan_expires_at', 'account_status', timezone, …
+$senddart->account->get();
 
 // Custom events (the triggers for automations)
 $senddart->events->create(['name' => 'signup.completed', 'schema' => ['plan' => 'string']]);
 $senddart->events->update($eventId, ['schema' => ['plan' => 'string', 'seats' => 'number']]);
+$senddart->events->get('signup.completed');   // by id or by name
 
 // Polls (read-only results of the in-email poll widget)
 $senddart->polls->list();
 $senddart->polls->get($emailId);
 ```
 
-### API keys are managed in the dashboard
+### Managing API keys
 
-`apiKeys->list()` is the whole API-key surface: the SDK deliberately exposes no
-method to create, re-scope or revoke a key. Key lifecycle belongs to a signed-in
-dashboard session, and the API enforces it — `POST /api-keys`,
-`PATCH /api-keys/:id` and `DELETE /api-keys/:id` answer `403 dashboard_only` to
-any API-key caller, whatever its permission. That is the point: a key that leaks
-cannot mint itself a replacement, widen its own access, or revoke the keys you
-would use to shut it off. Create and revoke keys at
-[senddart.com](https://www.senddart.com).
+`apiKeys->create()`, `apiKeys->update()` and `apiKeys->remove()` work with a
+**full-access** key (or in the dashboard). A sending-only key is refused with
+`401 restricted_api_key`, so a leaked sending key cannot mint itself a
+full-access one. A domain restriction (`domain_id` / `domain_ids`) is only valid
+on a `sending_access` key; the secret `token` is returned once, by `create()`.
+
+### Inboxes
+
+Shared inboxes: conversations (threads), their emails, labels, drafts and the
+AI agent settings. Path ids come first, in path order, then one params array.
+
+```php
+$inbox = $senddart->inboxes->create(['email_address' => 'support@yourdomain.com', 'name' => 'Support']);
+$senddart->inboxes->list();
+$senddart->inboxes->update($inbox['id'], ['from_name' => 'Acme Support']);
+
+$label = $senddart->inboxes->labels->create($inbox['id'], ['name' => 'Billing', 'color' => 'amber']);
+$senddart->inboxes->labels->list($inbox['id']);
+
+$threads = $senddart->inboxes->threads->list($inbox['id'], ['folder' => 'inbox', 'unread' => true]);
+$senddart->inboxes->threads->search($inbox['id'], ['query' => 'refund', 'from' => 'ada@example.com']);
+$threadId = $threads['data'][0]['id'];
+$senddart->inboxes->threads->update($inbox['id'], $threadId, ['read' => true, 'assignee' => 'me@yourdomain.com']);
+$senddart->inboxes->threads->addLabels($inbox['id'], $threadId, ['labels' => [$label['id']]]);
+$senddart->inboxes->threads->setLabels($inbox['id'], $threadId, ['labels' => []]); // clear
+$emails = $senddart->inboxes->threads->listEmails($inbox['id'], $threadId);
+$emailId = end($emails['data'])['id'];
+$senddart->inboxes->threads->reply($inbox['id'], $threadId, $emailId, ['html' => '<p>Done!</p>'], ['idempotencyKey' => 'reply-1']);
+$senddart->inboxes->threads->forward($inbox['id'], $threadId, $emailId, ['to' => 'billing@yourdomain.com']);
+
+$draft = $senddart->inboxes->drafts->create($inbox['id'], ['mode' => 'reply', 'email_id' => $emailId, 'html' => '<p>Hi</p>']);
+$senddart->inboxes->drafts->update($inbox['id'], $draft['id'], ['subject' => 'Re: your order']);
+$senddart->inboxes->drafts->send($inbox['id'], $draft['id']);
+
+$senddart->inboxes->agent->get($inbox['id']);
+$senddart->inboxes->agent->update($inbox['id'], ['instructions' => 'Be brief.', 'tone' => ['length' => 30]]);
+```
+
+Replying, forwarding and sending a draft need a full-access key and honour
+`idempotencyKey`.
 
 ### Topics
 
@@ -269,8 +380,15 @@ $senddart->automations->updateStep($automation['id'], $stepId, ['type' => 'delay
 // without 'attach' the automation must have no steps yet
 $senddart->automations->createWithAi($automation['id'], ['prompt' => 'Welcome new signups over 3 days']);
 
-// Enable it once the steps are in place
+// Enable it once the steps are in place. Re-enabling one whose contacts have
+// waited over an hour throws a 409 waiting_enrollments ($e->getWaiting(),
+// $e->getOldest()) — repeat with 'on_waiting' => 'resume' | 'skip_waiting'.
 $senddart->automations->update($automation['id'], ['status' => 'enabled']);
+$senddart->automations->update($automation['id'], ['status' => 'enabled', 'on_waiting' => 'resume']);
+
+$senddart->automations->duplicate($automation['id']); // full copy, status 'disabled'
+// automations->list() rows also carry 'runs' (total run count); 'status' may
+// read 'draining' while an automation being switched off finishes its runs
 
 // Fire a custom event — only yourdomain.com's automations are triggered
 $senddart->events->send([
@@ -280,9 +398,12 @@ $senddart->events->send([
     'payload' => ['plan' => 'pro'],
 ]);
 
-// Inspect execution ('status' takes a comma-separated list)
-$runs = $senddart->automations->runs($automation['id'], ['limit' => 25, 'status' => 'failed,running']);
+// Inspect execution ('status' takes a list or a comma-separated list)
+$runs = $senddart->automations->runs($automation['id'], [
+    'limit' => 25, 'status' => ['failed', 'running'], 'created_after' => '2026-11-01T00:00:00Z',
+]);
 $senddart->automations->getRun($automation['id'], $runs['data'][0]['id']);
+$senddart->automations->cancelRun($automation['id'], $runs['data'][0]['id']);
 ```
 
 ### Webhooks
@@ -306,13 +427,27 @@ $result = $senddart->webhooks->test($hook['id']);
 if (!$result['ok']) {
     error_log("test delivery failed: {$result['error']}");
 }
+
+// What the endpoint was sent, and redelivery
+$events = $senddart->webhooks->listEvents($hook['id'], ['status' => 'failed', 'type' => 'email.bounced']);
+$eventId = $events['data'][0]['id'];
+$senddart->webhooks->getEvent($hook['id'], $eventId);            // with 'payload'
+$senddart->webhooks->listEventAttempts($hook['id'], $eventId);
+$senddart->webhooks->replayEvent($hook['id'], $eventId);         // one attempt, now
 ```
 
 Subscribable events: `email.sent`, `email.delivered`, `email.delivery_delayed`,
 `email.bounced`, `email.complained`, `email.opened`, `email.clicked`,
 `email.failed`, `email.scheduled`, `email.suppressed`, `email.received`,
 `email.replied`, `email.unsubscribed`, `contact.created`, `contact.updated`,
-`contact.deleted`, `domain.created`, `domain.updated`, `domain.deleted`.
+`contact.deleted`, `contact.topics.updated`, `domain.created`,
+`domain.updated`, `domain.deleted`, `suppression.added`,
+`suppression.removed`, `topic.created`, `topic.updated`, `topic.deleted`,
+`inbox.created`, `inbox.updated`, `inbox.deleted`, `inbox.email.received`,
+`inbox.email.sent`, `inbox.thread.created`, `inbox.thread.assigned`,
+`inbox.thread.unassigned`, `inbox.thread.folder.updated`,
+`inbox.thread.labels.updated`, `inbox.draft.created`, `inbox.draft.updated`,
+`inbox.draft.deleted`, `inbox.draft.sent`.
 Anything else is rejected with a 422.
 
 Verify a delivery's Svix-style signature in your endpoint (a pure local
@@ -355,6 +490,24 @@ are item ids and are mutually exclusive — passing both is a 422. Every list
 response is `['object' => 'list', 'has_more' => bool, 'data' => [...]]`; there is
 no total and no next cursor, so page forward with the last `data` item's `id` as
 `after`. An unknown cursor returns an empty page, not an error.
+
+`autoPaginate()` does that for you: it returns a lazy `Generator` that fetches
+the next page only when the loop needs it.
+
+```php
+foreach ($senddart->autoPaginate([$senddart->campaigns, 'list'], ['limit' => 100]) as $campaign) {
+    echo $campaign['id'];
+}
+
+// A closure for lists that need an id or a required filter:
+$contacts = $senddart->autoPaginate(
+    fn (array $page) => $senddart->contacts->list(['domain' => 'yourdomain.com'] + $page),
+    ['limit' => 100],
+);
+```
+
+It pages forward only (an `after` you pass is the starting cursor; `before` is
+rejected), and an API error on any page is thrown from the loop.
 
 Note that some list endpoints skip the 20-row default when you pass no
 pagination params at all, returning everything up to a hard ceiling of **1,000
@@ -399,12 +552,39 @@ too. `automations->createWithAi()` is separately limited to 20 requests per minu
 account. The default transport retries a 429 or 503 automatically (honouring
 `Retry-After`) up to `maxRetries` times.
 
+Resource methods return the plain decoded array, so the response headers are
+on the client: `lastResponse()` holds the status and headers of the most recent
+response (success or error; null before the first call), with a typed
+`rateLimit()` helper. An exception carries its own headers too.
+
+```php
+$senddart->emails->send($payload);
+$meta = $senddart->lastResponse();
+$meta->status;                    // 200
+$meta->header('ratelimit-limit'); // any header, case-insensitive
+$rl = $meta->rateLimit();         // SendDart\RateLimit, or null when none were sent
+$rl?->limit; $rl?->remaining; $rl?->reset; $rl?->retryAfter; // ints (seconds for reset/retryAfter)
+
+try {
+    $senddart->emails->send($payload);
+} catch (SendDartException $e) {
+    $e->getRateLimit()?->retryAfter; // a 429 that outlasted the automatic retries
+    $e->getHeaders();                // ['ratelimit-remaining' => '0', …]
+}
+```
+
+`lastResponse()` is per client and overwritten by every request (each page an
+`autoPaginate()` loop fetches included), so read it straight after the call.
+
 ## Testing
 
 The HTTP transport is swappable — pass any `SendDart\Transport\TransportInterface`
 implementation as `'transport'` to fake responses in your tests. A real custom
 transport must send the headers it is handed verbatim: the API rejects any
 request without a non-empty `User-Agent` with a 403 before it even authenticates.
+It may also return the response headers as an optional `'headers'` key (a
+name => value map or raw `"Name: value"` lines) to feed `lastResponse()`; a
+transport that omits it still works, with empty headers.
 
 The SDK's own test suite (no framework needed) runs with:
 

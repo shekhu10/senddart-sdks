@@ -52,12 +52,15 @@ public partial interface ISendDart
     /// (Cloudflare token, GoDaddy key/secret, hosted Domain Connect, panel deep-link).
     /// GET /domains/:id/dns/detect
     /// </summary>
+    [Obsolete("Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from DomainRetrieveAsync / DomainRetrieveRecordsCsvAsync at your DNS provider. This method will be removed in 2.0.")]
     Task<DnsDetectionResult> DomainDetectDnsAsync(string domainId, CancellationToken cancellationToken = default);
 
     /// <summary>Apply this domain's DNS records via the Cloudflare API, then auto-verify. POST /domains/:id/dns/cloudflare</summary>
+    [Obsolete("Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from DomainRetrieveAsync / DomainRetrieveRecordsCsvAsync at your DNS provider. This method will be removed in 2.0.")]
     Task<JsonElement> DomainApplyCloudflareDnsAsync(string domainId, string apiToken, CancellationToken cancellationToken = default);
 
     /// <summary>Apply this domain's DNS records via the GoDaddy API, then auto-verify. POST /domains/:id/dns/godaddy</summary>
+    [Obsolete("Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from DomainRetrieveAsync / DomainRetrieveRecordsCsvAsync at your DNS provider. This method will be removed in 2.0.")]
     Task<JsonElement> DomainApplyGoDaddyDnsAsync(string domainId, string apiKey, string apiSecret, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -65,6 +68,7 @@ public partial interface ISendDart
     /// preserved), then auto-verify. Namecheap must have the calling server's IP
     /// whitelisted. POST /domains/:id/dns/namecheap
     /// </summary>
+    [Obsolete("Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from DomainRetrieveAsync / DomainRetrieveRecordsCsvAsync at your DNS provider. This method will be removed in 2.0.")]
     Task<JsonElement> DomainApplyNamecheapDnsAsync(string domainId, NamecheapDnsCredentials credentials, CancellationToken cancellationToken = default);
 
     /// <summary>Delete a domain. DELETE /domains/:id</summary>

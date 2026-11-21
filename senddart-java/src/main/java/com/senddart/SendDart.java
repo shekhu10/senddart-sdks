@@ -3,6 +3,7 @@ package com.senddart;
 import com.senddart.http.ApiClient;
 import com.senddart.http.DefaultHttpTransport;
 import com.senddart.http.HttpTransport;
+import com.senddart.resources.Account;
 import com.senddart.resources.ApiKeys;
 import com.senddart.resources.Audiences;
 import com.senddart.resources.Automations;
@@ -13,11 +14,14 @@ import com.senddart.resources.Contacts;
 import com.senddart.resources.Domains;
 import com.senddart.resources.Emails;
 import com.senddart.resources.Events;
+import com.senddart.resources.Inboxes;
 import com.senddart.resources.Logs;
 import com.senddart.resources.Polls;
 import com.senddart.resources.Segments;
+import com.senddart.resources.Suppressions;
 import com.senddart.resources.Templates;
 import com.senddart.resources.Topics;
+import com.senddart.resources.Usage;
 import com.senddart.resources.Webhooks;
 
 import java.time.Duration;
@@ -48,7 +52,7 @@ import java.time.Duration;
  */
 public class SendDart {
     public static final String DEFAULT_BASE_URL = "https://www.senddart.com/api";
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "1.1.0";
     public static final String USER_AGENT = "senddart-java/" + VERSION;
 
     /**
@@ -58,7 +62,8 @@ public class SendDart {
      * outside it is a {@code 400 invalid_idempotency_key}.
      *
      * <p>The header is honoured by {@code POST /emails} and
-     * {@code POST /emails/batch}, plus received-email reply/forward. Every other endpoint ignores it, so a
+     * {@code POST /emails/batch}, plus received-email reply/forward and the
+     * inbox sends (thread reply/forward, draft send). Every other endpoint ignores it, so a
      * retry there creates a second resource.
      *
      * <p>This SDK does not check the length itself — the server is the
@@ -82,6 +87,11 @@ public class SendDart {
     private final Events events;
     private final ApiKeys apiKeys;
     private final Polls polls;
+    private final Account account;
+    private final Suppressions suppressions;
+    private final Inboxes inboxes;
+    private final Usage usage;
+    private final ApiClient api;
 
     public SendDart(String apiKey) {
         this(apiKey, DEFAULT_BASE_URL);
@@ -107,6 +117,7 @@ public class SendDart {
     /** Inject a custom {@link HttpTransport} (used by the test suite). */
     public SendDart(String apiKey, String baseUrl, HttpTransport transport) {
         ApiClient api = new ApiClient(apiKey, baseUrl, USER_AGENT, transport);
+        this.api = api;
         this.emails = new Emails(api);
         this.batch = new Batch(api);
         this.domains = new Domains(api);
@@ -123,6 +134,10 @@ public class SendDart {
         this.events = new Events(api);
         this.apiKeys = new ApiKeys(api);
         this.polls = new Polls(api);
+        this.account = new Account(api);
+        this.suppressions = new Suppressions(api);
+        this.inboxes = new Inboxes(api);
+        this.usage = new Usage(api);
     }
 
     /** Sent email (send / batch / list / get / attachments / reschedule / cancel) + {@code emails().receiving()}. */
@@ -165,8 +180,32 @@ public class SendDart {
     /** Custom automation events — {@code domain} is REQUIRED on send. */
     public Events events() { return events; }
 
+    /** API keys: list, plus create / update / revoke with a full-access key. */
     public ApiKeys apiKeys() { return apiKeys; }
 
     /** Read-only in-email poll results. */
     public Polls polls() { return polls; }
+
+    /** The account that owns the API key (plan, status, timezone). */
+    public Account account() { return account; }
+
+    /** The suppression list (addresses SendDart will not send to). */
+    public Suppressions suppressions() { return suppressions; }
+
+    /** Shared inboxes, with {@code labels()}, {@code threads()}, {@code drafts()} and {@code agent()}. */
+    public Inboxes inboxes() { return inboxes; }
+
+    /** The account's usage meters and limits. */
+    public Usage usage() { return usage; }
+
+    /**
+     * Status and headers ({@code RateLimit-*}, {@code Retry-After}, …) of the
+     * most recent HTTP response this client received, success or error, or
+     * {@code null} before the first request. Thread-safe; when several threads
+     * share a client it is whichever response landed last, so prefer
+     * {@link SendDartResponse#headers()} / {@link SendDartException#getHeaders()}
+     * for one specific call. Also the only way to read headers of the calls
+     * that return {@code byte[]} or {@code String}.
+     */
+    public ResponseMeta lastResponse() { return api.lastResponse(); }
 }

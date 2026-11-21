@@ -185,6 +185,9 @@ public class Campaign
     [JsonPropertyName("created_at")]
     public string CreatedAt { get; set; } = null!;
 
+    [JsonPropertyName("updated_at")]
+    public string? UpdatedAt { get; set; }
+
     /// <summary>A/B config + decision. <c>Enabled = false</c> when not an A/B campaign.</summary>
     [JsonPropertyName("ab_test")]
     public CampaignAbInfo? AbTest { get; set; }
@@ -272,6 +275,9 @@ public class CampaignListItem
 
     [JsonPropertyName("created_at")]
     public string? CreatedAt { get; set; }
+
+    [JsonPropertyName("updated_at")]
+    public string? UpdatedAt { get; set; }
 
     [JsonPropertyName("scheduled_at")]
     public string? ScheduledAt { get; set; }

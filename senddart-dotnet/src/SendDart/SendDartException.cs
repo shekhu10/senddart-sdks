@@ -21,7 +21,12 @@ namespace SendDart;
 ///   <item><see cref="Sent"/> / <see cref="SentCount"/> — a
 ///   <c>POST /emails/batch</c> that failed part way through, naming the emails
 ///   that DID go out.</item>
+///   <item><see cref="Waiting"/> / <see cref="Oldest"/> — 409
+///   <c>waiting_enrollments</c> on an automation update that would re-enable
+///   it with contacts left waiting; repeat with <c>on_waiting</c>.</item>
 /// </list>
+/// The failed response's headers are on <see cref="Headers"/> (parsed rate-limit
+/// headers on <see cref="RateLimit"/>).
 /// Anything else the body carried stays reachable through <see cref="Extra"/>.
 /// Branch on <see cref="Name"/> together with <see cref="StatusCode"/>, never on
 /// <see cref="Exception.Message"/> — message text is scrubbed server-side and is
@@ -76,6 +81,44 @@ public class SendDartException : Exception
     /// <summary>Items never attempted; does not count unconfirmed reserved items.</summary>
     public int? UnsentCount { get; }
 
+    /// <summary>
+    /// On 409 <c>waiting_enrollments</c> (turning an automation back on while
+    /// contacts have waited more than an hour): how many contacts are waiting,
+    /// else <c>null</c>. Repeat the update with
+    /// <see cref="AutomationUpdateOptions.OnWaiting"/> set. Not retryable as-is.
+    /// </summary>
+    public int? Waiting { get; }
+
+    /// <summary>
+    /// On 409 <c>waiting_enrollments</c>: the oldest waiting contact's due time
+    /// (ISO 8601), else <c>null</c>.
+    /// </summary>
+    public string? Oldest { get; }
+
+    /// <summary>
+    /// The failed response's headers, keyed case-insensitively; empty when no
+    /// response arrived (<c>timeout</c> / <c>network_error</c>). Most useful on a
+    /// 429 — see <see cref="RateLimit"/>.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Headers { get; internal set; } = EmptyHeaders;
+
+    /// <summary>
+    /// The failed response's <c>RateLimit-*</c> / <c>Retry-After</c> headers,
+    /// parsed; <c>null</c> when it carried none (or no response arrived).
+    /// </summary>
+    public RateLimitInfo? RateLimit { get; internal set; }
+
+    /// <summary>Attach the response the error came from (headers + rate limit).</summary>
+    internal SendDartException WithResponse(SendDartResponseInfo response)
+    {
+        Headers = response.Headers;
+        RateLimit = response.RateLimit;
+        return this;
+    }
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyHeaders =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
     public SendDartException(int statusCode, string name, string message)
         : this(statusCode, name, message, (IReadOnlyDictionary<string, JsonElement>?)null)
     {
@@ -111,6 +154,8 @@ public class SendDartException : Exception
         Id = Read<string>(Extra, "id");
         Reserved = Read<List<EmailCreated>>(Extra, "reserved");
         UnsentCount = Extra.TryGetValue("unsent_count", out var count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var value) ? value : null;
+        Waiting = Extra.TryGetValue("waiting", out var waiting) && waiting.ValueKind == JsonValueKind.Number && waiting.TryGetInt32(out var waitingCount) ? waitingCount : null;
+        Oldest = Extra.TryGetValue("oldest", out var oldest) && oldest.ValueKind == JsonValueKind.String ? oldest.GetString() : null;
     }
 
     private static readonly IReadOnlyDictionary<string, JsonElement> EmptyExtra =

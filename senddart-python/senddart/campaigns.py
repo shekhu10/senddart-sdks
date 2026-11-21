@@ -5,7 +5,7 @@ targets; ``from`` may be a different verified domain)."""
 from typing import Any, Dict, List, TypedDict, Union
 
 from . import http_client
-from .http_client import paginate, path_escape as _e
+from .http_client import paginate, path_escape as _e, pick_query
 
 CreateParams = TypedDict(
     "CreateParams",
@@ -60,11 +60,51 @@ UpdateParams = TypedDict(
 )
 
 
+class TestParams(TypedDict):
+    # 1-5 addresses; a comma-separated string is accepted too.
+    to: Union[str, List[str]]
+
+
+class RemoveBouncedContactsParams(TypedDict):
+    version: str  # the 64-hex `version` from bounced_contacts()
+
+
+class FollowupParams(TypedDict, total=False):
+    condition: str  # required: 'delivered' | 'opened' | 'clicked' | 'replied'
+    delay_days: int  # required: 0-7
+    delay_hours: int  # required: 0-23
+    html: str  # required: the follow-up body
+    subject: str  # omit or "" to reuse the campaign's subject
+    auto_followup: bool
+
+
+class FollowupUpdateParams(FollowupParams, total=False):
+    # Also send the edited follow-up to recipients it already went to.
+    resend_previously_sent: bool
+
+
+class RecipientListParams(TypedDict, total=False):
+    # 'delivered' | 'opened' | 'clicked' | 'bounced' | 'complained' | 'failed' | 'suppressed'
+    type: str
+    limit: int  # 1-100 (default 20)
+    after: str  # the `id` of the last recipient of the previous page
+
+
+class ClickedLinksParams(TypedDict, total=False):
+    limit: int  # 1-100 (default 50)
+
+
 class Campaigns:
     """``senddart.Campaigns`` — the /campaigns endpoints."""
 
     CreateParams = CreateParams
     UpdateParams = UpdateParams
+    TestParams = TestParams
+    RemoveBouncedContactsParams = RemoveBouncedContactsParams
+    FollowupParams = FollowupParams
+    FollowupUpdateParams = FollowupUpdateParams
+    RecipientListParams = RecipientListParams
+    ClickedLinksParams = ClickedLinksParams
 
     @classmethod
     def create(cls, params):
@@ -73,17 +113,19 @@ class Campaigns:
 
     @classmethod
     def get(cls, campaign_id):
-        """Retrieve a campaign. GET /campaigns/:id"""
+        """Retrieve a campaign (rows carry ``updated_at``). GET /campaigns/:id"""
         return http_client.request("GET", f"/campaigns/{_e(campaign_id)}")
 
     @classmethod
     def list(cls, params=None):
-        """List campaigns. GET /campaigns"""
+        """List campaigns (rows carry ``updated_at``). GET /campaigns"""
         return http_client.request("GET", f"/campaigns{paginate(params)}")
 
     @classmethod
     def update(cls, campaign_id, params):
-        """Update a campaign. PATCH /campaigns/:id"""
+        """Update a campaign. A ``{"name"}``-only rename is allowed in any
+        status; every other field can only change while the campaign is a
+        draft. PATCH /campaigns/:id"""
         return http_client.request("PATCH", f"/campaigns/{_e(campaign_id)}", params)
 
     @classmethod
@@ -126,3 +168,123 @@ class Campaigns:
     def remove(cls, campaign_id):
         """Delete a campaign. DELETE /campaigns/:id"""
         return http_client.request("DELETE", f"/campaigns/{_e(campaign_id)}")
+
+    @classmethod
+    def duplicate(cls, campaign_id):
+        """Copy a campaign (any status) into a new DRAFT, follow-up rules
+        included. Returns ``{"object": "campaign", "id", "name"}``.
+        POST /campaigns/:id/duplicate"""
+        return http_client.request("POST", f"/campaigns/{_e(campaign_id)}/duplicate")
+
+    @classmethod
+    def test(cls, campaign_id, params, options=None):
+        """Send a test copy to 1-5 addresses (``{"to": str | [str]}``). The
+        subject is prefixed ``[Test] ``, merge tags render sample/fallback
+        values and the campaign's status is unchanged. Needs the send scope.
+        ``options={"idempotency_key": ...}`` makes a repeat return the first
+        answer. Returns ``{"object": "email", "id", "to": [str]}``.
+        POST /campaigns/:id/test"""
+        return http_client.request("POST", f"/campaigns/{_e(campaign_id)}/test", params, options)
+
+    @classmethod
+    def save_as_template(cls, campaign_id):
+        """Save the campaign's content as a new DRAFT template (422
+        ``validation_error`` when it has no content). Returns
+        ``{"object": "template", "id", "name"}``. POST /campaigns/:id/template"""
+        return http_client.request("POST", f"/campaigns/{_e(campaign_id)}/template")
+
+    @classmethod
+    def continue_sending(cls, campaign_id):
+        """Resume a campaign the server ``paused`` (reputation or limit pause)
+        once its checks pass. Needs the send scope. Returns ``{"id", "status":
+        "queued", "remaining"}``; a campaign that is not paused, changed, or has
+        nothing left is a 409 ``validation_error``, and quota/plan/reputation
+        gates raise their usual names. POST /campaigns/:id/continue"""
+        return http_client.request("POST", f"/campaigns/{_e(campaign_id)}/continue")
+
+    @classmethod
+    def bounced_contacts(cls, campaign_id):
+        """Preview the campaign's bounced contacts: ``{"count", "sample"
+        (up to 25 emails), "version"}``. Pass ``version`` to
+        :meth:`remove_bounced_contacts`. GET /campaigns/:id/bounced-contacts"""
+        return http_client.request("GET", f"/campaigns/{_e(campaign_id)}/bounced-contacts")
+
+    @classmethod
+    def remove_bounced_contacts(cls, campaign_id, params):
+        """Remove the bounced contacts previewed by :meth:`bounced_contacts`
+        — ``{"version"}``. Returns ``{"removed"}``. A 409 ``validation_error``
+        means the list changed since the preview: fetch it again.
+        POST /campaigns/:id/bounced-contacts"""
+        return http_client.request(
+            "POST", f"/campaigns/{_e(campaign_id)}/bounced-contacts", params
+        )
+
+    @classmethod
+    def batches(cls, campaign_id):
+        """Daily-batch progress: ``{"remaining_count", "current_batch_id",
+        "can_send", "history_complete", "in_progress", "data": [{"id",
+        "requested_count", "selected_count", "created_at", "attempted_count",
+        "sent_count", "failed_count"}]}`` — newest first, at most 100, and
+        not a paginated list. GET /campaigns/:id/batches"""
+        return http_client.request("GET", f"/campaigns/{_e(campaign_id)}/batches")
+
+    @classmethod
+    def create_followup(cls, campaign_id, params):
+        """Add a follow-up to a ``sending``/``sent`` campaign (at most 5
+        active). ``condition``, ``delay_days``, ``delay_hours`` and ``html``
+        are required. Needs the write and send scopes. Returns
+        ``{"object": "campaign_followup", "id", "recipients"}``.
+        POST /campaigns/:id/followups"""
+        return http_client.request("POST", f"/campaigns/{_e(campaign_id)}/followups", params)
+
+    @classmethod
+    def get_followup(cls, campaign_id, followup_id):
+        """Retrieve a follow-up: ``condition``, ``delay``, ``delay_days``,
+        ``delay_hours``, ``subject``, ``html``, ``status``, ``run_at``,
+        ``sent_count``, ``mode`` ('manual' | 'auto'), ``auto_followup``,
+        ``content_version``, ``active`` and ``delivery_counts`` (``pending``,
+        ``sending``, ``sent``, ``failed``, ``canceled``).
+        GET /campaigns/:id/followups/:followup_id"""
+        return http_client.request(
+            "GET", f"/campaigns/{_e(campaign_id)}/followups/{_e(followup_id)}"
+        )
+
+    @classmethod
+    def update_followup(cls, campaign_id, followup_id, params):
+        """Replace a follow-up. Send the FULL body again (it is validated like
+        :meth:`create_followup`), plus ``resend_previously_sent`` to also send
+        the edit to recipients it already reached. Returns
+        ``{"object": "campaign_followup", "id", "recipients"}``.
+        PATCH /campaigns/:id/followups/:followup_id"""
+        return http_client.request(
+            "PATCH", f"/campaigns/{_e(campaign_id)}/followups/{_e(followup_id)}", params
+        )
+
+    @classmethod
+    def remove_followup(cls, campaign_id, followup_id):
+        """Cancel a follow-up (not a hard delete). Returns
+        ``{"object": "campaign_followup", "id", "canceled": True}``.
+        DELETE /campaigns/:id/followups/:followup_id"""
+        return http_client.request(
+            "DELETE", f"/campaigns/{_e(campaign_id)}/followups/{_e(followup_id)}"
+        )
+
+    @classmethod
+    def recipients(cls, campaign_id, params=None):
+        """One page of the people the campaign went to, optionally only one
+        outcome (``type``). Rows: ``{"object": "campaign_recipient", "id",
+        "email", "contact_id", "status", "sent_at", "opened_at", "clicked_at",
+        "open_count", "click_count"}``; page on with ``after`` = the last
+        row's ``id``. Marketing analytics: paid marketing plans only.
+        GET /campaigns/:id/recipients"""
+        qs = pick_query(params, ("type", "limit", "after"))
+        return http_client.request("GET", f"/campaigns/{_e(campaign_id)}/recipients{qs}")
+
+    @classmethod
+    def clicked_links(cls, campaign_id, params=None):
+        """Every tracked link with its click total, most-clicked first:
+        ``{"object": "list", "data": [{"object": "campaign_link", "url",
+        "clicks"}]}`` (``limit`` 1-100, default 50). Marketing analytics: paid
+        marketing plans only. GET /campaigns/:id/clicked-links"""
+        qs = pick_query(params, ("limit",))
+        return http_client.request("GET", f"/campaigns/{_e(campaign_id)}/clicked-links{qs}")

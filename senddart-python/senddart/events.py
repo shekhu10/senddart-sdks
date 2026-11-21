@@ -64,6 +64,13 @@ class Events:
         return http_client.request("GET", f"/events{paginate(params)}")
 
     @classmethod
+    def get(cls, event_id):
+        """Retrieve one custom-event definition by its id OR its name:
+        ``{"object": "event", "id", "name", "schema", "created_at",
+        "updated_at"}``. GET /events/:id"""
+        return http_client.request("GET", f"/events/{_e(event_id)}")
+
+    @classmethod
     def update(cls, event_id, params):
         """Update a custom-event definition's payload schema. The event NAME is
         immutable — create a new event to rename. PATCH /events/:id"""

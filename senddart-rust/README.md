@@ -56,6 +56,8 @@ Some errors are a superset of `{ statusCode, name, message }`. `ApiError` models
 | `limit` | `plan_limit_reached`, `daily_quota_exceeded`, `monthly_quota_exceeded`, `contact_limit_reached`, `ai_credits_exceeded`, `automation_quota_exceeded` | WHICH allowance ran out (`kind`), `used` / `limit` / `remaining`, the rolling `period`, the current `plan`, the cheapest `next_plan` that would fit (`None` when only Enterprise does), and prepaid `credits` for the email-quota kinds |
 | `reputation` | `reputation_paused`, `reputation_limit_exceeded`, `sending_service_unavailable` | whether it is `retryable`, the `scope` (`tenant` / `domain` / `platform`), hourly and daily counters, and `retry_at` |
 | `sent` / `sent_count` | any `POST /emails/batch` that failed part way through, with or without an `Idempotency-Key` | the emails that DID go out, so a retry does not send them twice. The key changes only the status — a keyless partial is downgraded to `422` so nothing auto-retries it. `sent_count` falls back to `sent.len()` when the server omits it |
+| `waiting()` / `oldest()` | `409 waiting_enrollments` from `automations.update` when enabling an automation whose contacts waited more than an hour | how many contacts are waiting and since when. Not retryable as-is — repeat the update with `.with_on_waiting(OnWaiting::Resume)` or `OnWaiting::SkipWaiting` |
+| `headers` / `rate_limit()` | every API error | the response headers (lower-cased names; `api.header(name)` is case-insensitive) and the parsed `RateLimit-*` / `Retry-After` values — see [Rate limits](#rate-limits) |
 
 ```rust
 match senddart.emails.send(email).await {
@@ -130,9 +132,9 @@ SendDart is **domain-first**: each verified sending domain owns its own contact 
 
 ## Resources
 
-One client field per resource, each following a consistent `create` / `get` / `list` / `update` / `remove` shape plus resource-specific verbs. `api_keys` is the deliberate exception — it is read-only, see [API keys are dashboard-only](#api-keys-are-dashboard-only):
+One client field per resource, each following a consistent `create` / `get` / `list` / `update` / `remove` shape plus resource-specific verbs:
 
-`emails` (with nested `emails.receiving`), `batch`, `domains`, `audiences`, `contacts`, `contact_properties`, `campaigns`, `segments`, `topics`, `templates`, `automations`, `webhooks`, `logs`, `events`, `api_keys`, `polls`.
+`emails` (with nested `emails.receiving`), `batch`, `domains`, `audiences`, `contacts`, `contact_properties`, `campaigns`, `segments`, `topics`, `templates`, `automations`, `webhooks`, `logs`, `events`, `api_keys`, `polls`, `account`, `inboxes` (with nested `labels`, `threads`, `drafts`, `agent`), `suppressions`, `usage`.
 
 ```rust
 use senddart::*;
@@ -147,6 +149,25 @@ senddart.emails.list_filtered(Some(                         // folder takes one 
     ListEmailsParams::new().with_folder(FOLDER_SCHEDULED),    // FOLDER_* consts (outbox/sent/
 )).await?;                                                    // scheduled/failed); any other
                                                               // value is rejected
+senddart.emails.list_filtered(Some(
+    ListEmailsParams::new()
+        .with_engagement("opened")                            // delivered/opened/clicked/
+                                                              // replied/bounced/complained
+        .with_campaign_scope(CAMPAIGN_SCOPE_DIRECT)           // one-off sends only
+        .with_created_after("2026-01-01T00:00:00Z")           // inclusive; `after`/`before`
+        .with_created_before("2026-02-01T00:00:00Z"),         // stay the page cursors
+)).await?;
+senddart.emails.list_filtered(Some(
+    ListEmailsParams::new()
+        .with_statuses(["bounced", "failed"])                 // any of these (merged with status)
+        .with_api_key_id(key_id)                              // sent with this API key
+        .with_query("invoice"),                               // Resend's name for search
+)).await?;
+senddart.emails.metrics(EmailMetricsParams::new()             // counters per UTC day /
+    .with_start_date("2026-11-01")                            // domain / campaign
+    .with_end_date("2026-11-07")
+    .with_dimensions("period,domain")).await?;
+senddart.emails.share(id).await?;                           // public link, 48 h; replaces the last
 senddart.emails.sources().await?;                           // per-source totals (campaign/
                                                               // automation/api/individual)
 senddart.emails.get(id).await?;
@@ -156,8 +177,12 @@ senddart.emails.cancel(id).await?;
 
 // Inbound email
 senddart.emails.receiving.list(None).await?;
+senddart.emails.receiving.list_filtered(Some(
+    ListReceivedEmailsParams::new().with_search("invoice").with_created_after("2026-11-01T00:00:00Z"),
+)).await?;
 senddart.emails.receiving.list_addresses().await?;
 senddart.emails.receiving.get(id).await?;
+senddart.emails.receiving.update(id, UpdateReceivedEmailOptions::new().with_read(true)).await?; // read / read_at
 senddart.emails.receiving.list_attachments(id, None).await?;
 let pdf: Vec<u8> = senddart.emails.receiving.get_attachment(id, att_id).await?;
 senddart.emails.receiving.forward(id, ForwardReceivedEmailOptions::new(from, ["team@you.com"])).await?;
@@ -173,15 +198,16 @@ let batch = senddart.batch.send_emails(vec![
 ]).await?;
 if batch.queued { /* not transmitted yet — poll emails.get(id) */ }
 
-// Domains (incl. claiming a domain verified elsewhere + one-click DNS)
+// Domains (incl. claiming a domain verified elsewhere)
 senddart.domains.create(CreateDomainOptions::new("example.com")).await?;
 senddart.domains.verify(id).await?;
 senddart.domains.claim(ClaimDomainOptions::new("example.com")).await?;
 senddart.domains.verify_claim(id).await?;
 senddart.domains.mx_check("example.com").await?;
-let csv: Vec<u8> = senddart.domains.records_csv(id).await?;
-senddart.domains.detect_dns(id).await?;
-senddart.domains.apply_cloudflare_dns(id, "cf_token").await?;
+let csv: Vec<u8> = senddart.domains.records_csv(id).await?; // add these at your DNS provider
+// detect_dns / apply_cloudflare_dns / apply_godaddy_dns / apply_namecheap_dns are
+// #[deprecated]: automatic DNS setup was retired on 2026-10-15 and the API answers
+// 410 dns_setup_disabled. They will be removed in 2.0.
 
 // Contacts are DOMAIN-FIRST
 senddart.comntacts.create(
@@ -202,7 +228,15 @@ senddart.comntacts.batch_in_domain("yourdomain.com", contacts, None).await?;
 senddart.comntacts.import(audience_id, csv_text, ImportCsvOptions::new()).await?; // inline: ≤5 MB / 10k rows
 // Bigger files: presign a direct upload, PUT the bytes yourself, then import by key.
 let slot = senddart.comntacts.create_import_upload(audience_id, "contacts.csv", size).await?;
+let preview = senddart.comntacts.preview_import(audience_id, &slot.storage_key).await?; // writes nothing
+println!("{} new, {} existing, {} invalid", preview.new_contacts, preview.existing_contacts, preview.invalid_rows);
 senddart.comntacts.import_from_storage_key(audience_id, &slot.storage_key, ImportCsvOptions::new()).await?;
+// Map columns yourself (one must be "email"); the preview echoes header_row,
+// header_is_data and the mapping it used.
+let mapping = HashMap::from([("E-mail".to_string(), "email".to_string())]);
+senddart.comntacts.preview_import_with_mapping(audience_id, &slot.storage_key, mapping).await?;
+senddart.comntacts.import_from_storage_key(audience_id, &slot.storage_key,
+    ImportCsvOptions::new().with_mapping("E-mail", "email")).await?;
 
 // Contact properties (custom fields / merge tags)
 senddart.comntact_properties.create(
@@ -218,6 +252,34 @@ senddart.campaigns.create(
 senddart.campaigns.send(id, Some("2026-08-01T09:00:00Z")).await?;
 senddart.campaigns.stats(id).await?;
 senddart.campaigns.engagement(id).await?; // who opened / clicked / replied (≤500 each)
+senddart.campaigns.update(id, UpdateCampaignOptions::new().with_name("Q4 launch")).await?; // a rename works in any status
+senddart.campaigns.test(id, ["me@yourdomain.com"]).await?;  // "[Test] " subject, 1–5 addresses
+senddart.campaigns.duplicate(id).await?;                    // new draft copy
+senddart.campaigns.save_as_template(id).await?;             // new draft template
+senddart.campaigns.continue_sending(id).await?;             // resume a `paused` campaign
+senddart.campaigns.batches(id).await?;                      // send batches, newest first
+let bounced = senddart.campaigns.bounced_contacts(id).await?;
+senddart.campaigns.remove_bounced_contacts(id, &bounced.version).await?; // 409 if the list changed
+
+// Managed follow-ups on a sending / sent campaign (max 5 active)
+let followup = senddart.campaigns.create_followup(
+    id,
+    CampaignFollowupOptions::new(ManagedFollowupCondition::Opened, 2, 0, "<p>Did you see this?</p>")
+        .with_auto_followup(true),
+).await?;
+senddart.campaigns.get_followup(id, &followup.id).await?;  // incl. delivery_counts
+senddart.campaigns.update_followup(                          // send the FULL follow-up again
+    id,
+    &followup.id,
+    UpdateCampaignFollowupOptions::new(
+        CampaignFollowupOptions::new(ManagedFollowupCondition::Opened, 3, 0, "<p>Last call</p>"),
+    )
+    .with_resend_previously_sent(false),
+).await?;
+senddart.campaigns.remove_followup(id, &followup.id).await?; // cancels it (`canceled: true`)
+senddart.campaigns.recipients(id, Some(ListCampaignRecipientsParams::new().with_type("opened"))).await?;
+senddart.campaigns.clicked_links(id).await?;                // links by click total (or clicked_links_with_limit)
+
 senddart.segments.create(
     CreateSegmentOptions::new("yourdomain.com", "VIP")
         .with_filter(
@@ -228,11 +290,17 @@ senddart.segments.create(
 ).await?;
 senddart.segments.list(ListSegmentsParams::new("example.com")).await?;
 senddart.segments.contacts(id, None).await?; // preview who matches
+// Move one contact (SegmentMoveOptions::contact) or all of them to another segment
+// in the same audience. Preview first, then pin the count so a change in between
+// fails with 409 instead of moving a different set.
+let plan = senddart.segments.move_contacts(id, SegmentMoveOptions::all(dest_id).with_preview(true)).await?;
+senddart.segments.move_contacts(id, SegmentMoveOptions::all(dest_id).with_expected_count(plan.count)).await?;
 
 // Templates
 senddart.templates.create(CreateTemplateOptions::new("Welcome").with_subject("Hi {{first_name}}").with_html(html)).await?;
 senddart.templates.duplicate(id, None).await?;
 senddart.templates.publish(id).await?;
+senddart.templates.list_filtered(Some(ListTemplatesParams::new().with_folder_id(TEMPLATE_FOLDER_ROOT))).await?;
 senddart.emails.send(
     SendEmailOptions::new(from, to, subject)          // an explicit from/subject wins
         .with_template_id(template_id)
@@ -245,9 +313,29 @@ senddart.emails.send(SendEmailOptions {            // leave them empty and the
     ..Default::default()
 }).await?;
 
-// API keys — read-only, see "API keys are dashboard-only" below. `token` is
-// the 8-character display prefix, never the secret.
+// API keys — on `list`, `token` is the 8-character display prefix, never the
+// secret; rows also carry `total_uses` and `created_by`. Writes need a
+// full-access key (see "API keys" below).
 senddart.api_keys.list(None).await?;
+let key = senddart.api_keys.create(CreateApiKeyOptions::new("Production")
+    .with_permission(ApiKeyPermission::SendingAccess)
+    .with_domain_ids([domain_id])).await?;              // key.token: the full secret, once
+senddart.api_keys.update(&key.id, UpdateApiKeyOptions::new().with_name("Prod sender")).await?;
+senddart.api_keys.remove(&key.id).await?;
+
+// Suppressions — addresses the account will not send to
+senddart.suppressions.create(CreateSuppressionOptions::new("jane@example.com")).await?;
+senddart.suppressions.list(Some(ListSuppressionsParams::new().with_origin("bounce"))).await?;
+senddart.suppressions.get("jane@example.com").await?;   // by id or address
+senddart.suppressions.remove("jane@example.com").await?;
+senddart.suppressions.batch_add(BatchAddSuppressionsOptions::new(emails)).await?;     // ≤1,000; `skipped` says why
+senddart.suppressions.batch_remove(BatchRemoveSuppressionsOptions::new(emails)).await?; // or .with_ids(..)
+
+// Usage — meters and limits; `limit: None` means unlimited
+senddart.usage.get().await?;
+
+// Account — the plan in force (lapse-aware), stored plan, status, timezone
+let account = senddart.account.get().await?;
 
 // Polls (read-only in-email poll results)
 senddart.polls.list(None).await?;
@@ -258,15 +346,57 @@ senddart.logs.list(Some(ListLogsParams::new().with_limit(100))).await?;
 senddart.logs.get(log_id).await?;
 ```
 
-### API keys are dashboard-only
+### API keys
 
-`api_keys` is the one read-only service on the client: it has `list` and nothing else.
+`api_keys.create`, `update` and `remove` need a **full-access** key (or the dashboard). A sending-access key is refused with `401 restricted_api_key`, so a leaked sending key cannot mint itself a replacement, promote itself to `full_access`, widen its own domain scope, or revoke other keys:
 
-Keys are created, re-scoped and revoked **only from a signed-in session in the SendDart dashboard**. The API enforces it — `POST /api-keys`, `PATCH /api-keys/:id` and `DELETE /api-keys/:id` answer `403 dashboard_only` to any caller authenticating with an API key, whatever its permission. Every call this crate makes authenticates with a key, so there is deliberately no Rust method for those routes; `senddart.api_keys.create(..)` is a compile error, not a runtime 403.
+```rust
+match senddart.api_keys.create(CreateApiKeyOptions::new("CI")).await {
+    Err(e) if e.api().is_some_and(|a| a.name == "restricted_api_key") => { /* use a full-access key */ }
+    other => { other?; }
+}
+```
 
-That boundary is worth having: a key that leaks cannot mint itself a replacement, promote itself to `full_access`, add a domain to its own scope, or revoke the keys you would have used to shut it down. Containing a leaked key is a dashboard action taken by a human, and it stays that way.
+`create` returns the full secret in `token` once; `list` only ever shows the non-secret 8-character prefix. A domain restriction (`with_domain_ids`) applies to sending-access keys only; switching a key to full access clears it, and `UpdateApiKeyOptions::new().with_domain_ids(Vec::<String>::new())` clears it explicitly.
 
-`api_keys.list` still works with a key and is the SDK-side tool for it — each row carries the non-secret 8-character display prefix, the permission, the domain scoping and `last_used_at`, which is enough to audit what is live and spot a key being used when it should not be. Revoke it in the dashboard.
+### Inboxes
+
+Shared inboxes: one address on a domain you send from, with labels, conversations (threads), drafts and AI agent settings.
+
+```rust
+let inbox = senddart.inboxes.create(
+    CreateInboxOptions::new().with_email_address("support@yourdomain.com").with_name("Support"),
+).await?;
+let label = senddart.inboxes.labels.create(&inbox.id, CreateInboxLabelOptions::new("Billing")).await?;
+
+let threads = senddart.inboxes.threads.list(&inbox.id, None).await?; // Inbox folder, most recent first
+senddart.inboxes.threads.search(&inbox.id,
+    SearchInboxThreadsParams::new().with_query("invoice").with_from("jane@example.com")).await?;
+let th = &threads.data[0];
+senddart.inboxes.threads.update(&inbox.id, &th.id,
+    UpdateInboxThreadOptions::new().with_folder("archive").with_read(true).with_assignee("ops@yourdomain.com")).await?;
+senddart.inboxes.threads.add_labels(&inbox.id, &th.id, AddInboxThreadLabelsOptions::new([&label.id])).await?;
+senddart.inboxes.threads.remove_label(&inbox.id, &th.id, &label.id).await?;
+senddart.inboxes.threads.remove(&inbox.id, &th.id).await?; // to Trash; again from Trash deletes it
+
+let emails = senddart.inboxes.threads.list_emails(&inbox.id, &th.id).await?; // oldest first
+let last = emails.data.last().unwrap();
+senddart.inboxes.threads.reply_with_idempotency_key(&inbox.id, &th.id, &last.id,
+    ReplyInboxThreadEmailOptions::new().with_html("<p>Thanks — we are on it.</p>"), "reply-1").await?;
+senddart.inboxes.threads.forward(&inbox.id, &th.id, &last.id,
+    ForwardInboxThreadEmailOptions::new(["teammate@yourdomain.com"])).await?;
+
+let draft = senddart.inboxes.drafts.create(&inbox.id, CreateInboxDraftOptions::new()
+    .with_to(["jane@example.com"]).with_subject("Following up").with_html("<p>Hi Jane</p>")).await?;
+senddart.inboxes.drafts.send(&inbox.id, &draft.id).await?; // { id, inbox_id, thread_id }
+
+senddart.inboxes.agent.update(&inbox.id, UpdateInboxAgentOptions::new()
+    .with_instructions("Answer billing questions politely.")
+    .with_actions(["draft_reply", "apply_label"])
+    .with_tone(InboxAgentTone::new().with_length(30).with_register(20))).await?;
+```
+
+Replies, forwards and draft sends need a full-access key and go through the normal send pipeline. Inbox errors are `422 validation_error` / `404 not_found` with a machine `code` in the error body (for example `receiving_choice_required` — set `CreateInboxOptions::with_receiving`).
 
 ### Topics
 
@@ -320,10 +450,32 @@ senddart.events.send(
 // Inspect execution
 let runs = senddart.automations.runs_filtered(
     &automation.id,
-    Some(ListAutomationRunsParams::new().with_status(["failed"])),
+    Some(ListAutomationRunsParams::new()
+        .with_status(["failed", "cancelled"])
+        .with_created_after("2026-11-01T00:00:00Z")),          // and with_created_before
 ).await?;
 senddart.automations.get_run(&automation.id, &runs.data[0].id).await?;
+senddart.automations.cancel_run(&automation.id, &runs.data[0].id).await?; // `cancelled: false` if already finished
 senddart.automations.stop(&automation.id).await?;
+senddart.automations.duplicate(&automation.id).await?; // copy starts disabled
+// `automations.list()` rows also carry `runs` (total runs), and a disabled
+// automation with contacts still mid-flow is listed as `draining`.
+```
+
+Turning an automation back on after its contacts have waited more than an hour answers `409 waiting_enrollments` instead of silently firing every overdue step. Decide, then repeat the update with `on_waiting`:
+
+```rust
+let enable = UpdateAutomationOptions::new().with_status("enabled");
+if let Err(err) = senddart.automations.update(&automation.id, enable.clone()).await {
+    match err.api() {
+        Some(api) if api.name == "waiting_enrollments" => {
+            eprintln!("{:?} contacts waiting since {:?}", api.waiting(), api.oldest());
+            // Resume runs their next step now; SkipWaiting enables for new contacts only.
+            senddart.automations.update(&automation.id, enable.with_on_waiting(OnWaiting::Resume)).await?;
+        }
+        _ => return Err(err),
+    }
+}
 ```
 
 Structural edits — `domain`, `trigger`, `trigger_config`, `connections`, and any step add/edit/delete — require the automation to be **disabled** first; the API answers `422 validation_error` otherwise.
@@ -340,13 +492,25 @@ let hook = senddart.webhooks.create(CreateWebhookOptions::new(
 senddart.webhooks.list(None).await?;
 senddart.webhooks.rotate(&hook.id).await?; // new secret, revealed once
 senddart.webhooks.test(&hook.id).await?;   // 200 even on failure — check `ok`
+
+// What the endpoint was sent, and sending one again
+let events = senddart.webhooks.list_events(&hook.id,
+    Some(ListWebhookEventsParams::new().with_status("failed"))).await?;
+let ev = senddart.webhooks.get_event(&hook.id, &events.data[0].id).await?; // with `payload`
+senddart.webhooks.list_event_attempts(&hook.id, &ev.id).await?;
+senddart.webhooks.replay_event(&hook.id, &ev.id).await?; // one attempt now, same payload and id
 ```
 
 The endpoint must be `https://` and must not resolve to a private address. Event names are
 `email.sent`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.complained`,
 `email.opened`, `email.clicked`, `email.failed`, `email.scheduled`, `email.suppressed`,
 `email.received`, `email.replied`, `email.unsubscribed`, `contact.created`, `contact.updated`,
-`contact.deleted`, `domain.created`, `domain.updated`, `domain.deleted` — short aliases such as
+`contact.deleted`, `domain.created`, `domain.updated`, `domain.deleted`, `contact.topics.updated`,
+`suppression.added`, `suppression.removed`, `topic.created`, `topic.updated`, `topic.deleted`,
+`inbox.created`, `inbox.updated`, `inbox.deleted`, `inbox.email.received`, `inbox.email.sent`,
+`inbox.thread.created`, `inbox.thread.assigned`, `inbox.thread.unassigned`,
+`inbox.thread.folder.updated`, `inbox.thread.labels.updated`, `inbox.draft.created`,
+`inbox.draft.updated`, `inbox.draft.deleted`, `inbox.draft.sent` — short aliases such as
 `opened` or `bounce` are accepted on write and stored in canonical form.
 
 Verify deliveries locally (pure HMAC-SHA256 — no HTTP request). Pass the EXACT raw body string; re-serializing parsed JSON breaks the signature:
@@ -364,7 +528,7 @@ if result.valid {
 
 ### Pagination
 
-`list` methods accept optional cursor pagination:
+`list` methods accept optional cursor pagination (there is no auto-paging stream — the crate stays free of a `futures` dependency; loop with `with_after(last_id)` while `has_more` is true):
 
 ```rust
 use senddart::PaginationParams;
@@ -385,13 +549,31 @@ senddart.emails.send_with_idempotency_key(email, "order-123").await?;
 senddart.batch.send_emails_with_idempotency_key(emails, "batch-42").await?;
 ```
 
-`POST /emails`, `POST /emails/batch`, and received-email reply/forward implement it. Every other endpoint — including `events.send` — ignores the header, so a retry there creates a second resource; de-duplicate on your side instead. `events.send_with_idempotency_key` still exists and still sends the header, but is deprecated for exactly that reason.
+`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends and inbox sends (`inboxes.threads.reply_with_idempotency_key` / `forward_with_idempotency_key`, `inboxes.drafts.send_with_idempotency_key`) implement it. Every other endpoint — including `events.send` — ignores the header, so a retry there creates a second resource; de-duplicate on your side instead. `events.send_with_idempotency_key` still exists and still sends the header, but is deprecated for exactly that reason.
 
 Reusing a key with a different payload is `409 invalid_idempotent_request`; reusing it while the first request is still in flight is `409 concurrent_idempotent_requests`; reusing it after the first request finished replays the stored status and body.
 
 ### Rate limits
 
 Only the `/emails` **send** surface is rate-limited: 30 requests / 60s per client IP. Reads (`GET /emails`, `GET /emails/:id`, the whole `emails.receiving` subtree and attachment listings) are NOT subject to that cap, so paging a large list no longer risks a 429. Capped responses carry `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` on success as well as on a 429, which is the supported way to pace yourself. The client already retries `429` and `503` automatically (honoring `Retry-After`, up to `DEFAULT_MAX_RETRIES` times) — tune it with `SendDart::builder(key).max_retries(n)`.
+
+Return types stay exactly as they were, so response headers are reached two ways:
+
+- **On an error**, `ApiError::headers` holds that response's headers and `api.rate_limit()` parses them — always the headers of the call that failed.
+- **After a success**, `senddart.last_response()` returns the status and headers of the most recent response the client received (after any retries), or `None` before the first call. The slot is shared by every clone of the client, so with concurrent calls read it right after your own `.await`.
+
+```rust
+senddart.emails.send(email).await?;
+if let Some(meta) = senddart.last_response() {
+    let rl = meta.rate_limit(); // RateLimit { limit, remaining, reset, retry_after }
+    if rl.remaining == Some(0) {
+        tokio::time::sleep(std::time::Duration::from_secs(rl.reset.unwrap_or(60))).await;
+    }
+    let request_id = meta.header("x-request-id"); // any header, case-insensitive
+}
+```
+
+`reset` is seconds until the window resets; `retry_after` is the `Retry-After` wait, not capped (the client's own retry wait is capped at 30s).
 
 ## Requirements
 

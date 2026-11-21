@@ -37,7 +37,7 @@ import (
 
 const (
 	// Version is the SDK version, sent in the User-Agent header.
-	Version = "1.0.0"
+	Version = "1.1.0"
 	// DefaultBaseURL is the production SendDart API host.
 	DefaultBaseURL = "https://www.senddart.com/api"
 
@@ -167,9 +167,15 @@ type ReputationDetail struct {
 //   - Sent / SentCount — a POST /emails/batch that failed part way through
 //     (with or without an Idempotency-Key) names the emails that DID
 //     go out, so they are not sent twice on retry.
+//   - Waiting / Oldest — a 409 waiting_enrollments from Automations.Update
+//     (enabling an automation whose contacts waited more than an hour while
+//     it was off) says how many contacts are waiting and since when.
 //
-// All three are absent on an ordinary error: Limit and Reputation are nil,
-// Sent is empty and SentCount is 0.
+// All of them are absent on an ordinary error: Limit, Reputation, Waiting and
+// Oldest are nil, Sent is empty and SentCount is 0.
+//
+// Header carries the error response's headers; RateLimit parses the
+// rate-limit ones (most useful on a 429).
 type SendDartError struct {
 	StatusCode int    `json:"statusCode"`
 	Name       string `json:"name"`
@@ -192,6 +198,19 @@ type SendDartError struct {
 	// falls back to len(Sent) when the server omits the count.
 	SentCount int `json:"sent_count,omitempty"`
 
+	// Waiting is how many contacts were left waiting while an automation was
+	// off; set on 409 waiting_enrollments, else nil. Repeat the
+	// Automations.Update call with OnWaiting set to AutomationOnWaitingResume
+	// or AutomationOnWaitingSkip. Not retryable as-is.
+	Waiting *int `json:"waiting,omitempty"`
+	// Oldest is the ISO 8601 due time of the longest-waiting contact on a 409
+	// waiting_enrollments; nil when absent or JSON null.
+	Oldest *string `json:"oldest,omitempty"`
+
+	// Header holds the error response's headers (nil for an error built
+	// without a response). See RateLimit.
+	Header http.Header `json:"-"`
+
 	// Body is the whole parsed error body, so fields this SDK version does
 	// not model yet are still reachable. Nil when the response was not a JSON
 	// object.
@@ -200,6 +219,15 @@ type SendDartError struct {
 
 func (e *SendDartError) Error() string {
 	return fmt.Sprintf("senddart: [%d %s] %s", e.StatusCode, e.Name, e.Message)
+}
+
+// RateLimit parses the RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset
+// and Retry-After headers of the error response.
+func (e *SendDartError) RateLimit() RateLimit {
+	if e == nil {
+		return RateLimit{}
+	}
+	return parseRateLimit(e.Header)
 }
 
 // ObjectRef is the slim acknowledgement { object, id } returned by several
@@ -268,8 +296,9 @@ func listPath(base string, p *ListParams) string {
 // column is VARCHAR(255)) — 255, not 256. A key outside that range is rejected
 // with invalid_idempotency_key (HTTP 400).
 //
-// The header is honoured by POST /emails, POST /emails/batch, and received-email reply/forward ONLY; every
-// other endpoint ignores it, so a retry there creates a second resource.
+// The header is honoured by POST /emails, POST /emails/batch, received-email reply/forward,
+// POST /campaigns/:id/test and inbox reply/forward/draft send ONLY; every other endpoint ignores it,
+// so a retry there creates a second resource.
 //
 // This package does not check the length itself — the server is the authority.
 // The constant is exported so the rule is discoverable.
@@ -282,10 +311,12 @@ type RequestOptions struct {
 	// trims it (IdempotencyKeyMaxLen); the server, not this package, rejects
 	// anything else with a 400 invalid_idempotency_key.
 	//
-	// Only POST /emails, POST /emails/batch, and received-email reply/forward honour the header — i.e.
-	// Emails.SendWithOptions, Batch.SendEmailsWithOptions, and ReceivingService's
-	// ReplyWithOptions / ForwardWithOptions. Other endpoints ignore it, so a retry there
-	// creates a second resource.
+	// Only POST /emails, POST /emails/batch, received-email reply/forward, campaign test
+	// sends and inbox sends honour the header — i.e. Emails.SendWithOptions,
+	// Batch.SendEmailsWithOptions, ReceivingService's ReplyWithOptions /
+	// ForwardWithOptions, Campaigns.TestWithOptions, and Inboxes.Threads'
+	// ReplyWithOptions / ForwardWithOptions and Inboxes.Drafts.SendWithOptions.
+	// Other endpoints ignore it, so a retry there creates a second resource.
 	IdempotencyKey string
 }
 
@@ -411,6 +442,15 @@ type Client struct {
 	ApiKeys           *ApiKeysService
 	Logs              *LogsService
 	Polls             *PollsService
+	// Inboxes manages shared inboxes, their labels, threads, drafts and AI
+	// agent settings.
+	Inboxes *InboxesService
+	// Suppressions manages the addresses the account will not send to.
+	Suppressions *SuppressionsService
+	// Usage reads the account's usage meters and limits (GET /usage).
+	Usage *UsageService
+	// Account reads the authenticated account (GET /user).
+	Account *AccountService
 }
 
 // NewClient creates a SendDart API client authenticated with the given API
@@ -440,6 +480,10 @@ func NewClient(apiKey string) *Client {
 	c.ApiKeys = &ApiKeysService{client: c}
 	c.Logs = &LogsService{client: c}
 	c.Polls = &PollsService{client: c}
+	c.Account = &AccountService{client: c}
+	c.Inboxes = newInboxesService(c)
+	c.Suppressions = &SuppressionsService{client: c}
+	c.Usage = &UsageService{client: c}
 	return c
 }
 
@@ -545,6 +589,19 @@ func parseAPIError(status int, body []byte) *SendDartError {
 	_ = json.Unmarshal(fields["id"], &apiErr.Id)
 	_ = json.Unmarshal(fields["reserved"], &apiErr.Reserved)
 	_ = json.Unmarshal(fields["unsent_count"], &apiErr.UnsentCount)
+	// waiting_enrollments extras; a JSON null leaves the pointer nil.
+	if raw, ok := fields["waiting"]; ok {
+		var waiting *int
+		if json.Unmarshal(raw, &waiting) == nil {
+			apiErr.Waiting = waiting
+		}
+	}
+	if raw, ok := fields["oldest"]; ok {
+		var oldest *string
+		if json.Unmarshal(raw, &oldest) == nil {
+			apiErr.Oldest = oldest
+		}
+	}
 
 	// Keep the raw body so extras this version does not model are reachable.
 	var raw map[string]any
@@ -568,7 +625,7 @@ func isRetryable(status int) bool {
 	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
 }
 
-var idempotentSendPath = regexp.MustCompile(`/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?$`)
+var idempotentSendPath = regexp.MustCompile(`/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?$|/inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward))$`)
 
 func retryAllowed(req *http.Request, status int, body []byte) bool {
 	apiErr := parseAPIError(status, body)
@@ -635,7 +692,10 @@ func backoffDelay(retryAfter string, attempt int) time.Duration {
 // retry loop. reqBody is the buffered request body (nil for bodyless calls);
 // it is re-wrapped in a fresh reader before each attempt because a body is
 // consumed once per send.
-func (c *Client) doRequest(req *http.Request, reqBody []byte) (int, []byte, error) {
+//
+// The final attempt's status and headers are recorded into the caller's
+// Response when the request context carries one (see WithResponse).
+func (c *Client) doRequest(req *http.Request, reqBody []byte) (int, http.Header, []byte, error) {
 	maxRetries := c.maxRetries()
 	for attempt := 0; ; attempt++ {
 		if reqBody != nil {
@@ -646,19 +706,27 @@ func (c *Client) doRequest(req *http.Request, reqBody []byte) (int, []byte, erro
 		status, header, body, err := c.attempt(req)
 		if err != nil {
 			// Network errors and timeouts are not retried.
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 		if !isRetryable(status) || attempt >= maxRetries || !retryAllowed(req, status, body) {
-			return status, body, nil
+			recordResponse(req.Context(), status, header)
+			return status, header, body, nil
 		}
 		timer := time.NewTimer(backoffDelay(header.Get("Retry-After"), attempt))
 		select {
 		case <-req.Context().Done():
 			timer.Stop()
-			return 0, nil, req.Context().Err()
+			return 0, nil, nil, req.Context().Err()
 		case <-timer.C:
 		}
 	}
+}
+
+// apiError parses a non-2xx response and attaches its headers.
+func apiError(status int, header http.Header, body []byte) *SendDartError {
+	e := parseAPIError(status, body)
+	e.Header = header
+	return e
 }
 
 // attempt performs a single HTTP round-trip with the per-request timeout applied
@@ -686,12 +754,12 @@ func (c *Client) attempt(req *http.Request) (int, http.Header, []byte, error) {
 // do executes the request through the chokepoint; on 2xx it unmarshals the JSON
 // body into v (when v is non-nil), on non-2xx it returns a *SendDartError.
 func (c *Client) do(req *http.Request, reqBody []byte, v any) error {
-	status, body, err := c.doRequest(req, reqBody)
+	status, header, body, err := c.doRequest(req, reqBody)
 	if err != nil {
 		return err
 	}
 	if status < 200 || status >= 300 {
-		return parseAPIError(status, body)
+		return apiError(status, header, body)
 	}
 	if v == nil || len(body) == 0 {
 		return nil
@@ -720,12 +788,12 @@ func requestRaw(ctx context.Context, c *Client, method, path string) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	status, body, err := c.doRequest(req, nil)
+	status, header, body, err := c.doRequest(req, nil)
 	if err != nil {
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, parseAPIError(status, body)
+		return nil, apiError(status, header, body)
 	}
 	return body, nil
 }

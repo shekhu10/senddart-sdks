@@ -51,6 +51,12 @@ pub struct Template {
     pub variables: Option<Vec<TemplateVariable>>,
     pub created_at: String,
     pub updated_at: String,
+    /// The template's folder; `None` when it is in no folder.
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    /// Who made the template; `None` when not recorded.
+    #[serde(default)]
+    pub created_by: Option<String>,
 }
 
 /// A row of `templates.list()` — a SMALLER shape than [`Template`], with no
@@ -71,6 +77,61 @@ pub struct TemplateListItem {
     pub has_unpublished_versions: Option<bool>,
     pub created_at: String,
     pub updated_at: String,
+    /// The template's folder; `None` when it is in no folder.
+    #[serde(default)]
+    pub folder_id: Option<String>,
+}
+
+/// The `folder_id` filter value for templates in no folder.
+pub const TEMPLATE_FOLDER_ROOT: &str = "root";
+
+/// Params for `templates.list_filtered`: pagination plus a folder filter.
+#[derive(Debug, Clone, Default)]
+pub struct ListTemplatesParams {
+    pub limit: Option<u32>,
+    pub after: Option<String>,
+    pub before: Option<String>,
+    /// A folder id, or [`TEMPLATE_FOLDER_ROOT`] for templates in no folder.
+    pub folder_id: Option<String>,
+}
+
+impl ListTemplatesParams {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_limit(mut self, limit: u32) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn with_after(mut self, after: impl Into<String>) -> Self {
+        self.after = Some(after.into());
+        self
+    }
+
+    pub fn with_before(mut self, before: impl Into<String>) -> Self {
+        self.before = Some(before.into());
+        self
+    }
+
+    pub fn with_folder_id(mut self, folder_id: impl Into<String>) -> Self {
+        self.folder_id = Some(folder_id.into());
+        self
+    }
+
+    fn to_query(&self) -> Vec<(&'static str, String)> {
+        let mut q = PaginationParams {
+            limit: self.limit,
+            after: self.after.clone(),
+            before: self.before.clone(),
+        }
+        .to_query();
+        if let Some(folder_id) = &self.folder_id {
+            q.push(("folder_id", folder_id.clone()));
+        }
+        q
+    }
 }
 
 /// A template variable definition accepted on create/update.
@@ -346,6 +407,16 @@ impl TemplatesSvc {
             .config
             .request(Method::GET, "/templates")
             .query(&page_query(params.as_ref()));
+        self.config.send(req).await
+    }
+
+    /// List templates, optionally in one folder (`GET /templates?folder_id=`).
+    pub async fn list_filtered(
+        &self,
+        params: Option<ListTemplatesParams>,
+    ) -> Result<ListResponse<TemplateListItem>> {
+        let query = params.map(|p| p.to_query()).unwrap_or_default();
+        let req = self.config.request(Method::GET, "/templates").query(&query);
         self.config.send(req).await
     }
 

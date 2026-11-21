@@ -3,7 +3,9 @@ package com.senddart.resources;
 import com.senddart.ListParams;
 import com.senddart.SendDartResponse;
 import com.senddart.http.ApiClient;
+import com.senddart.http.Query;
 import com.senddart.requests.CreateWebhookRequest;
+import com.senddart.requests.ListWebhookEventsParams;
 import com.senddart.requests.UpdateWebhookRequest;
 
 import javax.crypto.Mac;
@@ -69,6 +71,48 @@ public final class Webhooks extends Resource {
     /** {@code DELETE /webhooks/:id} */
     public SendDartResponse remove(String id) {
         return api.request("DELETE", "/webhooks/" + enc(id));
+    }
+
+    /** The first page (20) of what this endpoint was sent, newest first. {@code GET /webhooks/:id/events} */
+    public SendDartResponse listEvents(String id) { return listEvents(id, null); }
+
+    /**
+     * What this endpoint was sent, newest first — one row per message id:
+     * {@code { object: 'list', has_more, data: [{ object: 'webhook_event', id
+     * ('msg_…'), webhook_id, type, status ('delivered' | 'failed' | 'retrying'),
+     * attempts, response_status, error, created_at, last_attempt_at }] }}.
+     * {@code GET /webhooks/:id/events}
+     */
+    public SendDartResponse listEvents(String id, ListWebhookEventsParams params) {
+        Query q = new Query();
+        if (params != null) params.applyTo(q);
+        return api.request("GET", "/webhooks/" + enc(id) + "/events" + q);
+    }
+
+    /** One event, with the {@code payload} that was sent. {@code GET /webhooks/:id/events/:eventId} */
+    public SendDartResponse getEvent(String id, String eventId) {
+        return api.request("GET", "/webhooks/" + enc(id) + "/events/" + enc(eventId));
+    }
+
+    /**
+     * Every delivery attempt of one event: {@code { object: 'list', has_more:
+     * false, data: [{ object: 'webhook_event_attempt', id, event_id, attempt,
+     * status ('succeeded' | 'failed'), response_status, error, created_at }] }}.
+     * {@code GET /webhooks/:id/events/:eventId/attempts}
+     */
+    public SendDartResponse listEventAttempts(String id, String eventId) {
+        return api.request("GET", "/webhooks/" + enc(id) + "/events/" + enc(eventId) + "/attempts");
+    }
+
+    /**
+     * Send one event again, now — same payload and message id, one attempt,
+     * no automatic retries. Answers {@code { object: 'webhook_event_replay',
+     * id, attempt, event }}. A disabled endpoint, one no longer listening for
+     * the type, or a test event is a {@code 422 validation_error}. Needs write
+     * scope. {@code POST /webhooks/:id/events/:eventId/replay}
+     */
+    public SendDartResponse replayEvent(String id, String eventId) {
+        return api.request("POST", "/webhooks/" + enc(id) + "/events/" + enc(eventId) + "/replay");
     }
 
     /** Instance alias of {@link #verifyWebhookSignature(String, Map, String)}. */

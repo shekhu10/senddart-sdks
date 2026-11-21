@@ -131,6 +131,39 @@ public partial class SendDartClient
         return RequestAsync<ImportContactsResponse>(HttpMethod.Post, $"/audiences/{E(audienceId)}/contacts/import" + query, body, null, cancellationToken);
     }
 
+    public Task<ContactImportPreview> ContactImportPreviewAsync(string audienceId, string storageKey, CancellationToken cancellationToken = default)
+        => ContactImportPreviewAsync(audienceId, storageKey, null, cancellationToken);
+
+    public Task<ContactImportPreview> ContactImportPreviewAsync(string audienceId, string storageKey, IDictionary<string, string>? mapping, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(storageKey);
+        var body = new Dictionary<string, object> { ["storage_key"] = storageKey };
+        if (mapping is not null) body["mapping"] = mapping;
+        return RequestAsync<ContactImportPreview>(HttpMethod.Post, $"/audiences/{E(audienceId)}/contacts/import/preview", body, null, cancellationToken);
+    }
+
+    public Task<ImportContactsResponse> ContactImportAsync(string audienceId, ContactImportOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if ((options.Csv is null) == (options.StorageKey is null))
+        {
+            throw new ArgumentException("Set exactly one of Csv or StorageKey.", nameof(options));
+        }
+        var query = Query(
+            ("on_conflict", options.OnConflict),
+            ("create_properties", options.CreateProperties == false ? "false" : null),
+            ("segment_id", options.SegmentId));
+        var body = new Dictionary<string, object>();
+        if (options.StorageKey is not null) body["storage_key"] = options.StorageKey;
+        else
+        {
+            body["csv"] = options.Csv!;
+            if (options.FileName is not null) body["file_name"] = options.FileName;
+        }
+        if (options.Mapping is not null) body["mapping"] = options.Mapping;
+        return RequestAsync<ImportContactsResponse>(HttpMethod.Post, $"/audiences/{E(audienceId)}/contacts/import" + query, body, null, cancellationToken);
+    }
+
     public Task<ObjectRef> ContactUpdateAsync(ContactUpdateOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);

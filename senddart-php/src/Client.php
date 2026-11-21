@@ -15,12 +15,15 @@ use SendDart\Transport\TransportInterface;
  * `emails` (with nested `emails->receiving`),
  * `batch`, `domains`, `audiences`, `contacts`, `contactProperties`,
  * `campaigns`, `segments`, `topics`, `templates`, `automations`, `webhooks`,
- * `logs`, `events`, `apiKeys` (list only — key lifecycle is dashboard-only),
- * `polls`.
+ * `logs`, `events`, `apiKeys`, `polls`, `account`, `inboxes` (with
+ * `inboxes->labels`, `->threads`, `->drafts`, `->agent`), `suppressions`,
+ * `usage`.
  *
  * Successful calls return the decoded JSON response as an associative array.
  * Every non-2xx response throws {@see SendDartException} carrying the API
- * error shape (statusCode / name / message).
+ * error shape (statusCode / name / message). The status and headers of the
+ * most recent response (including rate-limit headers) are on
+ * {@see lastResponse()}; {@see autoPaginate()} walks every page of a list.
  */
 class Client
 {
@@ -42,6 +45,7 @@ class Client
     private string $apiKey;
     private string $baseUrl;
     private TransportInterface $transport;
+    private ?ResponseMeta $lastResponse = null;
 
     public readonly Resources\Emails $emails;
     public readonly Resources\Batch $batch;
@@ -59,6 +63,10 @@ class Client
     public readonly Resources\Events $events;
     public readonly Resources\ApiKeys $apiKeys;
     public readonly Resources\Polls $polls;
+    public readonly Resources\Account $account;
+    public readonly Resources\Inboxes $inboxes;
+    public readonly Resources\Suppressions $suppressions;
+    public readonly Resources\Usage $usage;
 
     /**
      * @param string $apiKey  Your API key, e.g. 'mb_xxxxxxxxx'.
@@ -102,6 +110,79 @@ class Client
         $this->events = new Resources\Events($this);
         $this->apiKeys = new Resources\ApiKeys($this);
         $this->polls = new Resources\Polls($this);
+        $this->account = new Resources\Account($this);
+        $this->inboxes = new Resources\Inboxes($this);
+        $this->suppressions = new Resources\Suppressions($this);
+        $this->usage = new Resources\Usage($this);
+    }
+
+    /**
+     * Status and headers of the most recent HTTP response this client
+     * received — success or error — or null before the first call (and after
+     * a network failure, which has no response). Resource methods keep
+     * returning the plain decoded array; read this right after a call for
+     * what only the headers carry:
+     *
+     * ```php
+     * $senddart->emails->send([...]);
+     * $rl = $senddart->lastResponse()?->rateLimit();
+     * echo $rl?->remaining;   // RateLimit-Remaining
+     * ```
+     *
+     * One value per client: it is overwritten by every request (including
+     * each page an {@see autoPaginate()} loop fetches). Errors also carry
+     * their own headers on {@see SendDartException::getHeaders()}.
+     */
+    public function lastResponse(): ?ResponseMeta
+    {
+        return $this->lastResponse;
+    }
+
+    /**
+     * Iterate every item of a cursor-paginated list, fetching pages lazily.
+     *
+     * `$listPage` is called with the params for each page — pass a list
+     * method, or a closure for one that needs an id or a required filter.
+     * After each page the cursor advances to the last item's id ('after')
+     * while the response says 'has_more'.
+     *
+     * ```php
+     * foreach ($senddart->autoPaginate([$senddart->campaigns, 'list'], ['limit' => 100]) as $campaign) { … }
+     * foreach ($senddart->autoPaginate(
+     *     fn (array $p) => $senddart->contacts->list(['domain' => 'yourdomain.com'] + $p),
+     *     ['limit' => 100],
+     * ) as $contact) { … }
+     * ```
+     *
+     * Walks forward only: an 'after' in $params is the starting cursor, and
+     * 'before' is rejected. Not for the non-paginated endpoints
+     * (e.g. `campaigns->batches()`, `emails->sources()`).
+     *
+     * @param callable(array): array $listPage
+     * @param array                  $params   First-page params (limit, filters, optional 'after').
+     *
+     * @return \Generator<int, array> Each list item, in API order.
+     *
+     * @throws SendDartException from the page fetch that failed.
+     */
+    public function autoPaginate(callable $listPage, array $params = []): \Generator
+    {
+        if (isset($params['before'])) {
+            throw new \InvalidArgumentException("SendDart: autoPaginate() pages forward with 'after'; 'before' is not supported.");
+        }
+        while (true) {
+            $page = $listPage($params);
+            $data = is_array($page['data'] ?? null) ? $page['data'] : [];
+            foreach ($data as $item) {
+                yield $item;
+            }
+            $last = $data === [] ? null : $data[array_key_last($data)];
+            $cursor = is_array($last) ? ($last['id'] ?? null) : null;
+            if (empty($page['has_more']) || !is_scalar($cursor) || (string) $cursor === '') {
+                return;
+            }
+            $params['after'] = (string) $cursor;
+        }
     }
 
     /**
@@ -147,12 +228,12 @@ class Client
             $headers[] = 'Idempotency-Key: ' . $idempotencyKey;
         }
 
-        $res = $this->transport->request($method, $this->baseUrl . $path, $headers, $json);
+        $res = $this->send($method, $path, $headers, $json);
 
         $decoded = $res['body'] !== '' ? json_decode($res['body'], true) : null;
 
         if ($res['status'] < 200 || $res['status'] >= 300) {
-            throw SendDartException::fromResponse($res['status'], is_array($decoded) ? $decoded : []);
+            throw SendDartException::fromHttpResponse($res['status'], is_array($decoded) ? $decoded : [], $this->lastResponse?->headers ?? []);
         }
 
         return is_array($decoded) ? $decoded : [];
@@ -176,14 +257,32 @@ class Client
             $headers[] = 'Idempotency-Key: ' . $idempotencyKey;
         }
 
-        $res = $this->transport->request($method, $this->baseUrl . $path, $headers, null);
+        $res = $this->send($method, $path, $headers, null);
 
         if ($res['status'] < 200 || $res['status'] >= 300) {
             $decoded = $res['body'] !== '' ? json_decode($res['body'], true) : null;
-            throw SendDartException::fromResponse($res['status'], is_array($decoded) ? $decoded : []);
+            throw SendDartException::fromHttpResponse($res['status'], is_array($decoded) ? $decoded : [], $this->lastResponse?->headers ?? []);
         }
 
         return $res['body'];
+    }
+
+    /**
+     * Run one request through the transport and record its status + headers
+     * for {@see lastResponse()}.
+     *
+     * @param string[] $headers
+     *
+     * @return array{status: int, body: string}
+     */
+    private function send(string $method, string $path, array $headers, ?string $body): array
+    {
+        $this->lastResponse = null;
+        $res = $this->transport->request($method, $this->baseUrl . $path, $headers, $body);
+        $raw = $res['headers'] ?? [];
+        $this->lastResponse = new ResponseMeta($res['status'], ResponseMeta::normalize(is_array($raw) ? $raw : []));
+
+        return $res;
     }
 
     /**

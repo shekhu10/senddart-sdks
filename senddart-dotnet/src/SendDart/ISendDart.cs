@@ -17,6 +17,22 @@ namespace SendDart;
 /// </summary>
 public partial interface ISendDart
 {
+    // ---- Response metadata ----
+
+    /// <summary>
+    /// Status and headers of the most recent response this client received
+    /// (success or error), including the parsed <c>RateLimit-*</c> /
+    /// <c>Retry-After</c> headers; <c>null</c> before the first response. A
+    /// retried 429/503 attempt is not recorded — only each call's final answer.
+    /// <para>
+    /// The client is shared, so with calls in flight concurrently this is
+    /// whichever finished last. For per-call accuracy under concurrency, read
+    /// <see cref="SendDartException.Headers"/> / <see cref="SendDartException.RateLimit"/>
+    /// on failures, or use one client per worker.
+    /// </para>
+    /// </summary>
+    SendDartResponseInfo? LastResponse { get; }
+
     // ---- Emails ----
 
     /// <summary>Send a single email. POST /emails</summary>
@@ -89,7 +105,9 @@ public partial interface ISendDart
     /// <summary>
     /// List sent emails with optional server-side <c>campaign_id</c> /
     /// <c>automation_id</c> / <c>source</c> / <c>domain_id</c> / <c>status</c> /
-    /// <c>search</c> filters. GET /emails
+    /// <c>search</c> / <c>engagement</c> / <c>campaign_scope</c> /
+    /// <c>created_after</c> / <c>created_before</c> / <c>statuses</c> /
+    /// <c>api_key_id</c> / <c>query</c> filters. GET /emails
     /// </summary>
     Task<ListResponse<SentEmailListItem>> EmailListAsync(EmailListOptions options, CancellationToken cancellationToken = default);
 
@@ -123,14 +141,29 @@ public partial interface ISendDart
     /// <summary>Cancel a scheduled email. POST /emails/:id/cancel</summary>
     Task<ObjectRef> EmailCancelAsync(string emailId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Create a public, read-only link to a sent email, valid 48 hours. A new
+    /// link revokes the previous one, and the URL is only in this response.
+    /// Write scope. POST /emails/:id/share
+    /// </summary>
+    Task<EmailShare> EmailShareAsync(string emailId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Delivery metrics for a window of UTC days (default the last 7, at most
+    /// 92), optionally split by <c>period</c>, <c>domain</c> and
+    /// <c>campaign</c>. A bad date or dimension is a 422. GET /emails/metrics
+    /// </summary>
+    Task<EmailMetrics> EmailRetrieveMetricsAsync(EmailRetrieveMetricsOptions? options = null, CancellationToken cancellationToken = default);
+
     // ---- Received (inbound) emails ----
 
     /// <summary>List received emails. GET /emails/receiving</summary>
     Task<ListResponse<ReceivedEmail>> ReceivedEmailListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// List received emails with an optional <c>received_for</c> filter (only
-    /// messages received for that address). GET /emails/receiving
+    /// List received emails with optional <c>received_for</c> (only messages
+    /// received for that address), <c>search</c> / <c>query</c> and
+    /// <c>created_after</c> / <c>created_before</c> filters. GET /emails/receiving
     /// </summary>
     Task<ListResponse<ReceivedEmail>> ReceivedEmailListAsync(ReceivedEmailListOptions options, CancellationToken cancellationToken = default);
 
@@ -142,6 +175,14 @@ public partial interface ISendDart
 
     /// <summary>Retrieve a received email. GET /emails/receiving/:id</summary>
     Task<ReceivedEmail> ReceivedEmailRetrieveAsync(string receivedEmailId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Mark a received email read (<paramref name="read"/> true) or unread
+    /// (false) and return it with the new <see cref="ReceivedEmail.Read"/> /
+    /// <see cref="ReceivedEmail.ReadAt"/>. Read state is account-wide, so this
+    /// needs write scope. PATCH /emails/receiving/:id
+    /// </summary>
+    Task<ReceivedEmail> ReceivedEmailUpdateAsync(string receivedEmailId, bool read, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// List a received email's attachments. Pass <paramref name="pagination"/> to

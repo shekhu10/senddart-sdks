@@ -13,14 +13,14 @@ Official Java SDK for the [SendDart](https://www.senddart.com) email API — sen
 <dependency>
   <groupId>com.senddart</groupId>
   <artifactId>senddart</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation 'com.senddart:senddart:1.0.0'
+implementation 'com.senddart:senddart:1.1.0'
 ```
 
 The jar is plain JVM bytecode compiled for **Java 11**, so it is consumable
@@ -96,6 +96,43 @@ try {
 }
 ```
 
+Enabling an automation whose contacts have been waiting more than an hour is
+a `409 waiting_enrollments`. It is not retried; read `getWaiting()` (how many)
+and `getOldest()` (ISO due time, or `null`), then repeat the update with
+`onWaiting(...)` — see [Automations & events](#automations--events).
+
+### Response headers
+
+Every `SendDartResponse` carries the headers of its own call, and every
+`SendDartException` carries the headers of the failed one — both as a
+read-only, case-insensitive map plus a typed `RateLimit` view of
+`RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` / `Retry-After`
+(each `null` when absent):
+
+```java
+SendDartResponse res = senddart.emails().send(request);
+Integer left = res.rateLimit().remaining();
+String requestId = res.header("x-request-id");
+
+try {
+    senddart.emails().send(request);
+} catch (SendDartException e) {
+    if (e.getStatusCode() == 429) {
+        Long wait = e.getRateLimit().retryAfterSeconds(); // null for an HTTP-date
+    }
+}
+
+// The client also remembers the most recent response (status + headers),
+// success or error — the only way to read headers of the calls that return
+// byte[] or String (attachment downloads, recordsCsv):
+ResponseMeta last = senddart.lastResponse();
+```
+
+`lastResponse()` is thread-safe, but with several threads sharing one client
+it is whichever response landed last — read the per-call `headers()` /
+`getHeaders()` when you need a specific request's values. No existing method
+signature changed to make room for headers.
+
 The SDK always sends a non-empty `User-Agent`. If you build an `ApiClient`
 yourself, keep it non-empty — the API rejects requests without one with a 403
 `validation_error` before authentication even runs.
@@ -139,10 +176,11 @@ One accessor per resource, each following a consistent
 `emails()` (with nested `emails().receiving()`), `batch()`, `domains()`,
 `audiences()`, `contacts()`, `contactProperties()`, `campaigns()`,
 `segments()`, `topics()`, `templates()`, `automations()`, `webhooks()`,
-`logs()`, `events()`, `apiKeys()`, `polls()`.
+`logs()`, `events()`, `apiKeys()`, `polls()`, `account()`, `suppressions()`,
+`inboxes()` (with `labels()`, `threads()`, `drafts()`, `agent()`), `usage()`.
 
-Read-only resources expose only the verbs they support — `apiKeys()` is
-list-only, and `polls()` is list/get.
+Read-only resources expose only the verbs they support — `polls()` is
+list/get, and `account()` and `usage()` are get-only.
 
 ```java
 // Emails
@@ -154,8 +192,26 @@ senddart.emails().list(ListEmailsParams.builder()   // server-side filters
 // ListEmailsParams.FOLDER_* constants); any other value is rejected (422).
 senddart.emails().list(ListEmailsParams.builder()
         .folder(ListEmailsParams.FOLDER_SCHEDULED).build());
+// Engagement, one-off-only, and a created-at window (ISO 8601). The window is
+// `createdAfter`/`createdBefore` because `after`/`before` are the cursors.
+senddart.emails().list(ListEmailsParams.builder()
+        .engagement(ListEmailsParams.ENGAGEMENT_OPENED)   // delivered / opened / clicked /
+                                                          // replied / bounced / complained
+        .campaignScope(ListEmailsParams.CAMPAIGN_SCOPE_DIRECT) // no campaign mail
+        .createdAfter("2026-01-01T00:00:00Z")
+        .createdBefore("2026-01-31T00:00:00Z")
+        .build());
 senddart.emails().sources();   // per-campaign / automation send metrics,
                                  // plus "api" and "individual" roll-up rows
+// Resend-style filters: several statuses, the sending API key, `query`
+senddart.emails().list(ListEmailsParams.builder()
+        .statuses("bounced", "complained").apiKeyId("42").query("acme.com").build());
+// Delivery metrics over UTC days (default: the last 7), split by dimension
+senddart.emails().metrics(EmailMetricsParams.builder()
+        .startDate("2026-11-01").endDate("2026-11-07")
+        .dimensions(EmailMetricsParams.DIMENSION_PERIOD, EmailMetricsParams.DIMENSION_DOMAIN)
+        .build());
+senddart.emails().share(id);   // public read-only link, valid 48 h (replaces the last one)
 senddart.emails().get(id);
 senddart.emails().listAttachments(id);
 senddart.emails().getAttachment(id, attachmentId);
@@ -164,8 +220,11 @@ senddart.emails().cancel(id);
 
 // Inbound email
 senddart.emails().receiving().list();
+senddart.emails().receiving().list(ListReceivedEmailsParams.builder()
+        .search("invoice").createdAfter("2026-11-01T00:00:00Z").build()); // `query` is an alias
 senddart.emails().receiving().listAddresses(); // per-address inbound stats
-senddart.emails().receiving().get(id);
+senddart.emails().receiving().get(id);           // incl. `read` / `read_at`
+senddart.emails().receiving().update(id, true);    // mark read (false = unread)
 byte[] file = senddart.emails().receiving().getAttachment(id, attachmentId);
 byte[] mime = senddart.emails().receiving().getRaw(id);
 senddart.emails().receiving().forward(id,
@@ -184,16 +243,25 @@ senddart.emails().receiving().reply(id,
 // Idempotency-Key — for batches that large.
 senddart.batch().sendEmails(List.of(batchRequest1, batchRequest2));
 
-// Domains (incl. claiming a domain verified elsewhere + one-click DNS applies)
+// Domains (incl. claiming a domain verified elsewhere)
 senddart.domains().create(CreateDomainRequest.builder().name("example.com").build());
 senddart.domains().verify(id);
 senddart.domains().claim(ClaimDomainRequest.builder().name("example.com").build());
 senddart.domains().verifyClaim(id);
-senddart.domains().detectDns(id);
-senddart.domains().applyCloudflareDns(id, cloudflareToken);
 senddart.domains().mxCheck("example.com");   // inbound MX pre-flight
 String csv = senddart.domains().recordsCsv(id); // DNS records as text/csv
+
+// Account behind the API key
+SendDartResponse me = senddart.account().get();
+me.getString("plan");            // effective plan (a lapsed paid plan reads as what you're capped at)
+me.getString("account_status");  // active / suspended / closed
 ```
+
+**Automatic DNS setup is retired.** `detectDns`, `applyCloudflareDns`,
+`applyGoDaddyDns` and `applyNamecheapDns` are `@Deprecated`: since 2026-10-15
+the API answers them with `410 dns_setup_disabled`. Add the records from
+`domains().get(id)` or `domains().recordsCsv(id)` at your DNS provider instead.
+The methods stay until 2.0.
 
 ### Contacts are DOMAIN-FIRST
 
@@ -235,9 +303,17 @@ senddart.comntacts().importCsv(ImportContactsRequest.builder()
 SendDartResponse upload = senddart.comntacts()
         .createImportUpload(audienceId, "contacts.csv", fileSizeBytes);
 // ... PUT the bytes to upload.getString("upload_url") — do not log that URL ...
+// Optional dry run — counts, columns, warnings and a 20-row sample; nothing is written.
+SendDartResponse preview = senddart.contacts()
+        .previewImport(audienceId, upload.getString("storage_key"));
+preview.getInt("new_contacts");
+preview.getList("header_row");          // plus header_is_data and the `mapping` used
+// Optional: say what each CSV header is (email / first_name / last_name /
+// unsubscribed / ignore / a property key) — previewImport(id, key, mapping) too.
 senddart.comntacts().importCsv(ImportContactsRequest.builder()
         .audienceId(audienceId)
         .storageKey(upload.getString("storage_key"))
+        .mapping("E-mail", "email").mapping("Notes", "ignore")
         .build());
 
 senddart.comntacts().addToSegment(contactId, segmentId);
@@ -268,6 +344,39 @@ senddart.campaigns().send(id, "2026-08-05T11:00:00Z"); // scheduled (max 30 days
 senddart.campaigns().stats(id);
 senddart.campaigns().engagement(id); // who opened / clicked / replied
 senddart.campaigns().ab(id);         // A/B winner evaluation
+senddart.campaigns().recipients(id, ListCampaignRecipientsParams.builder()
+        .type("clicked").limit(50).build());  // page on with .after(lastRow.id)
+senddart.campaigns().clickedLinks(id);        // [{ url, clicks }], most-clicked first
+senddart.campaigns().update(id, UpdateCampaignRequest.builder().name("Q3 launch").build());
+                                     // a name-only rename works in any status;
+                                     // anything else needs a draft
+
+senddart.campaigns().duplicate(id);       // new draft copy -> { object, id, name }
+senddart.campaigns().saveAsTemplate(id);  // new draft template -> { object, id, name }
+senddart.campaigns().test(id, List.of("me@yourdomain.com"));        // "[Test] " subject,
+senddart.campaigns().test(id, "a@yourdomain.com, b@yourdomain.com", // 1-5 addresses;
+        "test-op-1");                     // optional Idempotency-Key
+senddart.campaigns().continueSending(id); // resume a server-paused campaign
+                                          // (`continue` is a Java keyword)
+senddart.campaigns().batches(id);         // daily-batch progress (not a paged list)
+
+// Clean bounced contacts out of the audience: review, then remove that exact set.
+SendDartResponse bounced = senddart.campaigns().bouncedContacts(id); // { count, sample, version }
+senddart.campaigns().removeBouncedContacts(id, bounced.getString("version"));
+// A 409 means the list changed since the review — fetch again.
+
+// Managed follow-ups on a sending/sent campaign (max 5 active).
+SendDartResponse fu = senddart.campaigns().createFollowup(id, CampaignFollowupRequest.builder()
+        .condition(CampaignFollowupRequest.CONDITION_OPENED) // delivered / opened / clicked / replied
+        .delayDays(2).delayHours(0)                          // 0-7 days + 0-23 hours
+        .html("<p>Did you get a chance to look?</p>")        // subject defaults to the campaign's
+        .build());
+senddart.campaigns().getFollowup(id, fu.getString("id"));
+senddart.campaigns().updateFollowup(id, fu.getString("id"), CampaignFollowupRequest.builder()
+        .condition("opened").delayDays(3).delayHours(0).html("<p>v2</p>")
+        .resendPreviouslySent(true)   // PATCH takes the FULL body again
+        .build());
+senddart.campaigns().removeFollowup(id, fu.getString("id")); // cancels -> { canceled: true }
 
 senddart.segments().create(CreateSegmentRequest.builder()
         .domain("example.com")
@@ -277,6 +386,14 @@ senddart.segments().create(CreateSegmentRequest.builder()
         .build());
 senddart.segments().list("example.com");
 senddart.segments().contacts(id); // preview who matches
+
+// Move one contact (contactId) or every member (all()) to another segment.
+SendDartResponse plan = senddart.segments().move(id, SegmentMoveRequest.builder()
+        .destinationId(otherSegmentId).all().preview(true).build());
+senddart.segments().move(id, SegmentMoveRequest.builder()
+        .destinationId(otherSegmentId).all()
+        .expectedCount(plan.getInt("count"))   // 409 if the segment changed meanwhile
+        .build());
 
 senddart.topics().create(CreateTopicRequest.builder()
         .domain("example.com")
@@ -295,6 +412,9 @@ senddart.templates().create(CreateTemplateRequest.builder()
         .build());
 senddart.templates().duplicate(id);
 senddart.templates().publish(id);
+// One folder, or ListTemplatesParams.FOLDER_ROOT for templates in none.
+// Rows carry `folder_id`; get(id) also carries `created_by`.
+senddart.templates().list(ListTemplatesParams.builder().folderId(folderId).build());
 ```
 
 ### Automations & events
@@ -318,6 +438,24 @@ senddart.automations().addStep(automation.getString("id"), AutomationStep.builde
 senddart.automations().update(automation.getString("id"),
         UpdateAutomationRequest.builder().status("enabled").build());
 
+// Re-enabling after contacts waited > 1 hour answers 409 waiting_enrollments.
+try {
+    senddart.automations().update(id, UpdateAutomationRequest.builder().status("enabled").build());
+} catch (SendDartException e) {
+    if ("waiting_enrollments".equals(e.getName())) {
+        System.out.println(e.getWaiting() + " waiting since " + e.getOldest());
+        senddart.automations().update(id, UpdateAutomationRequest.builder()
+                .status("enabled")
+                .onWaiting(UpdateAutomationRequest.ON_WAITING_RESUME) // or ON_WAITING_SKIP_WAITING
+                .build());
+    }
+}
+
+senddart.automations().duplicate(id); // full copy, starts disabled
+senddart.automations().list();        // list rows also carry `runs` (run count);
+                                      // `status` may read "draining" (disabled,
+                                      // contacts still mid-flow)
+
 // Fire a custom event — only yourdomain.com's automations are triggered
 senddart.events().send(SendEventRequest.builder()
         .event("signup.completed")
@@ -329,8 +467,10 @@ senddart.events().send(SendEventRequest.builder()
 // Inspect execution
 senddart.automations().runs(automationId, ListParams.builder().limit(25).build());
 senddart.automations().runs(automationId, ListAutomationRunsParams.builder()
-        .status("failed", "running").limit(50).build());
+        .status("failed", "running").createdAfter("2026-11-01").limit(50).build());
 senddart.automations().getRun(automationId, runId);
+senddart.automations().cancelRun(automationId, runId); // `cancelled` false if it had finished
+senddart.events().get("signup.completed");             // event definition by id or name
 senddart.automations().stop(automationId);
 
 // Editing steps requires a stopped automation. `type` is required even when
@@ -365,8 +505,25 @@ Event names are `email.sent`, `email.delivered`, `email.delivery_delayed`,
 `email.bounced`, `email.complained`, `email.opened`, `email.clicked`,
 `email.failed`, `email.scheduled`, `email.suppressed`, `email.received`,
 `email.replied`, `email.unsubscribed`, `contact.created`, `contact.updated`,
-`contact.deleted`, `domain.created`, `domain.updated` and `domain.deleted`.
-Anything else is a 422 — note there is no `contact.unsubscribed`.
+`contact.deleted`, `contact.topics.updated`, `domain.created`,
+`domain.updated`, `domain.deleted`, `suppression.added`, `suppression.removed`,
+`topic.created`, `topic.updated`, `topic.deleted`, `inbox.created`,
+`inbox.updated`, `inbox.deleted`, `inbox.email.received`, `inbox.email.sent`,
+`inbox.thread.created`, `inbox.thread.assigned`, `inbox.thread.unassigned`,
+`inbox.thread.folder.updated`, `inbox.thread.labels.updated`,
+`inbox.draft.created`, `inbox.draft.updated`, `inbox.draft.deleted` and
+`inbox.draft.sent`. Anything else is a 422 — note there is no
+`contact.unsubscribed`.
+
+What an endpoint was sent, and replays:
+
+```java
+senddart.webhooks().listEvents(webhookId, ListWebhookEventsParams.builder()
+        .status(ListWebhookEventsParams.STATUS_FAILED).type("email.bounced").build());
+senddart.webhooks().getEvent(webhookId, "msg_…");          // incl. `payload`
+senddart.webhooks().listEventAttempts(webhookId, "msg_…"); // every attempt
+senddart.webhooks().replayEvent(webhookId, "msg_…");       // one attempt, now
+```
 
 Verify deliveries locally (no HTTP call) — pass the EXACT raw request body and
 the `svix-*` headers:
@@ -385,26 +542,88 @@ if (!result.isValid()) {
 and `svix-signature` (read case-insensitively). A fourth argument sets the
 timestamp tolerance in seconds (default 300; pass 0 to disable the check).
 
-### Logs, API keys, polls
+### Suppressions
+
+```java
+senddart.suppressions().create(CreateSuppressionRequest.builder().email("a@b.com").build());
+senddart.suppressions().list(ListSuppressionsParams.builder()
+        .origin(ListSuppressionsParams.ORIGIN_BOUNCE).search("acme.com").limit(50).build());
+senddart.suppressions().get("a@b.com");    // by id or address
+senddart.suppressions().remove("a@b.com"); // by address: every row for it
+senddart.suppressions().batchAdd(BatchAddSuppressionsRequest.builder()
+        .emails("a@b.com", "c@d.com").build());   // `skipped` says why any were not
+senddart.suppressions().batchRemove(BatchRemoveSuppressionsRequest.builder()
+        .ids("17").emails("c@d.com").build());
+```
+
+### Inboxes
+
+Shared inboxes with conversations, labels, drafts and agent settings. Path ids
+come first, in path order:
+
+```java
+SendDartResponse inbox = senddart.inboxes().create(CreateInboxRequest.builder()
+        .emailAddress("support@yourdomain.com").name("Support")
+        .receiving(CreateInboxRequest.RECEIVING_DOMAIN)   // when the domain does not receive yet
+        .build());
+String inboxId = inbox.getString("id");
+
+senddart.inboxes().labels().create(inboxId, CreateInboxLabelRequest.builder().name("VIP").color("red").build());
+
+senddart.inboxes().threads().list(inboxId, ListInboxThreadsParams.builder().unread(true).limit(25).build());
+senddart.inboxes().threads().search(inboxId, SearchInboxThreadsParams.builder()
+        .query("invoice has:attachment").build());
+senddart.inboxes().threads().update(inboxId, threadId, UpdateInboxThreadRequest.builder()
+        .folder("archive").read(true).build());
+senddart.inboxes().threads().addLabels(inboxId, threadId,
+        AddInboxThreadLabelsRequest.builder().labels(labelId).build());
+senddart.inboxes().threads().listEmails(inboxId, threadId);
+
+// Answer from the inbox address (full-access key; Idempotency-Key honoured)
+senddart.inboxes().threads().reply(inboxId, threadId, emailId,
+        ReplyInboxThreadEmailRequest.builder().text("Thanks!").build(), "reply-123");
+senddart.inboxes().threads().forward(inboxId, threadId, emailId,
+        ForwardInboxThreadEmailRequest.builder().to("ops@yourdomain.com").build());
+
+// Drafts
+SendDartResponse draft = senddart.inboxes().drafts().create(inboxId, CreateInboxDraftRequest.builder()
+        .mode(CreateInboxDraftRequest.MODE_REPLY).emailId(emailId).text("Draft").build());
+senddart.inboxes().drafts().send(inboxId, draft.getString("id"));
+
+// Agent settings (settings only — nothing acts on them by itself)
+senddart.inboxes().agent().update(inboxId, UpdateInboxAgentRequest.builder()
+        .instructions("Be brief.").actions("draft_reply")
+        .tone(InboxAgentTone.builder().length(20).register(40).build()).build());
+```
+
+Inbox-rule refusals are a `422 validation_error` (or `404 not_found`) with a
+machine-readable `code`, e.g. `receiving_choice_required` — read it with
+`e.get("code")`.
+
+### Logs, API keys, usage, polls
 
 ```java
 senddart.logs().list(ListLogsParams.builder().limit(100).method("POST").status(429).build());
 senddart.logs().get(logId);
 
-senddart.apiKeys().list();   // display prefixes, permission, domain scoping
+senddart.apiKeys().list();   // display prefixes, permission, domain scoping,
+                             // total_uses and created_by
+SendDartResponse key = senddart.apiKeys().create(CreateApiKeyRequest.builder()
+        .name("CI").permission(CreateApiKeyRequest.PERMISSION_SENDING_ACCESS)
+        .domainIds(domainId).build());   // key.getString("token") — shown once
+senddart.apiKeys().update(key.getString("id"), UpdateApiKeyRequest.builder().name("CI (old)").build());
+senddart.apiKeys().remove(key.getString("id"));
+
+senddart.usage().get();      // plan meters and limits; a null limit = unlimited
 
 senddart.polls().list();
 senddart.polls().get(emailId);
 ```
 
-**API keys are created, re-scoped and revoked in the dashboard**, at
-[senddart.com/app/api-keys](https://www.senddart.com/app/api-keys). Those
-routes accept a signed-in dashboard session only, so `apiKeys()` deliberately
-offers nothing but `list()`. That is the point: a key that leaks cannot mint
-itself a replacement, widen its own permission, or revoke the keys around it —
-containing the blast radius to whatever the leaked key could already do.
-`token` on a listed key is only the 8-character display prefix; the full secret
-is shown once, in the dashboard, at creation.
+**Creating, updating and revoking keys needs a full-access key** (or the
+dashboard). A sending-only key gets `401 restricted_api_key`, so a leaked
+sending key cannot mint itself a wider one. `token` on a listed key is only the
+8-character display prefix; the full secret is returned once, by `create`.
 
 ### Pagination
 
@@ -419,6 +638,22 @@ Responses are `{ "object": "list", "has_more": bool, "data": [...] }`. There is
 no `total` and no `next_cursor` — page forward with the last `data[].id` as
 `after`, and stop when `has_more` is false. An unknown cursor returns an empty
 page rather than an error.
+
+`Pages.iterate(...)` walks every page for you. Give it the call for one page
+given the `after` cursor (`null` for the first); it fetches lazily, one request
+per page, and stops when `has_more` is false:
+
+```java
+for (Map<String, Object> campaign : Pages.iterate(after ->
+        senddart.campaigns().list(ListParams.builder().limit(100).after(after).build()))) {
+    System.out.println(campaign.get("id"));
+}
+// Any list whose params take `after` works, e.g. filtered emails:
+Pages.iterate(after -> senddart.emails().list(ListEmailsParams.builder()
+        .engagement(ListEmailsParams.ENGAGEMENT_BOUNCED).limit(100).after(after).build()));
+```
+
+An API error is thrown from the loop as a `SendDartException`.
 
 **The unpaged default is not uniform.** Called with no pagination params,
 `domains()`, `apiKeys()`, `topics()`, `campaigns()`, `contacts()`,
@@ -437,7 +672,9 @@ Over the cap you get a 429 `rate_limit_exceeded`. Those responses carry
 `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` and a
 `Retry-After`, which the default transport already honours: it retries 429 and
 503 up to twice, waiting out `Retry-After` (capped at 30s) or falling back to
-exponential backoff. Tune or disable it per client:
+exponential backoff. Once those retries are spent the headers are on the
+exception (`e.getRateLimit()`), and on success on `res.rateLimit()` — see
+[Response headers](#response-headers). Tune or disable retries per client:
 
 ```java
 SendDart senddart = new SendDart(
@@ -449,8 +686,9 @@ allows 20 requests/60s per account.
 
 ### Idempotency
 
-`POST /emails`, `POST /emails/batch`, and received-email reply/forward read
-`Idempotency-Key`. Pass one to make a retry replay the first response instead
+`POST /emails`, `POST /emails/batch`, received-email reply/forward and the
+inbox sends (`inboxes().threads().reply/forward`, `inboxes().drafts().send`)
+read `Idempotency-Key`. Pass one to make a retry replay the first response instead
 of sending twice:
 
 ```java

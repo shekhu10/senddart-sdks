@@ -2,7 +2,9 @@
 
 require "senddart/version"
 require "senddart/error"
+require "senddart/response"
 require "senddart/client"
+require "senddart/pagination"
 require "senddart/emails"
 require "senddart/domains"
 require "senddart/audiences"
@@ -18,6 +20,10 @@ require "senddart/events"
 require "senddart/api_keys"
 require "senddart/logs"
 require "senddart/polls"
+require "senddart/account"
+require "senddart/inboxes"
+require "senddart/suppressions"
+require "senddart/usage"
 
 # The SendDart API client.
 #
@@ -76,6 +82,17 @@ module SendDart
     #   end
     def configure
       yield self
+    end
+
+    # Status and headers (a SendDart::Response) of the most recent API
+    # response on the CURRENT thread/fiber, success or failure; nil before
+    # the first call. Per-thread, so concurrent threads never see each
+    # other's. Read it right after the call you care about:
+    #
+    #   SendDart::Emails.send(params)
+    #   SendDart.last_response.rate_limit.remaining # => 29
+    def last_response
+      Thread.current[Client::LAST_RESPONSE_KEY]
     end
   end
 end

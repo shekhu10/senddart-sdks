@@ -35,7 +35,8 @@ type Automation struct {
 	// Domain is the sending domain this automation belongs to. Only
 	// Events.Send calls with the same Domain trigger it.
 	Domain string `json:"domain"`
-	// Status is "enabled" | "disabled".
+	// Status is "enabled" | "disabled". Automations.List rows may also be
+	// AutomationStatusDraining: disabled, with contacts still mid-flow.
 	Status string `json:"status"`
 	// TriggerConfig is set only for the "senddart:schedule" trigger.
 	TriggerConfig *AutomationTriggerConfig `json:"trigger_config,omitempty"`
@@ -49,9 +50,12 @@ type Automation struct {
 	// Enrollments holds enrollment counts — included only on retrieve.
 	Enrollments *AutomationEnrollments `json:"enrollments,omitempty"`
 	// Ai summarizes what Automations.CreateWithAi added; set only on that call.
-	Ai        *AutomationAiResult `json:"ai,omitempty"`
-	CreatedAt string              `json:"created_at"`
-	UpdatedAt string              `json:"updated_at"`
+	Ai *AutomationAiResult `json:"ai,omitempty"`
+	// Runs is the automation's total run count. Present on Automations.List
+	// rows only; 0 elsewhere.
+	Runs      int    `json:"runs,omitempty"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // AutomationEnrollments are the counts on GET /automations/:id.
@@ -134,7 +138,23 @@ type UpdateAutomationRequest struct {
 	// ({at, timezone}). Only valid on automations with that trigger.
 	TriggerConfig *AutomationTriggerConfig    `json:"trigger_config,omitempty"`
 	Connections   []AutomationConnectionInput `json:"connections,omitempty"`
+	// OnWaiting decides what happens to contacts left waiting while the
+	// automation was off, when Status "enabled" turns it back on:
+	// AutomationOnWaitingResume or AutomationOnWaitingSkip. Without it, and
+	// with contacts waiting for more than an hour, the API answers 409
+	// waiting_enrollments (see SendDartError.Waiting / Oldest) and writes
+	// nothing — repeat the call with OnWaiting set.
+	OnWaiting string `json:"on_waiting,omitempty"`
 }
+
+// Values for UpdateAutomationRequest.OnWaiting.
+const (
+	// AutomationOnWaitingResume runs the waiting contacts' next step now.
+	AutomationOnWaitingResume = "resume"
+	// AutomationOnWaitingSkip skips the waiting contacts and enables the
+	// automation for new contacts only.
+	AutomationOnWaitingSkip = "skip_waiting"
+)
 
 // AddAutomationStepRequest appends a step to an automation. The automation
 // must be disabled, and Type "trigger" is rejected — the trigger lives on the
@@ -206,9 +226,14 @@ type ListAutomationRunsRequest struct {
 	Limit  int
 	After  string
 	Before string
-	// Status filters to runs in any of these states (e.g. "running",
-	// "completed", "failed", "skipped"). Sent as a comma-separated list.
+	// Status filters to runs in any of these states ("running",
+	// "completed", "failed", "skipped", "cancelled", "quota_exceeded"). Sent
+	// as a comma-separated list; an unknown state is a 422.
 	Status []string
+	// CreatedAfter and CreatedBefore bound the run's start (ISO 8601); a
+	// malformed value is a 422.
+	CreatedAfter  string
+	CreatedBefore string
 }
 
 // AutomationAiAttach appends AI-generated steps to an existing graph instead
@@ -394,6 +419,12 @@ func (s *AutomationsService) RunsFilteredWithContext(ctx context.Context, id str
 		if len(params.Status) > 0 {
 			q.Set("status", strings.Join(params.Status, ","))
 		}
+		if params.CreatedAfter != "" {
+			q.Set("created_after", params.CreatedAfter)
+		}
+		if params.CreatedBefore != "" {
+			q.Set("created_before", params.CreatedBefore)
+		}
 	}
 	path := "/automations/" + esc(id) + "/runs"
 	if enc := q.Encode(); enc != "" {
@@ -438,6 +469,19 @@ func (s *AutomationsService) CreateWithAi(id string, params *AutomationAiRequest
 // POST /automations/:id/ai
 func (s *AutomationsService) CreateWithAiWithContext(ctx context.Context, id string, params *AutomationAiRequest) (*Automation, error) {
 	return request[Automation](ctx, s.client, http.MethodPost, "/automations/"+esc(id)+"/ai", params, nil)
+}
+
+// Duplicate copies an automation (trigger, steps and connections) into a new,
+// disabled automation and returns it in the list-row shape (no Steps) — call
+// Get on the copy for its graph. POST /automations/:id/duplicate
+func (s *AutomationsService) Duplicate(id string) (*Automation, error) {
+	return s.DuplicateWithContext(context.Background(), id)
+}
+
+// DuplicateWithContext copies an automation into a new, disabled one.
+// POST /automations/:id/duplicate
+func (s *AutomationsService) DuplicateWithContext(ctx context.Context, id string) (*Automation, error) {
+	return request[Automation](ctx, s.client, http.MethodPost, "/automations/"+esc(id)+"/duplicate", nil, nil)
 }
 
 // Remove deletes an automation. DELETE /automations/:id

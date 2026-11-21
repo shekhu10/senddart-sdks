@@ -211,6 +211,9 @@ pub struct Campaign {
     pub daily_batch_size: Option<u32>,
     pub sent_at: Option<String>,
     pub created_at: Option<String>,
+    /// Last change (`created_at` when never changed).
+    #[serde(default)]
+    pub updated_at: Option<String>,
     /// Why the last send attempt failed, when it did.
     pub failure_reason: Option<String>,
     pub ab_test: Option<CampaignAbTestInfo>,
@@ -251,6 +254,9 @@ pub struct CampaignListItem {
     pub created_at: Option<String>,
     pub scheduled_at: Option<String>,
     pub sent_at: Option<String>,
+    /// Last change (`created_at` when never changed).
+    #[serde(default)]
+    pub updated_at: Option<String>,
     /// Why the last send attempt failed, when it did.
     pub failure_reason: Option<String>,
 }

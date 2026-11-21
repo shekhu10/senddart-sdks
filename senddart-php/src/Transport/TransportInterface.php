@@ -18,7 +18,11 @@ interface TransportInterface
      * @param string[]    $headers Header lines, e.g. ['Authorization: Bearer …'].
      * @param string|null $body    Raw request body (already JSON-encoded), or null for none.
      *
-     * @return array{status: int, body: string}
+     * @return array{status: int, body: string, headers?: array<string, string>|string[]}
+     *         'headers' is optional: a name => value map or a list of raw
+     *         "Name: value" lines. When present it feeds
+     *         {@see \SendDart\Client::lastResponse()} and the exception's
+     *         header accessors; a transport that omits it still works.
      *
      * @throws \SendDart\Exceptions\SendDartException on transport-level failure.
      */

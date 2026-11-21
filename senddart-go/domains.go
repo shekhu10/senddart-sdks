@@ -294,22 +294,38 @@ func (s *DomainsService) RecordsCSVWithContext(ctx context.Context, id string) (
 
 // DetectDns detects a domain's DNS provider and the one-click apply methods
 // available. GET /domains/:id/dns/detect
+//
+// Deprecated: Automatic DNS setup was retired on 2026-10-15; the API now
+// answers 410 dns_setup_disabled. Add the records from Domains.Get /
+// RecordsCSV at your DNS provider. This method will be removed in 2.0.
 func (s *DomainsService) DetectDns(id string) (*DetectDnsResponse, error) {
 	return s.DetectDnsWithContext(context.Background(), id)
 }
 
 // DetectDnsWithContext detects a domain's DNS provider. GET /domains/:id/dns/detect
+//
+// Deprecated: Automatic DNS setup was retired on 2026-10-15; the API now
+// answers 410 dns_setup_disabled. Add the records from Domains.Get /
+// RecordsCSV at your DNS provider. This method will be removed in 2.0.
 func (s *DomainsService) DetectDnsWithContext(ctx context.Context, id string) (*DetectDnsResponse, error) {
 	return request[DetectDnsResponse](ctx, s.client, http.MethodGet, "/domains/"+esc(id)+"/dns/detect", nil, nil)
 }
 
 // ApplyCloudflareDns applies this domain's DNS records via the Cloudflare
 // API, then auto-verifies. POST /domains/:id/dns/cloudflare
+//
+// Deprecated: Automatic DNS setup was retired on 2026-10-15; the API now
+// answers 410 dns_setup_disabled. Add the records from Domains.Get /
+// RecordsCSV at your DNS provider. This method will be removed in 2.0.
 func (s *DomainsService) ApplyCloudflareDns(id string, params *CloudflareDnsRequest) (map[string]any, error) {
 	return s.ApplyCloudflareDnsWithContext(context.Background(), id, params)
 }
 
 // ApplyCloudflareDnsWithContext applies DNS records via the Cloudflare API.
+//
+// Deprecated: Automatic DNS setup was retired on 2026-10-15; the API now
+// answers 410 dns_setup_disabled. Add the records from Domains.Get /
+// RecordsCSV at your DNS provider. This method will be removed in 2.0.
 func (s *DomainsService) ApplyCloudflareDnsWithContext(ctx context.Context, id string, params *CloudflareDnsRequest) (map[string]any, error) {
 	out, err := request[map[string]any](ctx, s.client, http.MethodPost, "/domains/"+esc(id)+"/dns/cloudflare", params, nil)
 	if err != nil {
@@ -320,11 +336,19 @@ func (s *DomainsService) ApplyCloudflareDnsWithContext(ctx context.Context, id s
 
 // ApplyGoDaddyDns applies this domain's DNS records via the GoDaddy API, then
 // auto-verifies. POST /domains/:id/dns/godaddy
+//
+// Deprecated: Automatic DNS setup was retired on 2026-10-15; the API now
+// answers 410 dns_setup_disabled. Add the records from Domains.Get /
+// RecordsCSV at your DNS provider. This method will be removed in 2.0.
 func (s *DomainsService) ApplyGoDaddyDns(id string, params *GoDaddyDnsRequest) (map[string]any, error) {
 	return s.ApplyGoDaddyDnsWithContext(context.Background(), id, params)
 }
 
 // ApplyGoDaddyDnsWithContext applies DNS records via the GoDaddy API.
+//
+// Deprecated: Automatic DNS setup was retired on 2026-10-15; the API now
+// answers 410 dns_setup_disabled. Add the records from Domains.Get /
+// RecordsCSV at your DNS provider. This method will be removed in 2.0.
 func (s *DomainsService) ApplyGoDaddyDnsWithContext(ctx context.Context, id string, params *GoDaddyDnsRequest) (map[string]any, error) {
 	out, err := request[map[string]any](ctx, s.client, http.MethodPost, "/domains/"+esc(id)+"/dns/godaddy", params, nil)
 	if err != nil {
@@ -336,11 +360,19 @@ func (s *DomainsService) ApplyGoDaddyDnsWithContext(ctx context.Context, id stri
 // ApplyNamecheapDns applies this domain's DNS records via the Namecheap API
 // (existing records are preserved), then auto-verifies.
 // POST /domains/:id/dns/namecheap
+//
+// Deprecated: Automatic DNS setup was retired on 2026-10-15; the API now
+// answers 410 dns_setup_disabled. Add the records from Domains.Get /
+// RecordsCSV at your DNS provider. This method will be removed in 2.0.
 func (s *DomainsService) ApplyNamecheapDns(id string, params *NamecheapDnsRequest) (map[string]any, error) {
 	return s.ApplyNamecheapDnsWithContext(context.Background(), id, params)
 }
 
 // ApplyNamecheapDnsWithContext applies DNS records via the Namecheap API.
+//
+// Deprecated: Automatic DNS setup was retired on 2026-10-15; the API now
+// answers 410 dns_setup_disabled. Add the records from Domains.Get /
+// RecordsCSV at your DNS provider. This method will be removed in 2.0.
 func (s *DomainsService) ApplyNamecheapDnsWithContext(ctx context.Context, id string, params *NamecheapDnsRequest) (map[string]any, error) {
 	out, err := request[map[string]any](ctx, s.client, http.MethodPost, "/domains/"+esc(id)+"/dns/namecheap", params, nil)
 	if err != nil {

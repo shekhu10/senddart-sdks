@@ -1,17 +1,17 @@
-//! `senddart.api_keys` — read-only listing of your API keys.
+//! `senddart.api_keys` — list, create, update and revoke API keys.
 //!
-//! Keys are created, re-scoped and revoked only from a signed-in dashboard
-//! session; the API answers `403 dashboard_only` to any api-key-authenticated
-//! caller on those routes, so this crate deliberately offers `list` and
-//! nothing else. See [`ApiKeysSvc`].
+//! Creating, updating and revoking need a FULL-ACCESS key (or a dashboard
+//! session); a sending-access key is refused with `401 restricted_api_key`.
+//! See [`ApiKeysSvc`].
 
 use std::sync::Arc;
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
-use crate::client::{page_query, Config};
-use crate::types::{ListResponse, PaginationParams, Result};
+use crate::client::{page_query, seg, Config};
+use crate::services::inboxes::strings;
+use crate::types::{ListResponse, PaginationParams, RemovedResponse, Result};
 
 /// What an API key may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,8 +30,8 @@ pub struct ApiKey {
     pub object: Option<String>,
     pub name: String,
     /// Non-secret 8-character display prefix (e.g. `mb_ab12`); `None` for
-    /// legacy keys. The full secret is shown once, in the dashboard, when the
-    /// key is created.
+    /// legacy keys. The full secret is shown once, when the key is created
+    /// ([`ApiKeysSvc::create`] or the dashboard).
     pub token: Option<String>,
     /// Derived from the key's scopes.
     pub permission: ApiKeyPermission,
@@ -42,34 +42,137 @@ pub struct ApiKey {
     pub created_at: String,
     /// Last time the key authenticated a request; `None` if never used.
     pub last_used_at: Option<String>,
+    /// Requests the key has authenticated since usage counting began.
+    #[serde(default)]
+    pub total_uses: Option<u64>,
+    /// Email of whoever created the key; `None` when not recorded.
+    #[serde(default)]
+    pub created_by: Option<String>,
 }
 
-/// `senddart.api_keys` — the one read-only service on the client: `list` and
-/// nothing else.
+/// Options for `api_keys.create` (`POST /api-keys`).
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateApiKeyOptions {
+    pub name: String,
+    /// Server default: [`ApiKeyPermission::FullAccess`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<ApiKeyPermission>,
+    /// Restrict a sending-access key to one domain (or use `domain_ids`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_id: Option<String>,
+    /// Restrict a sending-access key to these domains. A full-access key
+    /// always covers every domain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_ids: Option<Vec<String>>,
+}
+
+impl CreateApiKeyOptions {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            permission: None,
+            domain_id: None,
+            domain_ids: None,
+        }
+    }
+
+    pub fn with_permission(mut self, permission: ApiKeyPermission) -> Self {
+        self.permission = Some(permission);
+        self
+    }
+
+    pub fn with_domain_id(mut self, domain_id: impl Into<String>) -> Self {
+        self.domain_id = Some(domain_id.into());
+        self
+    }
+
+    pub fn with_domain_ids(
+        mut self,
+        domain_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.domain_ids = Some(strings(domain_ids));
+        self
+    }
+}
+
+/// The new key from `api_keys.create`. `token` is the FULL secret, shown
+/// only here — store it now.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateApiKeyResponse {
+    pub id: String,
+    pub object: String,
+    pub token: String,
+    pub domain_id: Option<String>,
+    pub domain_ids: Option<Vec<String>>,
+}
+
+/// Options for `api_keys.update` (`PATCH /api-keys/:id`) — metadata only;
+/// the secret is immutable. Set at least one field.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct UpdateApiKeyOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Switching to full access clears any domain restriction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<ApiKeyPermission>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_id: Option<String>,
+    /// Replaces the domain restriction; an empty list clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_ids: Option<Vec<String>>,
+}
+
+impl UpdateApiKeyOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn with_permission(mut self, permission: ApiKeyPermission) -> Self {
+        self.permission = Some(permission);
+        self
+    }
+
+    pub fn with_domain_id(mut self, domain_id: impl Into<String>) -> Self {
+        self.domain_id = Some(domain_id.into());
+        self
+    }
+
+    pub fn with_domain_ids(
+        mut self,
+        domain_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.domain_ids = Some(strings(domain_ids));
+        self
+    }
+}
+
+/// `senddart.api_keys`.
 ///
-/// Minting a key, changing its permission or domain scoping, and revoking it
-/// are dashboard-only operations. `POST /api-keys`, `PATCH /api-keys/:id` and
-/// `DELETE /api-keys/:id` answer `403 dashboard_only` to any caller
-/// authenticating with an API key, whatever its permission — and every call
-/// made through this crate authenticates with a key — so there is deliberately
-/// no method here for those routes.
+/// [`create`](Self::create), [`update`](Self::update) and
+/// [`remove`](Self::remove) need a FULL-ACCESS key (or a dashboard session).
+/// A [`ApiKeyPermission::SendingAccess`] key is refused with
+/// `401 restricted_api_key`, so a leaked sending key cannot mint itself a
+/// replacement, widen its own access or revoke other keys.
 ///
-/// That boundary is the point: a key that leaks cannot mint itself a
-/// replacement, promote itself to [`ApiKeyPermission::FullAccess`], add a
-/// domain to its own scope, or revoke the keys you would have used to shut it
-/// down. Containment stays a human action in the dashboard.
+/// ```no_run
+/// # async fn run(senddart: senddart::SendDart) -> senddart::Result<()> {
+/// use senddart::{ApiKeyPermission, CreateApiKeyOptions};
 ///
-/// [`list`](ApiKeysSvc::list) is still yours to use: it returns each key's
-/// non-secret display prefix, permission, domain scoping and `last_used_at`,
-/// which is enough to audit what is live and notice a key being used when it
-/// should not be. Revoke it in the dashboard.
-///
-/// The absence is enforced by the compiler — this does not build:
-///
-/// ```compile_fail
-/// # async fn run(senddart: senddart::SendDart) {
-/// senddart.api_keys.create("CI").await;
-/// # }
+/// let key = senddart
+///     .api_keys
+///     .create(
+///         CreateApiKeyOptions::new("Production")
+///             .with_permission(ApiKeyPermission::SendingAccess)
+///             .with_domain_ids(["dom_123"]),
+///     )
+///     .await?;
+/// println!("store this secret now: {}", key.token);
+/// # Ok(()) }
 /// ```
 #[derive(Clone, Debug)]
 pub struct ApiKeysSvc {
@@ -90,5 +193,31 @@ impl ApiKeysSvc {
             .request(Method::GET, "/api-keys")
             .query(&page_query(params.as_ref()));
         self.config.send(req).await
+    }
+
+    /// Create an API key (201); the full secret is in the response only.
+    /// Needs a full-access key. `POST /api-keys`
+    pub async fn create(&self, options: CreateApiKeyOptions) -> Result<CreateApiKeyResponse> {
+        let req = self
+            .config
+            .request(Method::POST, "/api-keys")
+            .json(&options);
+        self.config.send(req).await
+    }
+
+    /// Rename a key or change its permission or domain restriction. Needs a
+    /// full-access key. `PATCH /api-keys/:id`
+    pub async fn update(&self, key_id: &str, options: UpdateApiKeyOptions) -> Result<ApiKey> {
+        let path = format!("/api-keys/{}", seg(key_id));
+        let req = self.config.request(Method::PATCH, &path).json(&options);
+        self.config.send(req).await
+    }
+
+    /// Revoke an API key. Needs a full-access key. `DELETE /api-keys/:id`
+    pub async fn remove(&self, key_id: &str) -> Result<RemovedResponse> {
+        let path = format!("/api-keys/{}", seg(key_id));
+        self.config
+            .send(self.config.request(Method::DELETE, &path))
+            .await
     }
 }

@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace SendDart\Exceptions;
 
+use SendDart\RateLimit;
+use SendDart\ResponseMeta;
+
 /**
  * Thrown for every non-2xx API response (and transport-level failures).
  *
@@ -25,9 +28,19 @@ namespace SendDart\Exceptions;
  *   `reputation_limit_exceeded`).
  * - {@see getSent()} / {@see getSentCount()} — a `POST /emails/batch` that
  *   failed part way through, naming the emails that DID go out.
+ * - {@see getWaiting()} / {@see getOldest()} — 409 `waiting_enrollments` from
+ *   `automations->update()` when enabling an automation whose contacts have
+ *   waited over an hour. Not retryable as-is: repeat the update with
+ *   'on_waiting' => 'resume' or 'skip_waiting'.
+ *
+ * The response headers are kept too ({@see getHeaders()},
+ * {@see getRateLimit()}) — on a 429 they say how long to back off.
  */
 class SendDartException extends \Exception
 {
+    /** @var array<string, string> Lower-cased response header name => value. */
+    private array $headers = [];
+
     /**
      * @param array<string, mixed> $body The full parsed error body ([] when the
      *                                   response was not a JSON object).
@@ -60,6 +73,71 @@ class SendDartException extends \Exception
             : 'application_error';
 
         return new self($message, $statusCode, $name, $body);
+    }
+
+    /**
+     * {@see fromResponse()} plus the response headers, which the client passes
+     * so {@see getHeaders()} / {@see getRateLimit()} work.
+     *
+     * @internal
+     *
+     * @param array<string, mixed>     $body
+     * @param array<int|string, mixed> $headers Name => value map or raw "Name: value" lines.
+     */
+    public static function fromHttpResponse(int $httpStatus, array $body, array $headers): self
+    {
+        $e = self::fromResponse($httpStatus, $body);
+        $e->headers = ResponseMeta::normalize($headers);
+
+        return $e;
+    }
+
+    /**
+     * The error response's headers, lower-cased name => value ([] for a
+     * network error or a transport that does not report headers).
+     *
+     * @return array<string, string>
+     */
+    public function getHeaders(): array
+    {
+        return $this->headers;
+    }
+
+    /** One response header (case-insensitive name), or null when absent. */
+    public function getHeader(string $name): ?string
+    {
+        return $this->headers[strtolower($name)] ?? null;
+    }
+
+    /**
+     * The `RateLimit-*` / `Retry-After` values sent with this error, or null
+     * when none were. Most useful on a 429 that outlasted the automatic retries.
+     */
+    public function getRateLimit(): ?RateLimit
+    {
+        return RateLimit::fromHeaders($this->headers);
+    }
+
+    /**
+     * How many contacts are waiting on a 409 `waiting_enrollments`, else null.
+     * Repeat the `automations->update()` call with 'on_waiting' => 'resume'
+     * (run their next step now) or 'skip_waiting' (skip them; enable for new
+     * contacts only).
+     */
+    public function getWaiting(): ?int
+    {
+        $value = $this->body['waiting'] ?? null;
+        return is_int($value) ? $value : null;
+    }
+
+    /**
+     * The oldest waiting contact's due time (ISO 8601) on a 409
+     * `waiting_enrollments`, else null (also null when the API sent null).
+     */
+    public function getOldest(): ?string
+    {
+        $value = $this->body['oldest'] ?? null;
+        return is_string($value) ? $value : null;
     }
 
     /** The HTTP status code (0 for network-level errors). */

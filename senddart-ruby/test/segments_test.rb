@@ -43,4 +43,26 @@ class SegmentsTest < Minitest::Test
     SendDart::Segments.delete("seg_1")
     assert_request :delete, "/segments/seg_1"
   end
+
+  def test_move_preview_then_all
+    stub_response!(200, { "source_id" => "seg_1", "destination_id" => "seg_2", "source_name" => "Trial",
+                          "destination_name" => "Paid", "count" => 40, "preview" => true, "moved" => 0 })
+    preview = SendDart::Segments.move("seg_1", { destination_id: "seg_2", all: true, preview: true })
+    assert_request :post, "/segments/seg_1/move"
+    assert_equal({ "destination_id" => "seg_2", "all" => true, "preview" => true }, last_body)
+    assert_equal 40, preview["count"]
+    assert_equal true, preview["preview"]
+
+    stub_response!(200, { "source_id" => "seg_1", "destination_id" => "seg_2", "count" => 40,
+                          "preview" => false, "moved" => 40 })
+    out = SendDart::Segments.move("seg_1", { destination_id: "seg_2", all: true, expected_count: 40 })
+    assert_equal 40, last_body["expected_count"]
+    assert_equal 40, out["moved"]
+  end
+
+  def test_move_one_contact
+    SendDart::Segments.move("seg_1", { destination_id: "seg_2", contact_id: "cont_1" })
+    assert_request :post, "/segments/seg_1/move"
+    assert_equal({ "destination_id" => "seg_2", "contact_id" => "cont_1" }, last_body)
+  end
 end

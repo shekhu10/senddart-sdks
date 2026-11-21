@@ -1,7 +1,9 @@
 //! Shared primitives: the crate error type, pagination, and the common
 //! response envelopes used across every resource.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -142,6 +144,11 @@ pub struct ApiError {
     /// The whole parsed error body, so fields this SDK version does not model
     /// yet stay reachable. `None` when the response was not JSON.
     pub body: Option<Value>,
+    /// The error response's HTTP headers, names lower-cased (repeated headers
+    /// joined with `", "`). Read them with [`header`](Self::header), or the
+    /// rate-limit ones with [`rate_limit`](Self::rate_limit) — most useful on
+    /// a `429`.
+    pub headers: HashMap<String, String>,
 }
 
 impl fmt::Display for ApiError {
@@ -168,6 +175,100 @@ impl ApiError {
     /// Number of items never attempted, not the number lacking delivery confirmation.
     pub fn unsent_count(&self) -> Option<u64> {
         self.body.as_ref()?.get("unsent_count")?.as_u64()
+    }
+    /// On a `409 waiting_enrollments` (enabling an automation whose contacts
+    /// have waited more than an hour): how many contacts are waiting. Repeat
+    /// the update with
+    /// [`UpdateAutomationOptions::with_on_waiting`](crate::UpdateAutomationOptions::with_on_waiting).
+    /// Not retryable as-is. `None` on every other error.
+    pub fn waiting(&self) -> Option<u64> {
+        self.body.as_ref()?.get("waiting")?.as_u64()
+    }
+    /// On a `409 waiting_enrollments`: ISO 8601 time the longest-waiting
+    /// contact's next step came due. `None` on every other error (and when
+    /// the server reports `null`).
+    pub fn oldest(&self) -> Option<&str> {
+        self.body.as_ref()?.get("oldest")?.as_str()
+    }
+    /// One response header by name (case-insensitive).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        header_value(&self.headers, name)
+    }
+    /// The `RateLimit-*` / `Retry-After` headers of this error response.
+    pub fn rate_limit(&self) -> RateLimit {
+        RateLimit::from_headers(&self.headers)
+    }
+}
+
+fn header_value<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    headers.get(&name.to_ascii_lowercase()).map(String::as_str)
+}
+
+/// Turn a `Retry-After` value (seconds — negative read as `0` — or an
+/// HTTP-date) into a wait, uncapped. `None` when unparseable.
+pub(crate) fn retry_after_wait(raw: &str) -> Option<Duration> {
+    let raw = raw.trim();
+    if let Ok(secs) = raw.parse::<f64>() {
+        if secs.is_finite() {
+            return Some(Duration::from_secs_f64(secs.max(0.0)));
+        }
+    }
+    let when = httpdate::parse_http_date(raw).ok()?;
+    Some(
+        when.duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO),
+    )
+}
+
+/// The rate-limit headers of one response. Every field is `None` when the
+/// header was absent (only the `/emails` send surface is rate-limited, and
+/// `Retry-After` appears only on retryable rejections).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RateLimit {
+    /// `RateLimit-Limit`: requests allowed per window.
+    pub limit: Option<u64>,
+    /// `RateLimit-Remaining`: requests left in the current window.
+    pub remaining: Option<u64>,
+    /// `RateLimit-Reset`: seconds until the window resets.
+    pub reset: Option<u64>,
+    /// `Retry-After`, as a wait (seconds or HTTP-date; not capped, unlike the
+    /// client's own retry backoff).
+    pub retry_after: Option<Duration>,
+}
+
+impl RateLimit {
+    pub(crate) fn from_headers(headers: &HashMap<String, String>) -> Self {
+        let num = |name: &str| header_value(headers, name)?.trim().parse::<u64>().ok();
+        Self {
+            limit: num("ratelimit-limit"),
+            remaining: num("ratelimit-remaining"),
+            reset: num("ratelimit-reset"),
+            retry_after: header_value(headers, "retry-after").and_then(retry_after_wait),
+        }
+    }
+}
+
+/// Status and headers of the most recent HTTP response — see
+/// [`SendDart::last_response`](crate::SendDart::last_response).
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct ResponseMeta {
+    /// The final HTTP status (after any automatic retries).
+    pub status: u16,
+    /// Response headers, names lower-cased (repeated headers joined with
+    /// `", "`).
+    pub headers: HashMap<String, String>,
+}
+
+impl ResponseMeta {
+    /// One response header by name (case-insensitive).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        header_value(&self.headers, name)
+    }
+    /// The `RateLimit-*` / `Retry-After` headers of this response.
+    pub fn rate_limit(&self) -> RateLimit {
+        RateLimit::from_headers(&self.headers)
     }
 }
 
@@ -245,6 +346,15 @@ impl From<serde_json::Error> for Error {
 pub struct ObjectAck {
     pub object: String,
     pub id: String,
+}
+
+/// `{ object, id, name }` naming a resource a call just created (e.g.
+/// `campaigns.duplicate`, `campaigns.save_as_template`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ObjectRef {
+    pub object: String,
+    pub id: String,
+    pub name: Option<String>,
 }
 
 /// Minimal `{ id }` acknowledgement returned by several routes

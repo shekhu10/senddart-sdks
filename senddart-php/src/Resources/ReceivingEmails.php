@@ -14,15 +14,20 @@ class ReceivingEmails extends Resource
     /**
      * List received emails. GET /emails/receiving
      *
-     * @param array $params Cursor pagination (limit, after, before) plus an
-     *                      optional received_for filter (only messages
-     *                      received for that address). With no limit and no
+     * @param array $params Cursor pagination (limit, after, before) plus
+     *                      optional filters: received_for (only messages
+     *                      received for that address), search (or its alias
+     *                      query) and created_after / created_before (ISO
+     *                      8601; malformed is a 422). With no limit and no
      *                      cursor the endpoint returns up to 1000 rows in one
      *                      response instead of a 20-row page.
      */
     public function list(array $params = []): array
     {
-        return $this->client->request('GET', '/emails/receiving' . $this->paginationQuery($params, ['received_for']));
+        return $this->client->request('GET', '/emails/receiving' . $this->paginationQuery(
+            $params,
+            ['received_for', 'search', 'query', 'created_after', 'created_before']
+        ));
     }
 
     /**
@@ -34,7 +39,7 @@ class ReceivingEmails extends Resource
         return $this->client->request('GET', '/emails/receiving/addresses');
     }
 
-    /** Retrieve a received email. GET /emails/receiving/:id */
+    /** Retrieve a received email (includes 'read' and 'read_at'). GET /emails/receiving/:id */
     public function get(string $id): array
     {
         return $this->client->request('GET', '/emails/receiving/' . Client::e($id));
@@ -98,6 +103,19 @@ class ReceivingEmails extends Resource
     public function reply(string $id, array $payload, array $options = []): array
     {
         return $this->client->request('POST', '/emails/receiving/' . Client::e($id) . '/reply', $payload, $options);
+    }
+
+    /**
+     * Mark a received email read or unread. PATCH /emails/receiving/:id
+     *
+     * @param array $payload ['read' => bool]
+     *
+     * @return array The full received email, including 'read' (bool) and
+     *               'read_at' (ISO 8601 or null).
+     */
+    public function update(string $id, array $payload): array
+    {
+        return $this->client->request('PATCH', '/emails/receiving/' . Client::e($id), $payload);
     }
 
     /** Delete a received email. DELETE /emails/receiving/:id */

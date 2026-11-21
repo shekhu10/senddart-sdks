@@ -10,12 +10,13 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode
 
+from . import response as _response
 from .exceptions import SendDartError
 
 DEFAULT_BASE_URL = "https://www.senddart.com/api"
 
 # Keep in sync with pyproject.toml "version".
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 USER_AGENT = f"senddart-python/{VERSION}"
 
 # The API accepts an Idempotency-Key of 1-255 characters (measured after the
@@ -73,6 +74,23 @@ def build_query(params):
         return ""
     filtered = {k: str(v) for k, v in params.items() if v is not None}
     return f"?{urlencode(filtered)}" if filtered else ""
+
+
+def pick_query(params, keys):
+    """Build a query string from the named ``keys`` of ``params`` (in that
+    order). A list or tuple is sent comma-separated (``statuses``,
+    ``dimensions``, ``from``...) and a bool as ``true`` / ``false``; ``None``
+    and absent keys are dropped."""
+    params = params or {}
+    picked = {}
+    for key in keys:
+        value = params.get(key)
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        elif isinstance(value, (list, tuple)):
+            value = ",".join(str(v) for v in value) or None
+        picked[key] = value
+    return build_query(picked)
 
 
 def paginate(params):
@@ -220,12 +238,15 @@ def _error_from(status, raw, headers=None):
         body.get("message", f"Request failed with status {status}"),
         body=body,
         retry_after=retry_after,
+        headers=headers,
     )
 
 
 def request(method, path, body=None, options=None):
     """Make a JSON API request. Returns the parsed JSON body (``None`` when the
-    response is empty). Raises :class:`SendDartError` on any non-2xx status."""
+    response is empty). Raises :class:`SendDartError` on any non-2xx status.
+    The status and headers are kept for :func:`senddart.last_response`."""
+    _response._reset()
     api_key, base_url, timeout, max_retries = _config()
     data = None if body is None else json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
@@ -244,6 +265,7 @@ def request_raw(method, path, options=None):
     """Make a request to an endpoint that streams raw binary bytes (attachment /
     raw MIME downloads). Returns ``bytes``. Raises :class:`SendDartError` on
     any non-2xx status (the error body is JSON even on binary routes)."""
+    _response._reset()
     api_key, base_url, timeout, max_retries = _config()
     req = urllib.request.Request(
         base_url + path, data=None, headers=_headers(api_key, False, options), method=method
@@ -257,10 +279,13 @@ def _send(req, timeout, max_retries):
     while True:
         try:
             with _opener.open(req, timeout=timeout if timeout > 0 else None) as res:
-                return res.read()
+                raw = res.read()
+                _response._record(getattr(res, "status", None) or 200, getattr(res, "headers", None))
+                return raw
         except urllib.error.HTTPError as err:
             raw = b""
             headers = err.headers
+            _response._record(err.code, headers)
             try:
                 raw = err.read()
             except (OSError, http.client.HTTPException) as read_error:
@@ -288,8 +313,10 @@ def _send(req, timeout, max_retries):
             raise _error_from(err.code, raw, headers) from None
         except urllib.error.URLError as err:
             # Includes socket.timeout (raised as URLError.reason on timeout).
+            _response._reset()
             raise SendDartError(0, "network_error", str(getattr(err, "reason", err))) from None
         except (OSError, http.client.HTTPException) as err:
             # Direct socket timeouts and truncated response bodies are not
             # necessarily wrapped in URLError. Their send outcome is unknown.
+            _response._reset()
             raise SendDartError(0, "network_error", str(err)) from None

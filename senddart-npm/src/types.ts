@@ -57,6 +57,9 @@ export interface ReputationDetail {
  * `name` is the machine-readable reason — branch on `name`, never on `message`
  * (messages are scrubbed of provider identifiers and may change).
  *
+ * A sending-only key calling an endpoint that needs full access gets
+ * `401 restricted_api_key`.
+ *
  * Some errors are a superset of the envelope; those extra fields are preserved:
  * `limit` on plan/quota rejections, `reputation` on reputation gates, and
  * `sent`/`sent_count` on a partial `batch.send` failure.
@@ -83,11 +86,44 @@ export interface SendDartError {
   reserved?: Array<{ id: string }>;
   /** Never-attempted tail; does not count unconfirmed reserved items. */
   unsent_count?: number;
+  /**
+   * `409 waiting_enrollments` (enabling an automation via `automations.update`
+   * while contacts have waited more than an hour): how many contacts are
+   * waiting. Repeat the update with `on_waiting: 'resume' | 'skip_waiting'`.
+   */
+  waiting?: number;
+  /** `409 waiting_enrollments`: ISO time the longest-waiting step fell due (or `null`). */
+  oldest?: string | null;
   [k: string]: unknown;
 }
 
-/** Every method returns either { data, error: null } or { data: null, error }. */
-export type Result<T> = { data: T; error: null } | { data: null; error: SendDartError };
+/**
+ * Response headers of the final HTTP attempt, names lower-cased
+ * (e.g. `ratelimit-remaining`, `retry-after`). See {@link parseRateLimit}.
+ */
+export type ResponseHeaders = Record<string, string>;
+
+/**
+ * Every method returns either { data, error: null } or { data: null, error },
+ * plus the response `headers` (`null` when no response arrived, e.g. a network
+ * error). `headers` is always set on results the SDK returns; it is optional in
+ * the type only so hand-built `Result` values (test doubles) keep compiling.
+ */
+export type Result<T> = ({ data: T; error: null } | { data: null; error: SendDartError }) & {
+  headers?: ResponseHeaders | null;
+};
+
+/** The rate-limit headers the API sends, parsed. Absent headers read as `null`. */
+export interface RateLimitInfo {
+  /** `RateLimit-Limit`: requests allowed in the current window. */
+  limit: number | null;
+  /** `RateLimit-Remaining`: requests left in the current window. */
+  remaining: number | null;
+  /** `RateLimit-Reset`: seconds until the window resets. */
+  reset: number | null;
+  /** `Retry-After` in seconds (429/503 only; an HTTP-date is converted). */
+  retryAfter: number | null;
+}
 
 /** Slim acknowledgement shape returned by several create/update routes. */
 export interface ObjectRef<O extends string> { object: O; id: string }
@@ -98,7 +134,8 @@ export interface RequestOptions {
    * delivered twice. Must be **1–255 characters** after trimming — outside that
    * range the API replies `400 invalid_idempotency_key`.
    *
-   * `emails.send`, `batch.send`, and received-email reply/forward honour it. Every other endpoint ignores
+   * `emails.send`, `batch.send`, received-email reply/forward, `campaigns.test` and
+   * inbox thread reply/forward and draft send honour it. Every other endpoint ignores
    * the header, so a retry there creates a second resource.
    */
   idempotencyKey?: string;
@@ -271,10 +308,33 @@ export interface ListEmailsParams extends PaginationParams {
   domain_id?: string;
   /** Match the row's latest state, e.g. `delivered` — the same value reads expose as `last_event`. Case-insensitive. */
   status?: string;
+  /**
+   * One or more current statuses (Resend's name), sent comma-separated and
+   * merged with `status`: bounced, canceled, clicked, complained, delivered,
+   * delivery_delayed, failed, opened, queued, replied, scheduled, sent,
+   * suppressed. An unknown one is a `422 validation_error`.
+   */
+  statuses?: string | string[];
+  /** Only emails sent with this API key (its id). */
+  api_key_id?: string;
   /** Substring search across recipients, subject and sender. */
   search?: string;
+  /** Alias of `search` (Resend's name). */
+  query?: string;
   /** Mailbox folder: `outbox` (sending), `sent`, `scheduled`, or `failed`. Independent of `status`. */
   folder?: 'outbox' | 'sent' | 'scheduled' | 'failed';
+  /** Only emails with this engagement (recipient-level): delivered, opened, clicked, replied, bounced or complained. */
+  engagement?: 'delivered' | 'opened' | 'clicked' | 'replied' | 'bounced' | 'complained';
+  /** `'direct'` = one-off sends only (excludes campaign mail). */
+  campaign_scope?: 'direct';
+  /**
+   * Created at or after this ISO 8601 date-time, e.g. `2026-01-31T00:00:00Z`.
+   * Named `created_*` because `after`/`before` are the pagination cursors. A
+   * malformed value is a `422 validation_error`, never a wider list.
+   */
+  created_after?: string;
+  /** Created before this ISO 8601 date-time. Must be later than `created_after`. */
+  created_before?: string;
 }
 
 /** One row of `mb.emails.sources()` — per-origin send metrics. */
@@ -310,6 +370,14 @@ export interface ReceivingAddressStats {
 export interface ListReceivedEmailsParams extends PaginationParams {
   /** Only messages received for this address (matches the `received_for` recipients). */
   received_for?: string;
+  /** Text search over the messages. */
+  search?: string;
+  /** Alias of `search` (Resend's name). */
+  query?: string;
+  /** Received at or after this ISO 8601 time. A malformed value is a 422. */
+  created_after?: string;
+  /** Received before this ISO 8601 time. */
+  created_before?: string;
 }
 
 // ---- Domains ----
@@ -592,6 +660,8 @@ export interface Campaign {
   scheduled_at: string | null;
   sent_at: string | null;
   created_at: string;
+  /** Last change (falls back to `created_at`). Always sent; optional so existing fixtures compile. */
+  updated_at?: string;
   /** IANA zone the schedule and daily batching are evaluated in. */
   schedule_timezone?: string | null;
   /** Max recipients fanned out per batch-day (null ⇒ all at once). */
@@ -653,6 +723,8 @@ export interface CampaignListItem {
   status: string;
   ab_test: CampaignAbState;
   created_at: string | null;
+  /** Last change (falls back to `created_at`). Always sent; optional so existing fixtures compile. */
+  updated_at?: string | null;
   scheduled_at: string | null;
   sent_at: string | null;
   failure_reason: string | null;
@@ -997,6 +1069,10 @@ export interface Template {
   has_unpublished_versions?: boolean;
   current_version_id?: string | null;
   variables?: TemplateVariable[];
+  /** The template folder it is in; `null` = no folder. */
+  folder_id?: string | null;
+  /** Email of the person who created it; `null` when created with an API key or not recorded. */
+  created_by?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1015,8 +1091,15 @@ export interface TemplateListItem {
   published_at: string | null;
   alias: string | null;
   has_unpublished_versions: boolean;
+  /** The template folder it is in; `null` = no folder. Always sent; optional so existing fixtures compile. */
+  folder_id?: string | null;
   created_at: string;
   updated_at: string;
+}
+/** Params for `mb.templates.list()`. */
+export interface ListTemplatesParams extends PaginationParams {
+  /** Only templates in this folder, or `'root'` for templates in no folder. */
+  folder_id?: string;
 }
 /** A template variable definition accepted on create/update. */
 export interface TemplateVariableInput {
@@ -1068,9 +1151,9 @@ export interface DuplicateTemplateOptions {
 /**
  * An API key as returned by `mb.apiKeys.list()` (GET /api-keys).
  *
- * Listing is the only key operation the SDK offers. Creating, re-scoping and
- * revoking keys happen in the SendDart dashboard, behind a signed-in session,
- * so a leaked key cannot mint a replacement or widen its own access.
+ * Creating, re-scoping and revoking keys (`apiKeys.create` / `update` /
+ * `remove`) need a full-access key; a sending-only key gets
+ * `401 restricted_api_key`.
  */
 export interface ApiKey {
   id: string;
@@ -1078,7 +1161,7 @@ export interface ApiKey {
   /**
    * Non-secret display prefix — the key's first 8 characters, e.g. `mb_ab12`;
    * `null` for legacy keys with no stored prefix. The full secret is shown
-   * exactly once, in the dashboard, at the moment the key is created.
+   * exactly once, by `apiKeys.create()` or the dashboard, when the key is created.
    */
   token: string | null;
   /** Derived from the key's scopes. */
@@ -1090,6 +1173,13 @@ export interface ApiKey {
   created_at: string;
   /** Last time the key authenticated a request; `null` if never used. */
   last_used_at: string | null;
+  /**
+   * Requests this key has authenticated since usage counting began. Always
+   * sent; optional here only so existing fixtures keep compiling.
+   */
+  total_uses?: number;
+  /** Email of whoever created the key; `null` when not recorded. Always sent. */
+  created_by?: string | null;
 }
 export interface ListResponse<T> { object: 'list'; has_more: boolean; data: T[] }
 export interface RemovedResponse { object: string; id: string; deleted: true }
@@ -1182,6 +1272,14 @@ export interface ReceivedEmail {
   category?: 'interested' | 'neutral' | 'not_interested' | null;
   /** When this message is a reply to an email you sent, that sent email's id. */
   reply_to_email_id?: string | null;
+  /** The sender's display name from the From header; `null` when it had none. */
+  from_name?: string | null;
+  /** Whether the message has been read (see `emails.receiving.update`). */
+  read?: boolean;
+  /** When it was first read; `null` while unread. */
+  read_at?: string | null;
+  /** List rows only: a short body preview. */
+  snippet?: string;
   spf?: string;
   verdicts?: Record<string, unknown>;
   attachments?: ReceivedAttachment[];
@@ -1386,7 +1484,10 @@ export interface Automation {
    * the account's single domain when exactly one exists).
    */
   domain: string | null;
-  /** 'enabled' | 'disabled' */
+  /**
+   * 'enabled' | 'disabled'. List rows may also read 'draining': disabled, with
+   * contacts still mid-flow.
+   */
   status: string;
   /** Set only on the `'senddart:schedule'` trigger; `null` otherwise. */
   trigger_config?: AutomationTriggerConfig | null;
@@ -1402,6 +1503,8 @@ export interface Automation {
   connections?: AutomationConnection[];
   /** Enrollment counts — included only on GET /automations/:id (retrieve). */
   enrollments?: { active: number; completed: number };
+  /** Total runs — included only on `automations.list()` rows. */
+  runs?: number;
   created_at: string;
   updated_at: string;
 }
@@ -1455,6 +1558,15 @@ export interface UpdateAutomationOptions {
   trigger_config?: AutomationTriggerConfig | null;
   /** Replace the edge list (disabled automations only). */
   connections?: Array<{ from: string; to: string; type?: AutomationConnectionType }>;
+  /**
+   * What to do with contacts left waiting while the automation was off, read
+   * only when this request enables it. Without it, enabling an automation whose
+   * contacts have waited over an hour fails with `409 waiting_enrollments`
+   * (`error.waiting`, `error.oldest`); repeat the call with:
+   * - `'resume'` — run their next step now;
+   * - `'skip_waiting'` — skip them and enable for new contacts only.
+   */
+  on_waiting?: 'resume' | 'skip_waiting';
 }
 /** The edge kinds accepted between automation steps (`'default'` aliases `'next'`). */
 export type AutomationConnectionType =
@@ -1504,13 +1616,18 @@ export interface UpdateAutomationStepOptions {
   key?: never;
   [k: string]: unknown;
 }
-/** Params for `automations.runs()` — pagination plus a status filter. */
+/** Params for `automations.runs()` — pagination plus status and time filters. */
 export interface ListAutomationRunsParams extends PaginationParams {
   /**
    * Keep only runs in these statuses (`running`, `completed`, `failed`,
-   * `skipped`). Sent as a comma-separated list; filtering runs before paging.
+   * `skipped`, `cancelled`, `quota_exceeded`). Sent as a comma-separated list;
+   * filtering runs before paging.
    */
   status?: string | string[];
+  /** Runs created at or after this ISO 8601 date or time. */
+  created_after?: string;
+  /** Runs created before this ISO 8601 date or time. */
+  created_before?: string;
 }
 /** Body for `automations.createWithAi()` — "Create with AI". */
 export interface AutomationAiOptions {
@@ -1552,7 +1669,7 @@ export interface AutomationRun {
   contact_id: string;
   /** Email of the contact the run is for; `null` if that contact was deleted. */
   contact_email: string | null;
-  /** 'running' | 'completed' | 'failed' | 'skipped' */
+  /** 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled' | 'quota_exceeded' */
   status: string;
   started_at: string | null;
   completed_at: string | null;
@@ -1576,7 +1693,15 @@ export type WebhookEvent =
   | 'email.scheduled' | 'email.suppressed' | 'email.received'
   | 'email.replied' | 'email.unsubscribed'
   | 'contact.created' | 'contact.updated' | 'contact.deleted'
-  | 'domain.created' | 'domain.updated' | 'domain.deleted';
+  | 'domain.created' | 'domain.updated' | 'domain.deleted'
+  | 'contact.topics.updated'
+  | 'suppression.added' | 'suppression.removed'
+  | 'topic.created' | 'topic.updated' | 'topic.deleted'
+  | 'inbox.created' | 'inbox.updated' | 'inbox.deleted'
+  | 'inbox.email.received' | 'inbox.email.sent'
+  | 'inbox.thread.created' | 'inbox.thread.assigned' | 'inbox.thread.unassigned'
+  | 'inbox.thread.folder.updated' | 'inbox.thread.labels.updated'
+  | 'inbox.draft.created' | 'inbox.draft.updated' | 'inbox.draft.deleted' | 'inbox.draft.sent';
 
 /** Every canonical webhook event name, for validation or building UIs. */
 export const WEBHOOK_EVENTS: readonly WebhookEvent[] = [
@@ -1586,6 +1711,14 @@ export const WEBHOOK_EVENTS: readonly WebhookEvent[] = [
   'contact.created', 'contact.updated', 'contact.deleted',
   'domain.created', 'domain.updated', 'domain.deleted',
   'email.replied', 'email.unsubscribed',
+  'contact.topics.updated',
+  'suppression.added', 'suppression.removed',
+  'topic.created', 'topic.updated', 'topic.deleted',
+  'inbox.created', 'inbox.updated', 'inbox.deleted',
+  'inbox.email.received', 'inbox.email.sent',
+  'inbox.thread.created', 'inbox.thread.assigned', 'inbox.thread.unassigned',
+  'inbox.thread.folder.updated', 'inbox.thread.labels.updated',
+  'inbox.draft.created', 'inbox.draft.updated', 'inbox.draft.deleted', 'inbox.draft.sent',
 ] as const;
 
 export interface Webhook {
@@ -1744,4 +1877,156 @@ export interface DomainTrackingHealth {
   custom_host: string | null;
   status: 'shared' | 'ready' | 'unavailable';
   checked_at: string;
+}
+
+// ---- 1.1.0 additions: campaign tools, follow-ups, segment moves, account ----
+
+/** `campaigns.duplicate` / `campaigns.saveAsTemplate`: the new draft's id and name. */
+export interface NamedObjectRef<O extends string> extends ObjectRef<O> { name: string }
+
+export interface CampaignTestOptions {
+  /** 1–5 addresses, as an array or one comma-separated string. */
+  to: string | string[];
+}
+/** `campaigns.test`: the one ordinary email sent (subject prefixed `[Test] `). */
+export interface CampaignTestSend { object: 'email'; id: string; to: string[] }
+
+/** `campaigns.continueSending`: the paused send is queued again. */
+export interface CampaignContinueResult { id: string; status: 'queued'; remaining: number }
+
+/** `campaigns.bouncedContacts`: audience contacts that bounced on this campaign. */
+export interface CampaignBouncedContacts {
+  count: number;
+  /** Up to 25 of the addresses. */
+  sample: string[];
+  /** Pass to `removeBouncedContacts` — proves you reviewed this exact list. */
+  version: string;
+}
+export interface CampaignBouncedContactsRemoved { removed: number }
+
+export interface CampaignBatch {
+  id: string;
+  requested_count: number;
+  selected_count: number;
+  created_at: string;
+  attempted_count: number;
+  sent_count: number;
+  failed_count: number;
+}
+/** `campaigns.batches`: daily-batch send progress (not a paginated list). */
+export interface CampaignBatches {
+  remaining_count: number;
+  current_batch_id: string | null;
+  can_send: boolean;
+  history_complete: boolean;
+  in_progress: boolean;
+  /** Newest first, at most 100. */
+  data: CampaignBatch[];
+}
+
+export type CampaignFollowupCondition = 'delivered' | 'opened' | 'clicked' | 'replied';
+export interface CreateCampaignFollowupOptions {
+  /** Who gets the follow-up: recipients whose email was delivered / opened / clicked / replied. */
+  condition: CampaignFollowupCondition;
+  /** Whole days to wait after the condition is met, 0–7. */
+  delay_days: number;
+  /** Extra hours to wait, 0–23. */
+  delay_hours: number;
+  /** The follow-up body. Required. */
+  html: string;
+  /** Omit (or empty) to reuse the campaign's subject. */
+  subject?: string;
+  /** Keep sending to recipients who meet the condition later on. */
+  auto_followup?: boolean;
+}
+export interface UpdateCampaignFollowupOptions extends CreateCampaignFollowupOptions {
+  /** Also send the new content to recipients who already got this follow-up. */
+  resend_previously_sent?: boolean;
+}
+/** `createFollowup` / `updateFollowup`: how many recipients are now queued. */
+export interface CampaignFollowupWriteResult { object: 'campaign_followup'; id: string; recipients: number }
+export interface CampaignFollowupCanceled { object: 'campaign_followup'; id: string; canceled: true }
+export interface CampaignFollowupDetail {
+  object: 'campaign_followup';
+  id: string;
+  condition: string;
+  /** Display label derived from `delay_days`/`delay_hours`. */
+  delay: string | null;
+  subject: string | null;
+  html: string;
+  status: string;
+  run_at: string | null;
+  sent_count: number;
+  mode: 'manual' | 'auto' | (string & {});
+  auto_followup: boolean;
+  delay_days: number;
+  delay_hours: number;
+  content_version: number;
+  active: boolean;
+  delivery_counts: { pending: number; sending: number; sent: number; failed: number; canceled: number };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MoveSegmentContactsOptions {
+  /** A segment in the same audience. */
+  destination_id: string;
+  /** Move one contact… */
+  contact_id?: string;
+  /** …or every contact (exactly one of `contact_id` / `all: true`). */
+  all?: boolean;
+  /** Count and check only; nothing moves. */
+  preview?: boolean;
+  /** Fail with 409 if the source no longer holds exactly this many contacts. */
+  expected_count?: number;
+}
+export interface SegmentMoveResult {
+  source_id: string;
+  destination_id: string;
+  source_name: string;
+  destination_name: string;
+  count: number;
+  preview: boolean;
+  moved: number;
+}
+
+/** `contacts.previewImport`: a read-only check of an uploaded CSV. */
+export interface ContactImportPreview {
+  object: 'contact_import_preview';
+  file_name: string;
+  size_bytes: number;
+  has_header: boolean;
+  columns: string[];
+  /** The file's first non-empty row as written (for a column-mapping step). Always sent; optional so existing fixtures compile. */
+  header_row?: string[];
+  /** True when that row holds an email address, so it is data, not a header. */
+  header_is_data?: boolean;
+  /** What each header cell is read as: the `mapping` sent with the preview, else the automatic one. */
+  mapping?: Record<string, string>;
+  property_keys: string[];
+  source_rows: number;
+  valid_rows: number;
+  unique_contacts: number;
+  duplicate_rows: number;
+  invalid_rows: number;
+  existing_contacts: number;
+  new_contacts: number;
+  /** Up to 20 parsed rows. */
+  sample: ContactInput[];
+  warnings: string[];
+}
+
+/** `account.get()`: the account the API key belongs to. */
+export interface Account {
+  id: number;
+  email: string;
+  /** The plan limits are enforced at (accounts for a lapsed paid plan). */
+  plan: string;
+  /** The plan as purchased. */
+  stored_plan: string;
+  plan_expires_at: string | null;
+  account_status: 'active' | 'suspended' | 'closed' | (string & {});
+  timezone_name: string | null;
+  timezone_offset: number | null;
+  created_at: string;
 }

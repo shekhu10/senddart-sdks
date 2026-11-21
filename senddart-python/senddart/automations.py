@@ -2,10 +2,10 @@
 your sending domains (``domain`` is REQUIRED on create). Only ``Events.send``
 calls with the same ``domain`` trigger it."""
 
-from typing import Any, Dict, List, TypedDict
+from typing import Any, Dict, List, TypedDict, Union
 
 from . import http_client
-from .http_client import build_query, paginate, path_escape as _e
+from .http_client import paginate, path_escape as _e, pick_query
 
 
 class CreateParams(TypedDict, total=False):
@@ -31,6 +31,11 @@ class UpdateParams(TypedDict, total=False):
     # {'at', 'timezone'} — update the 'senddart:schedule' trigger's schedule.
     trigger_config: Dict[str, str]
     connections: List[Dict[str, str]]  # disabled automations only
+    # When enabling: what to do with contacts that waited while it was off.
+    # 'resume' runs their next step now; 'skip_waiting' skips them and enables
+    # the automation for new contacts only. Needed after a 409
+    # `waiting_enrollments` (see SendDartError.waiting / .oldest).
+    on_waiting: str  # 'resume' | 'skip_waiting'
 
 
 class AddStepParams(TypedDict, total=False):
@@ -58,7 +63,10 @@ class RunListParams(TypedDict, total=False):
     limit: int
     after: str
     before: str
-    status: str  # comma-separated, e.g. 'running,failed'
+    # comma list (or a list) of: running, completed, failed, skipped, cancelled, quota_exceeded
+    status: Union[str, List[str]]
+    created_after: str  # ISO 8601 (malformed: 422)
+    created_before: str  # ISO 8601
 
 
 class AiParams(TypedDict, total=False):
@@ -94,13 +102,29 @@ class Automations:
 
     @classmethod
     def list(cls, params=None):
-        """List automations. GET /automations"""
+        """List automations. Each list row also carries ``runs`` (its run
+        count), which :meth:`get` does not. ``status`` may also read
+        ``draining`` (being switched off while in-flight runs finish).
+        GET /automations"""
         return http_client.request("GET", f"/automations{paginate(params)}")
 
     @classmethod
     def update(cls, automation_id, params):
-        """Update an automation. PATCH /automations/:id"""
+        """Update an automation. PATCH /automations/:id
+
+        Enabling an automation whose contacts have been waiting for over an
+        hour raises a 409 ``waiting_enrollments`` :class:`SendDartError` with
+        ``e.waiting`` (how many) and ``e.oldest`` (ISO due time). It is not
+        retried; repeat the update with ``on_waiting``: ``"resume"`` or
+        ``"skip_waiting"``."""
         return http_client.request("PATCH", f"/automations/{_e(automation_id)}", params)
+
+    @classmethod
+    def duplicate(cls, automation_id):
+        """Copy an automation (steps and connections) into a new one with
+        status ``disabled``. Returns the full new automation.
+        POST /automations/:id/duplicate"""
+        return http_client.request("POST", f"/automations/{_e(automation_id)}/duplicate")
 
     @classmethod
     def add_step(cls, automation_id, params):
@@ -142,16 +166,11 @@ class Automations:
     @classmethod
     def runs(cls, automation_id, params=None):
         """List an automation's runs, optionally filtered to a comma-separated
-        ``status`` list (e.g. ``'running,failed'``).
-        GET /automations/:id/runs"""
-        params = params or {}
-        qs = build_query(
-            {
-                "limit": params.get("limit"),
-                "after": params.get("after"),
-                "before": params.get("before"),
-                "status": params.get("status"),
-            }
+        ``status`` list (e.g. ``'running,failed'``; a list works too) and the
+        ``created_after`` / ``created_before`` ISO 8601 window. A bad status
+        or date is a 422. GET /automations/:id/runs"""
+        qs = pick_query(
+            params, ("limit", "after", "before", "status", "created_after", "created_before")
         )
         return http_client.request("GET", f"/automations/{_e(automation_id)}/runs{qs}")
 
@@ -161,6 +180,17 @@ class Automations:
         GET /automations/:id/runs/:run_id"""
         return http_client.request(
             "GET", f"/automations/{_e(automation_id)}/runs/{_e(run_id)}"
+        )
+
+    @classmethod
+    def cancel_run(cls, automation_id, run_id):
+        """Stop one running run; the contact leaves the flow at the step it
+        was on. Returns ``{"object": "automation_run", "id", "automation_id",
+        "status", "cancelled"}`` — ``status: "cancelled"``, or the run's own
+        status with ``cancelled: False`` when it had already finished.
+        POST /automations/:id/runs/:run_id/cancel"""
+        return http_client.request(
+            "POST", f"/automations/{_e(automation_id)}/runs/{_e(run_id)}/cancel"
         )
 
     @classmethod

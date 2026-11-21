@@ -8,14 +8,16 @@ module SendDart
         Client.request(:post, "/templates", body: params)
       end
 
-      # GET /templates/:id (an alias works anywhere an id is accepted)
+      # GET /templates/:id (an alias works anywhere an id is accepted). Carries
+      # "folder_id" and "created_by".
       def get(template_id)
         Client.request(:get, "/templates/#{Client.path_escape(template_id)}")
       end
 
-      # GET /templates
+      # GET /templates — paging plus folder_id: (a folder id, or "root" for
+      # templates in no folder). Rows carry "folder_id".
       def list(params = {})
-        Client.request(:get, "/templates", query: Client.pagination(params))
+        Client.request(:get, "/templates", query: Client.pagination(params).merge(Client.filters(params, :folder_id)))
       end
 
       # PATCH /templates/:id

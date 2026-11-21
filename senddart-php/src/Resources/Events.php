@@ -61,6 +61,17 @@ class Events extends Resource
     }
 
     /**
+     * Retrieve one custom-event definition by its id OR its name.
+     * GET /events/:id
+     *
+     * @return array{object: 'event', id: string, name: string, schema: ?array, created_at: string, updated_at: string}
+     */
+    public function get(string $idOrName): array
+    {
+        return $this->client->request('GET', '/events/' . Client::e($idOrName));
+    }
+
+    /**
      * Update a custom-event definition's payload schema. PATCH /events/:id
      *
      * An event's name is immutable (automations reference it) — sending 'name'

@@ -55,3 +55,21 @@ class TestTopics(RecordingTestCase):
         self.assertCall("PATCH", "/topics/top_1", {"visibility": "private"})
         senddart.Topics.remove("top_1")
         self.assertCall("DELETE", "/topics/top_1")
+
+
+class TestSegmentMove(RecordingTestCase):
+    def test_move_one_contact(self):
+        params = {"destination_id": "seg_2", "contact_id": "con_1"}
+        senddart.Segments.move("seg_1", params)
+        self.assertCall("POST", "/segments/seg_1/move", params)
+
+    def test_move_all_preview_then_confirm(self):
+        self.response = {"source_id": "seg_1", "destination_id": "seg_2", "source_name": "A",
+                         "destination_name": "B", "count": 7, "preview": True, "moved": 0}
+        preview = senddart.Segments.move("seg_1", {"destination_id": "seg_2", "all": True, "preview": True})
+        self.assertCall("POST", "/segments/seg_1/move",
+                        {"destination_id": "seg_2", "all": True, "preview": True})
+        senddart.Segments.move("seg_1", {"destination_id": "seg_2", "all": True,
+                                         "expected_count": preview["count"]})
+        self.assertCall("POST", "/segments/seg_1/move",
+                        {"destination_id": "seg_2", "all": True, "expected_count": 7})

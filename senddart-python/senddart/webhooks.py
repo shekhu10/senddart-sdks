@@ -15,7 +15,7 @@ import time
 from typing import List, TypedDict
 
 from . import http_client
-from .http_client import paginate, path_escape as _e
+from .http_client import paginate, path_escape as _e, pick_query
 
 
 class CreateParams(TypedDict, total=False):
@@ -28,6 +28,13 @@ class UpdateParams(TypedDict, total=False):
     endpoint: str
     events: List[str]
     status: str  # 'enabled' | 'disabled'
+
+
+class EventListParams(TypedDict, total=False):
+    limit: int  # 1-100 (default 20)
+    after: str  # the last event id of the previous page (no `before`)
+    status: str  # 'delivered' | 'failed' | 'retrying'
+    type: str  # an event name, e.g. 'email.bounced'
 
 
 def _header_pairs(headers):
@@ -227,6 +234,7 @@ class Webhooks:
 
     CreateParams = CreateParams
     UpdateParams = UpdateParams
+    EventListParams = EventListParams
 
     @classmethod
     def create(cls, params):
@@ -284,6 +292,47 @@ class Webhooks:
     def remove(cls, webhook_id):
         """Delete a webhook. DELETE /webhooks/:id"""
         return http_client.request("DELETE", f"/webhooks/{_e(webhook_id)}")
+
+    @classmethod
+    def list_events(cls, webhook_id, params=None):
+        """What this endpoint was sent, newest first — one event per message
+        id: ``{"object": "webhook_event", "id": "msg_...", "webhook_id",
+        "type", "status" ('delivered' | 'failed' | 'retrying'), "attempts",
+        "response_status", "error", "created_at", "last_attempt_at"}``.
+        Filters ``status`` and ``type``; paging ``limit`` (1-100, 20) and
+        ``after``. GET /webhooks/:id/events"""
+        qs = pick_query(params, ("limit", "after", "status", "type"))
+        return http_client.request("GET", f"/webhooks/{_e(webhook_id)}/events{qs}")
+
+    @classmethod
+    def get_event(cls, webhook_id, event_id):
+        """One event, with the ``payload`` that was sent.
+        GET /webhooks/:id/events/:event_id"""
+        return http_client.request(
+            "GET", f"/webhooks/{_e(webhook_id)}/events/{_e(event_id)}"
+        )
+
+    @classmethod
+    def list_event_attempts(cls, webhook_id, event_id):
+        """Every try at delivering one event, oldest first: ``{"object":
+        "webhook_event_attempt", "id", "event_id", "attempt", "status"
+        ('succeeded' | 'failed'), "response_status", "error", "created_at"}``.
+        Not paginated. GET /webhooks/:id/events/:event_id/attempts"""
+        return http_client.request(
+            "GET", f"/webhooks/{_e(webhook_id)}/events/{_e(event_id)}/attempts"
+        )
+
+    @classmethod
+    def replay_event(cls, webhook_id, event_id):
+        """Send one event again now (same payload and message id, one
+        attempt, no automatic retries). Needs write access. Returns
+        ``{"object": "webhook_event_replay", "id", "attempt", "event"}``; a
+        disabled endpoint, one no longer listening for the type, or a test
+        event is a 422 ``validation_error``.
+        POST /webhooks/:id/events/:event_id/replay"""
+        return http_client.request(
+            "POST", f"/webhooks/{_e(webhook_id)}/events/{_e(event_id)}/replay"
+        )
 
     @classmethod
     def verify(cls, payload, headers, secret, tolerance_sec=300):

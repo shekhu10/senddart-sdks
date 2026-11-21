@@ -1,9 +1,15 @@
 package com.senddart.requests;
 
+import java.util.Arrays;
+import java.util.List;
+
 /**
  * Params for {@code GET /emails}: cursor pagination plus optional server-side
  * {@code campaign_id} / {@code automation_id} / {@code source} /
- * {@code domain_id} / {@code status} / {@code search} filters.
+ * {@code domain_id} / {@code status} / {@code search} / {@code folder} /
+ * {@code engagement} / {@code campaign_scope} / {@code created_after} /
+ * {@code created_before} / {@code statuses} / {@code api_key_id} /
+ * {@code query} filters.
  */
 public final class ListEmailsParams {
     /**
@@ -15,6 +21,17 @@ public final class ListEmailsParams {
     public static final String FOLDER_SCHEDULED = "scheduled";
     public static final String FOLDER_FAILED = "failed";
 
+    /** {@code engagement} values — emails with at least this event. */
+    public static final String ENGAGEMENT_DELIVERED = "delivered";
+    public static final String ENGAGEMENT_OPENED = "opened";
+    public static final String ENGAGEMENT_CLICKED = "clicked";
+    public static final String ENGAGEMENT_REPLIED = "replied";
+    public static final String ENGAGEMENT_BOUNCED = "bounced";
+    public static final String ENGAGEMENT_COMPLAINED = "complained";
+
+    /** {@code campaign_scope}: one-off sends only — campaign mail excluded. */
+    public static final String CAMPAIGN_SCOPE_DIRECT = "direct";
+
     private final Integer limit;
     private final String after;
     private final String before;
@@ -25,6 +42,13 @@ public final class ListEmailsParams {
     private final String status;
     private final String search;
     private final String folder;
+    private final String engagement;
+    private final String campaignScope;
+    private final String createdAfter;
+    private final String createdBefore;
+    private final String statuses;
+    private final String apiKeyId;
+    private final String query;
 
     private ListEmailsParams(Builder b) {
         this.limit = b.limit;
@@ -37,6 +61,13 @@ public final class ListEmailsParams {
         this.status = b.status;
         this.search = b.search;
         this.folder = b.folder;
+        this.engagement = b.engagement;
+        this.campaignScope = b.campaignScope;
+        this.createdAfter = b.createdAfter;
+        this.createdBefore = b.createdBefore;
+        this.statuses = b.statuses;
+        this.apiKeyId = b.apiKeyId;
+        this.query = b.query;
     }
 
     public static Builder builder() { return new Builder(); }
@@ -51,6 +82,14 @@ public final class ListEmailsParams {
     public String getStatus() { return status; }
     public String getSearch() { return search; }
     public String getFolder() { return folder; }
+    public String getEngagement() { return engagement; }
+    public String getCampaignScope() { return campaignScope; }
+    public String getCreatedAfter() { return createdAfter; }
+    public String getCreatedBefore() { return createdBefore; }
+    /** The comma-separated {@code statuses} filter as it goes on the wire, or {@code null}. */
+    public String getStatuses() { return statuses; }
+    public String getApiKeyId() { return apiKeyId; }
+    public String getQuery() { return query; }
 
     public static final class Builder {
         private Integer limit;
@@ -63,6 +102,13 @@ public final class ListEmailsParams {
         private String status;
         private String search;
         private String folder;
+        private String engagement;
+        private String campaignScope;
+        private String createdAfter;
+        private String createdBefore;
+        private String statuses;
+        private String apiKeyId;
+        private String query;
 
         /** Page size — an integer 1–100 (the API defaults to 20). */
         public Builder limit(int limit) { this.limit = limit; return this; }
@@ -84,9 +130,12 @@ public final class ListEmailsParams {
         /** Only emails sent from this sending domain (domain id); composes with the source filters. */
         public Builder domainId(String domainId) { this.domainId = domainId; return this; }
         /**
-         * Case-insensitively match the value list rows expose as
-         * {@code last_event} — e.g. {@code "delivered"}, {@code "bounced"},
-         * {@code "opened"}, {@code "scheduled"}, {@code "failed"}.
+         * Only emails in this status — one of {@code bounced}, {@code canceled},
+         * {@code clicked}, {@code complained}, {@code delivered},
+         * {@code delivery_delayed}, {@code failed}, {@code opened},
+         * {@code queued}, {@code replied}, {@code scheduled}, {@code sent},
+         * {@code suppressed}. An unknown status is a {@code 422 validation_error}.
+         * Merged with {@link #statuses}.
          */
         public Builder status(String status) { this.status = status; return this; }
         /** Substring search across recipients, subject and sender. */
@@ -99,6 +148,36 @@ public final class ListEmailsParams {
          * {@code 422 validation_error}.
          */
         public Builder folder(String folder) { this.folder = folder; return this; }
+        /**
+         * Only emails with this engagement: one of the
+         * {@code ListEmailsParams.ENGAGEMENT_*} values ({@code delivered},
+         * {@code opened}, {@code clicked}, {@code replied}, {@code bounced},
+         * {@code complained}).
+         */
+        public Builder engagement(String engagement) { this.engagement = engagement; return this; }
+        /** {@link ListEmailsParams#CAMPAIGN_SCOPE_DIRECT} keeps one-off sends only (no campaign mail). */
+        public Builder campaignScope(String campaignScope) { this.campaignScope = campaignScope; return this; }
+        /**
+         * Only emails created after this ISO 8601 date-time, e.g.
+         * {@code "2026-01-31T00:00:00Z"} (a malformed value is a 422). Named
+         * {@code created_*} because {@code after}/{@code before} are the cursors.
+         */
+        public Builder createdAfter(String createdAfter) { this.createdAfter = createdAfter; return this; }
+        /** Only emails created before this ISO 8601 date-time; must be later than {@code createdAfter}. */
+        public Builder createdBefore(String createdBefore) { this.createdBefore = createdBefore; return this; }
+        /**
+         * Only emails in any of these statuses (Resend's {@code statuses}; sent
+         * comma-separated). Same vocabulary as {@link #status(String)}.
+         */
+        public Builder statuses(String... statuses) { return statuses(Arrays.asList(statuses)); }
+        public Builder statuses(List<String> statuses) {
+            this.statuses = statuses == null || statuses.isEmpty() ? null : String.join(",", statuses);
+            return this;
+        }
+        /** Only emails sent with this API key (its numeric id, as {@code apiKeys().list()} shows it). */
+        public Builder apiKeyId(String apiKeyId) { this.apiKeyId = apiKeyId; return this; }
+        /** Resend's name for {@link #search(String)}; the server reads {@code search} first. */
+        public Builder query(String query) { this.query = query; return this; }
 
         public ListEmailsParams build() { return new ListEmailsParams(this); }
     }

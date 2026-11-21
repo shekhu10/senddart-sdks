@@ -383,7 +383,7 @@ pub fn verify_webhook_signature(
 /// `senddart.webhooks`.
 #[derive(Clone, Debug)]
 pub struct WebhooksSvc {
-    config: Arc<Config>,
+    pub(crate) config: Arc<Config>,
 }
 
 impl WebhooksSvc {

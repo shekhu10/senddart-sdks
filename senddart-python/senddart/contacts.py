@@ -54,12 +54,21 @@ class ImportCsvParams(TypedDict, total=False):
     on_conflict: str  # 'upsert' (default) | 'skip'
     create_properties: bool  # False -> don't auto-register unseen columns
     segment_id: str  # add every imported email to this segment
+    # {"<CSV header>": "email" | "first_name" | "last_name" | "unsubscribed" |
+    # "ignore" | "<property key>"} — one column must be `email`, a field once.
+    mapping: Dict[str, str]
 
 
 class ImportUploadParams(TypedDict, total=False):
     audience_id: str  # required
     filename: str  # required, must end in .csv
     size: int  # required, bytes; max 256 MB
+
+
+class PreviewImportParams(TypedDict, total=False):
+    audience_id: str  # required
+    storage_key: str  # required: from create_import_upload(), after the file was PUT
+    mapping: Dict[str, str]  # same column mapping as import_csv
 
 
 class Contacts:
@@ -71,6 +80,7 @@ class Contacts:
     UpdateTopicsParams = UpdateTopicsParams
     ImportCsvParams = ImportCsvParams
     ImportUploadParams = ImportUploadParams
+    PreviewImportParams = PreviewImportParams
 
     @classmethod
     def create(cls, params):
@@ -157,7 +167,9 @@ class Contacts:
         imported email to that segment. POST /audiences/:id/contacts/import
 
         Pass ``csv`` for inline text (max 5 MB and 10,000 rows), or a
-        ``storage_key`` from :meth:`create_import_upload` for anything larger."""
+        ``storage_key`` from :meth:`create_import_upload` for anything larger.
+        ``mapping`` maps CSV headers to fields (``email``, ``first_name``,
+        ``last_name``, ``unsubscribed``, ``ignore`` or a property key)."""
         qs = build_query(
             {
                 "on_conflict": params.get("on_conflict"),
@@ -168,7 +180,7 @@ class Contacts:
             }
         )
         body = {}
-        for key in ("csv", "storage_key", "file_name"):
+        for key in ("csv", "storage_key", "file_name", "mapping"):
             if params.get(key) is not None:
                 body[key] = params[key]
         return http_client.request(
@@ -187,6 +199,27 @@ class Contacts:
             "POST",
             f"/audiences/{_e(params['audience_id'])}/contacts/import/upload",
             {"filename": params["filename"], "size": params["size"]},
+        )
+
+    @classmethod
+    def preview_import(cls, params):
+        """Check an uploaded CSV before importing it — ``{"audience_id",
+        "storage_key", "mapping"?}`` (the key from :meth:`create_import_upload`,
+        after the PUT; ``mapping`` as in :meth:`import_csv`). Read-only:
+        nothing is written. Returns
+        ``{"object": "contact_import_preview", "file_name", "size_bytes",
+        "has_header", "header_row", "header_is_data", "mapping", "columns",
+        "property_keys", "source_rows", "valid_rows",
+        "unique_contacts", "duplicate_rows", "invalid_rows",
+        "existing_contacts", "new_contacts", "sample" (up to 20 contacts),
+        "warnings"}``. POST /audiences/:id/contacts/import/preview"""
+        body = {"storage_key": params["storage_key"]}
+        if params.get("mapping") is not None:
+            body["mapping"] = params["mapping"]
+        return http_client.request(
+            "POST",
+            f"/audiences/{_e(params['audience_id'])}/contacts/import/preview",
+            body,
         )
 
     @classmethod

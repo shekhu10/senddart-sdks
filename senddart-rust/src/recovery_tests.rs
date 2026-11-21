@@ -127,6 +127,7 @@ async fn shared_recovery_corpus() {
                 .build()
                 .unwrap(),
             max_retries: 1,
+            last_response: Default::default(),
         };
         let mut req = config
             .request(

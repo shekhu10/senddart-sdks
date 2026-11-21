@@ -53,7 +53,8 @@ pub struct Automation {
     /// The sending domain this automation belongs to. `None` on pre-domain
     /// rows (treated as the account's single domain when exactly one exists).
     pub domain: Option<String>,
-    /// `enabled` | `disabled`.
+    /// `enabled` | `disabled`. `automations.list()` rows may also be
+    /// `draining`: disabled, with contacts still mid-flow.
     pub status: String,
     /// Schedule of a `senddart:schedule` automation; `None` on every other
     /// trigger.
@@ -70,6 +71,21 @@ pub struct Automation {
     pub ai: Option<AutomationAiInfo>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
+    /// Total runs of this automation. Present on `automations.list()` rows
+    /// only; `None` everywhere else.
+    #[serde(default)]
+    pub runs: Option<u64>,
+}
+
+/// What to do with contacts left waiting while an automation was off, when
+/// it is enabled again (see [`UpdateAutomationOptions::with_on_waiting`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnWaiting {
+    /// Run their next step now.
+    Resume,
+    /// Skip them; the automation runs for new contacts only.
+    SkipWaiting,
 }
 
 /// The stored schedule of a `senddart:schedule` automation.
@@ -258,6 +274,11 @@ pub struct UpdateAutomationOptions {
     /// Replace the edge set (disabled automations only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connections: Option<Vec<ConnectionInput>>,
+    /// When enabling: what to do with contacts that waited more than an hour
+    /// while the automation was off. Needed only after a
+    /// `409 waiting_enrollments` (see [`ApiError::waiting`](crate::ApiError::waiting)).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_waiting: Option<OnWaiting>,
 }
 
 impl UpdateAutomationOptions {
@@ -302,6 +323,13 @@ impl UpdateAutomationOptions {
         self.connections = Some(connections);
         self
     }
+
+    /// Answer a `409 waiting_enrollments`: repeat the enabling update with
+    /// this set.
+    pub fn with_on_waiting(mut self, on_waiting: OnWaiting) -> Self {
+        self.on_waiting = Some(on_waiting);
+        self
+    }
 }
 
 /// Params for `automations.runs`: cursor pagination plus an optional
@@ -312,8 +340,13 @@ pub struct ListAutomationRunsParams {
     pub after: Option<String>,
     pub before: Option<String>,
     /// Keep only runs in these statuses (`running`, `completed`, `failed`,
-    /// `skipped`). Sent as a comma-separated list and applied BEFORE paging.
+    /// `skipped`, `cancelled`, `quota_exceeded`). Sent as a comma-separated
+    /// list and applied BEFORE paging; an unknown status is a `422`.
     pub status: Option<Vec<String>>,
+    /// Runs started at or after this ISO 8601 time.
+    pub created_after: Option<String>,
+    /// Runs started before this ISO 8601 time.
+    pub created_before: Option<String>,
 }
 
 impl ListAutomationRunsParams {
@@ -342,6 +375,16 @@ impl ListAutomationRunsParams {
         self
     }
 
+    pub fn with_created_after(mut self, created_after: impl Into<String>) -> Self {
+        self.created_after = Some(created_after.into());
+        self
+    }
+
+    pub fn with_created_before(mut self, created_before: impl Into<String>) -> Self {
+        self.created_before = Some(created_before.into());
+        self
+    }
+
     pub(crate) fn to_query(&self) -> Vec<(&'static str, String)> {
         let mut q = Vec::new();
         if let Some(limit) = self.limit {
@@ -357,6 +400,12 @@ impl ListAutomationRunsParams {
             if !status.is_empty() {
                 q.push(("status", status.join(",")));
             }
+        }
+        if let Some(created_after) = &self.created_after {
+            q.push(("created_after", created_after.clone()));
+        }
+        if let Some(created_before) = &self.created_before {
+            q.push(("created_before", created_before.clone()));
         }
         q
     }
@@ -558,7 +607,7 @@ pub struct AutomationRun {
 /// `senddart.automations`.
 #[derive(Clone, Debug)]
 pub struct AutomationsSvc {
-    config: Arc<Config>,
+    pub(crate) config: Arc<Config>,
 }
 
 impl AutomationsSvc {
@@ -595,6 +644,14 @@ impl AutomationsSvc {
     }
 
     /// Update an automation. `PATCH /automations/:id`
+    ///
+    /// Enabling an automation whose contacts have waited more than an hour
+    /// answers `409 waiting_enrollments`, with [`ApiError::waiting`] and
+    /// [`ApiError::oldest`] set. It is not retryable as-is: repeat the update
+    /// with [`UpdateAutomationOptions::with_on_waiting`].
+    ///
+    /// [`ApiError::waiting`]: crate::ApiError::waiting
+    /// [`ApiError::oldest`]: crate::ApiError::oldest
     pub async fn update(
         &self,
         automation_id: &str,
@@ -705,6 +762,15 @@ impl AutomationsSvc {
     /// `POST /automations/:id/stop`
     pub async fn stop(&self, automation_id: &str) -> Result<Automation> {
         let path = format!("/automations/{}/stop", seg(automation_id));
+        self.config
+            .send(self.config.request(Method::POST, &path))
+            .await
+    }
+
+    /// Copy an automation (steps and connections included). The copy starts
+    /// `disabled`. `POST /automations/:id/duplicate`
+    pub async fn duplicate(&self, automation_id: &str) -> Result<Automation> {
+        let path = format!("/automations/{}/duplicate", seg(automation_id));
         self.config
             .send(self.config.request(Method::POST, &path))
             .await

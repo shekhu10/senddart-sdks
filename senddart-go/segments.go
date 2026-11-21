@@ -108,6 +108,35 @@ type SegmentContact struct {
 	CreatedAt    string `json:"created_at"`
 }
 
+// MoveSegmentContactsRequest is the payload for Segments.Move. Set exactly
+// one of ContactId or All.
+type MoveSegmentContactsRequest struct {
+	// DestinationId is the segment to move into (same audience). Required.
+	DestinationId string `json:"destination_id"`
+	// ContactId moves a single contact.
+	ContactId string `json:"contact_id,omitempty"`
+	// All moves every contact of the source segment.
+	All bool `json:"all,omitempty"`
+	// Preview reports what would move without moving anything.
+	Preview bool `json:"preview,omitempty"`
+	// ExpectedCount, typically the Count of a preview, makes the move fail
+	// with 409 if the source no longer holds exactly that many contacts.
+	ExpectedCount *int `json:"expected_count,omitempty"`
+}
+
+// SegmentMoveResult is the result of Segments.Move.
+type SegmentMoveResult struct {
+	SourceId        string `json:"source_id"`
+	DestinationId   string `json:"destination_id"`
+	SourceName      string `json:"source_name"`
+	DestinationName string `json:"destination_name"`
+	// Count is how many contacts were selected.
+	Count   int  `json:"count"`
+	Preview bool `json:"preview"`
+	// Moved is how many contacts were moved (0 on a preview).
+	Moved int `json:"moved"`
+}
+
 // SegmentsService handles the /segments endpoints.
 type SegmentsService struct {
 	client *Client
@@ -177,6 +206,21 @@ func (s *SegmentsService) Update(id string, params *UpdateSegmentRequest) (*Segm
 // UpdateWithContext updates a segment. PATCH /segments/:id
 func (s *SegmentsService) UpdateWithContext(ctx context.Context, id string, params *UpdateSegmentRequest) (*Segment, error) {
 	return request[Segment](ctx, s.client, http.MethodPatch, "/segments/"+esc(id), params, nil)
+}
+
+// Move moves one contact (ContactId) or every contact (All) from this segment
+// to another segment of the same audience. Bad input, or contacts that do not
+// match the destination's rules, is a 422 validation_error (nothing is
+// moved); a source that changed since the preview (ExpectedCount) is a 409;
+// a busy segment is a 503 application_error — retry it.
+// POST /segments/:id/move
+func (s *SegmentsService) Move(id string, params *MoveSegmentContactsRequest) (*SegmentMoveResult, error) {
+	return s.MoveWithContext(context.Background(), id, params)
+}
+
+// MoveWithContext moves contacts to another segment. POST /segments/:id/move
+func (s *SegmentsService) MoveWithContext(ctx context.Context, id string, params *MoveSegmentContactsRequest) (*SegmentMoveResult, error) {
+	return request[SegmentMoveResult](ctx, s.client, http.MethodPost, "/segments/"+esc(id)+"/move", params, nil)
 }
 
 // Remove deletes a segment. DELETE /segments/:id

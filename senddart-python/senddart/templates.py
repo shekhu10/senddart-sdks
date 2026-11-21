@@ -3,7 +3,7 @@
 from typing import Any, Dict, List, TypedDict, Union
 
 from . import http_client
-from .http_client import paginate, path_escape as _e
+from .http_client import path_escape as _e, pick_query
 
 CreateParams = TypedDict(
     "CreateParams",
@@ -36,6 +36,13 @@ UpdateParams = TypedDict(
 )
 
 
+class ListParams(TypedDict, total=False):
+    limit: int
+    after: str
+    before: str
+    folder_id: str  # only templates in this folder; 'root' = not in any folder
+
+
 class DuplicateParams(TypedDict, total=False):
     name: str
     alias: str
@@ -46,6 +53,7 @@ class Templates:
 
     CreateParams = CreateParams
     UpdateParams = UpdateParams
+    ListParams = ListParams
     DuplicateParams = DuplicateParams
 
     @classmethod
@@ -55,13 +63,17 @@ class Templates:
 
     @classmethod
     def get(cls, template_id):
-        """Retrieve a template. GET /templates/:id"""
+        """Retrieve a template (carries ``folder_id`` and ``created_by``).
+        GET /templates/:id"""
         return http_client.request("GET", f"/templates/{_e(template_id)}")
 
     @classmethod
     def list(cls, params=None):
-        """List templates. GET /templates"""
-        return http_client.request("GET", f"/templates{paginate(params)}")
+        """List templates, optionally only one folder's (``folder_id``, or
+        ``"root"`` for those in no folder). Rows carry ``folder_id``.
+        GET /templates"""
+        qs = pick_query(params, ("limit", "after", "before", "folder_id"))
+        return http_client.request("GET", f"/templates{qs}")
 
     @classmethod
     def update(cls, template_id, params):

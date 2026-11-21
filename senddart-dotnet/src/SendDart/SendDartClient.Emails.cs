@@ -47,7 +47,14 @@ public partial class SendDartClient
             ("domain_id", options.DomainId),
             ("status", options.Status),
             ("search", options.Search),
-            ("folder", options.Folder));
+            ("folder", options.Folder),
+            ("engagement", options.Engagement),
+            ("campaign_scope", options.CampaignScope),
+            ("created_after", options.CreatedAfter),
+            ("created_before", options.CreatedBefore),
+            ("statuses", Csv(options.Statuses)),
+            ("api_key_id", options.ApiKeyId),
+            ("query", options.Query));
         return RequestAsync<ListResponse<SentEmailListItem>>(HttpMethod.Get, "/emails" + query, null, null, cancellationToken);
     }
 
@@ -73,6 +80,20 @@ public partial class SendDartClient
     public Task<ObjectRef> EmailCancelAsync(string emailId, CancellationToken cancellationToken = default)
         => RequestAsync<ObjectRef>(HttpMethod.Post, $"/emails/{E(emailId)}/cancel", null, null, cancellationToken);
 
+    public Task<EmailShare> EmailShareAsync(string emailId, CancellationToken cancellationToken = default)
+        => RequestAsync<EmailShare>(HttpMethod.Post, $"/emails/{E(emailId)}/share", null, null, cancellationToken);
+
+    public Task<EmailMetrics> EmailRetrieveMetricsAsync(EmailRetrieveMetricsOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var query = Query(
+            ("start_date", options?.StartDate),
+            ("end_date", options?.EndDate),
+            ("dimensions", Csv(options?.Dimensions)),
+            ("domain_id", Csv(options?.DomainId)),
+            ("campaign_id", Csv(options?.CampaignId)));
+        return RequestAsync<EmailMetrics>(HttpMethod.Get, "/emails/metrics" + query, null, null, cancellationToken);
+    }
+
     // ---- Received (inbound) emails ----
 
     public Task<ListResponse<ReceivedEmail>> ReceivedEmailListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default)
@@ -85,7 +106,11 @@ public partial class SendDartClient
             ("limit", options.Limit?.ToString(CultureInfo.InvariantCulture)),
             ("after", options.After),
             ("before", options.Before),
-            ("received_for", options.ReceivedFor));
+            ("received_for", options.ReceivedFor),
+            ("search", options.Search),
+            ("query", options.Query),
+            ("created_after", options.CreatedAfter),
+            ("created_before", options.CreatedBefore));
         return RequestAsync<ListResponse<ReceivedEmail>>(HttpMethod.Get, "/emails/receiving" + query, null, null, cancellationToken);
     }
 
@@ -94,6 +119,12 @@ public partial class SendDartClient
 
     public Task<ReceivedEmail> ReceivedEmailRetrieveAsync(string receivedEmailId, CancellationToken cancellationToken = default)
         => RequestAsync<ReceivedEmail>(HttpMethod.Get, $"/emails/receiving/{E(receivedEmailId)}", null, null, cancellationToken);
+
+    public Task<ReceivedEmail> ReceivedEmailUpdateAsync(string receivedEmailId, bool read, CancellationToken cancellationToken = default)
+    {
+        var body = new Dictionary<string, bool> { ["read"] = read };
+        return RequestAsync<ReceivedEmail>(HttpMethod.Patch, $"/emails/receiving/{E(receivedEmailId)}", body, null, cancellationToken);
+    }
 
     public Task<ListResponse<ReceivedAttachment>> ReceivedEmailListAttachmentsAsync(string receivedEmailId, PaginationOptions? pagination = null, CancellationToken cancellationToken = default)
         => RequestAsync<ListResponse<ReceivedAttachment>>(HttpMethod.Get, $"/emails/receiving/{E(receivedEmailId)}/attachments" + Paginate(pagination), null, null, cancellationToken);

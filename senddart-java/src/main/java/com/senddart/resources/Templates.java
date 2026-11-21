@@ -4,7 +4,9 @@ import com.senddart.ListParams;
 import com.senddart.SendDartResponse;
 import com.senddart.http.ApiClient;
 import com.senddart.requests.CreateTemplateRequest;
+import com.senddart.http.Query;
 import com.senddart.requests.DuplicateTemplateRequest;
+import com.senddart.requests.ListTemplatesParams;
 import com.senddart.requests.UpdateTemplateRequest;
 
 import java.util.Collections;
@@ -25,7 +27,11 @@ public final class Templates extends Resource {
         return api.request("POST", "/templates", request);
     }
 
-    /** Retrieve by id OR alias. {@code GET /templates/:id} */
+    /**
+     * Retrieve by id OR alias. The template carries {@code folder_id} (or
+     * {@code null}) and {@code created_by} (or {@code null}).
+     * {@code GET /templates/:id}
+     */
     public SendDartResponse get(String id) {
         return api.request("GET", "/templates/" + enc(id));
     }
@@ -34,12 +40,23 @@ public final class Templates extends Resource {
      * List templates. This route always applies a limit — with no pagination
      * params you get the first 20. Items use a reduced shape (no
      * {@code object}, {@code from}, {@code text} or {@code variables}); fetch
-     * one with {@link #get(String)} for the full object. {@code GET /templates}
+     * one with {@link #get(String)} for the full object. Each row carries
+     * {@code folder_id} (or {@code null}). {@code GET /templates}
      */
-    public SendDartResponse list() { return list(null); }
+    public SendDartResponse list() { return list((ListParams) null); }
 
     public SendDartResponse list(ListParams params) {
         return api.request("GET", "/templates" + paginate(params));
+    }
+
+    /**
+     * List templates in one folder ({@code folderId}), or in no folder
+     * ({@code ListTemplatesParams.FOLDER_ROOT}). {@code GET /templates?folder_id=}
+     */
+    public SendDartResponse list(ListTemplatesParams params) {
+        Query q = new Query();
+        if (params != null) params.applyTo(q);
+        return api.request("GET", "/templates" + q);
     }
 
     /** Returns the slim ack. {@code PATCH /templates/:id} */

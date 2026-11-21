@@ -114,6 +114,10 @@ type ImportContactsRequest struct {
 	// SegmentId adds every imported address to that segment. It must be one
 	// of your segments and belong to this audience.
 	SegmentId string
+	// Mapping maps a CSV header to what the column is read as: "email",
+	// "first_name", "last_name", "unsubscribed", "ignore" or a property key.
+	// One column must be "email", and a field is used once.
+	Mapping map[string]string
 }
 
 // ImportContactsUploadRequest mints a direct-upload URL for a CSV too large to
@@ -138,6 +142,47 @@ type ImportContactsUploadResponse struct {
 	// ExpiresIn is the URL's lifetime in seconds.
 	ExpiresIn int   `json:"expires_in"`
 	MaxBytes  int64 `json:"max_bytes"`
+}
+
+// PreviewContactImportRequest is the payload for Contacts.PreviewImport.
+type PreviewContactImportRequest struct {
+	AudienceId string `json:"-"`
+	// StorageKey is ImportContactsUploadResponse.StorageKey, after the CSV
+	// was PUT to its UploadUrl.
+	StorageKey string `json:"storage_key"`
+	// Mapping maps CSV headers as on ImportContactsRequest.Mapping.
+	Mapping map[string]string `json:"mapping,omitempty"`
+}
+
+// ContactImportPreview is the dry-run analysis of an uploaded CSV, from
+// Contacts.PreviewImport. Nothing is written.
+type ContactImportPreview struct {
+	// Object is "contact_import_preview".
+	Object    string   `json:"object"`
+	FileName  string   `json:"file_name"`
+	SizeBytes int64    `json:"size_bytes"`
+	HasHeader bool     `json:"has_header"`
+	Columns   []string `json:"columns"`
+	// PropertyKeys are the columns that map to custom contact properties.
+	PropertyKeys     []string `json:"property_keys"`
+	SourceRows       int      `json:"source_rows"`
+	ValidRows        int      `json:"valid_rows"`
+	UniqueContacts   int      `json:"unique_contacts"`
+	DuplicateRows    int      `json:"duplicate_rows"`
+	InvalidRows      int      `json:"invalid_rows"`
+	ExistingContacts int      `json:"existing_contacts"`
+	NewContacts      int      `json:"new_contacts"`
+	// Sample is up to 20 parsed contacts.
+	Sample   []ContactInput `json:"sample"`
+	Warnings []string       `json:"warnings"`
+	// HeaderRow is the file's first row, as read.
+	HeaderRow []string `json:"header_row"`
+	// HeaderIsData is true when that row holds an email address, so it is
+	// data rather than a header.
+	HeaderIsData bool `json:"header_is_data"`
+	// Mapping is what each header is read as: the mapping sent, else the
+	// automatic one.
+	Mapping map[string]string `json:"mapping"`
 }
 
 // ImportSourceFile describes the archived copy of an imported CSV.
@@ -426,6 +471,9 @@ func (s *ContactsService) ImportWithContext(ctx context.Context, params *ImportC
 	if params.FileName != "" {
 		body["file_name"] = params.FileName
 	}
+	if params.Mapping != nil {
+		body["mapping"] = params.Mapping
+	}
 	return request[ImportContactsResponse](ctx, s.client, http.MethodPost, path, body, nil)
 }
 
@@ -441,6 +489,21 @@ func (s *ContactsService) CreateImportUpload(params *ImportContactsUploadRequest
 func (s *ContactsService) CreateImportUploadWithContext(ctx context.Context, params *ImportContactsUploadRequest) (*ImportContactsUploadResponse, error) {
 	path := "/audiences/" + esc(params.AudienceId) + "/contacts/import/upload"
 	return request[ImportContactsUploadResponse](ctx, s.client, http.MethodPost, path, params, nil)
+}
+
+// PreviewImport analyses a CSV uploaded via CreateImportUpload — columns,
+// valid/duplicate/invalid rows, new vs existing contacts and a sample —
+// without importing anything. Call Import with the same StorageKey to import.
+// POST /audiences/:id/contacts/import/preview
+func (s *ContactsService) PreviewImport(params *PreviewContactImportRequest) (*ContactImportPreview, error) {
+	return s.PreviewImportWithContext(context.Background(), params)
+}
+
+// PreviewImportWithContext analyses an uploaded CSV without importing it.
+// POST /audiences/:id/contacts/import/preview
+func (s *ContactsService) PreviewImportWithContext(ctx context.Context, params *PreviewContactImportRequest) (*ContactImportPreview, error) {
+	path := "/audiences/" + esc(params.AudienceId) + "/contacts/import/preview"
+	return request[ContactImportPreview](ctx, s.client, http.MethodPost, path, params, nil)
 }
 
 // Update updates a contact; returns the slim ack { object, id }. On the flat

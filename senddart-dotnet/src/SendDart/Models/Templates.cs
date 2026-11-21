@@ -85,6 +85,14 @@ public class Template
     [JsonPropertyName("variables")]
     public List<TemplateVariable>? Variables { get; set; }
 
+    /// <summary>The folder the template is in; null when in none.</summary>
+    [JsonPropertyName("folder_id")]
+    public string? FolderId { get; set; }
+
+    /// <summary>Who created it (the signed-in person); null when not recorded.</summary>
+    [JsonPropertyName("created_by")]
+    public string? CreatedBy { get; set; }
+
     [JsonPropertyName("created_at")]
     public string CreatedAt { get; set; } = null!;
 
@@ -128,6 +136,10 @@ public class TemplateListItem
     /// <summary>True when the draft has edits not yet published.</summary>
     [JsonPropertyName("has_unpublished_versions")]
     public bool? HasUnpublishedVersions { get; set; }
+
+    /// <summary>The folder the template is in; null when in none.</summary>
+    [JsonPropertyName("folder_id")]
+    public string? FolderId { get; set; }
 
     [JsonPropertyName("created_at")]
     public string CreatedAt { get; set; } = null!;

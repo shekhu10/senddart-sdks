@@ -423,3 +423,78 @@ func TestBatchInlineResponseIsNotQueued(t *testing.T) {
 		t.Errorf("inline batch reported as queued: %+v", res)
 	}
 }
+
+func TestEmailsListFilteredEngagementAndDateRange(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		want := map[string]string{
+			"engagement":     "opened",
+			"campaign_scope": "direct",
+			"created_after":  "2026-01-01T00:00:00Z",
+			"created_before": "2026-01-31T00:00:00Z",
+			"limit":          "10",
+		}
+		for k, v := range want {
+			if got := q.Get(k); got != v {
+				t.Errorf("%s = %q, want %q", k, got, v)
+			}
+		}
+		if len(q) != len(want) {
+			t.Errorf("query = %v, want exactly %d params", q, len(want))
+		}
+		w.Write([]byte(`{"object":"list","has_more":false,"data":[]}`))
+	})
+
+	if _, err := client.Emails.ListFiltered(&ListEmailsRequest{
+		Limit:         10,
+		Engagement:    EmailEngagementOpened,
+		CampaignScope: EmailCampaignScopeDirect,
+		CreatedAfter:  "2026-01-01T00:00:00Z",
+		CreatedBefore: "2026-01-31T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("ListFiltered: %v", err)
+	}
+}
+
+func TestReceivingUpdateMarksRead(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/emails/receiving/rcv_1" {
+			t.Errorf("%s %s, want PATCH /emails/receiving/rcv_1", r.Method, r.URL.Path)
+		}
+		assertAuth(t, r)
+		body := decodeBody(t, r)
+		if body["read"] != true || len(body) != 1 {
+			t.Errorf("body = %#v, want {read:true}", body)
+		}
+		w.Write([]byte(`{"object":"received_email","id":"rcv_1","from":"ada@b.com","from_name":"Ada",` +
+			`"to":["inbox@yourdomain.com"],"subject":"Hi","snippet":"Hello there","read":true,` +
+			`"read_at":"2026-11-21T10:00:00.000Z","created_at":"2026-11-21T09:00:00.000Z"}`))
+	})
+
+	got, err := client.Emails.Receiving.Update("rcv_1", &UpdateReceivedEmailRequest{Read: true})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if !got.Read || got.ReadAt != "2026-11-21T10:00:00.000Z" || got.FromName != "Ada" || got.Snippet != "Hello there" {
+		t.Errorf("received = %+v", got)
+	}
+}
+
+// Marking unread must still send read:false — the field is not omitempty.
+func TestReceivingUpdateMarksUnread(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body := decodeBody(t, r)
+		if v, present := body["read"]; !present || v != false {
+			t.Errorf("body = %#v, want {read:false}", body)
+		}
+		w.Write([]byte(`{"object":"received_email","id":"rcv_1","read":false,"read_at":null}`))
+	})
+
+	got, err := client.Emails.Receiving.Update("rcv_1", &UpdateReceivedEmailRequest{Read: false})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if got.Read || got.ReadAt != "" {
+		t.Errorf("received = %+v, want unread", got)
+	}
+}

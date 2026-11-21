@@ -151,6 +151,17 @@ class ContactsTest < Minitest::Test
     assert_equal "opt_in", last_body["topics"].first["subscription"]
   end
 
+  def test_preview_import_posts_the_storage_key_only
+    stub_response!(200, { "object" => "contact_import_preview", "file_name" => "list.csv", "valid_rows" => 9,
+                          "new_contacts" => 7, "sample" => [{ "email" => "a@b.com" }], "warnings" => [] })
+    preview = SendDart::Contacts.preview_import({ audience_id: "aud_1", storage_key: "imports/k1.csv" })
+    assert_request :post, "/audiences/aud_1/contacts/import/preview"
+    assert_equal({ "storage_key" => "imports/k1.csv" }, last_body)
+    assert_equal "contact_import_preview", preview["object"]
+    assert_equal 7, preview["new_contacts"]
+    assert_equal "a@b.com", preview["sample"].first["email"]
+  end
+
   def test_string_keys_work_like_symbol_keys
     SendDart::Contacts.create({ "domain" => "yourdomain.com", "email" => "a@b.com" })
     assert_request :post, "/contacts"

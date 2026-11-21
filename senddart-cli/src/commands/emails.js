@@ -17,7 +17,8 @@ const MAX_ATTACHMENTS_TOTAL = 40 * 1024 * 1024;
  *
  * Unlike the attachment caps above this is NOT pre-checked: the key is sent as
  * given and the server is the authority (400 invalid_idempotency_key). Only
- * `emails send` and `emails batch` honour the header at all.
+ * `emails send`, `emails batch`, inbound reply/forward and `campaigns test`
+ * honour the header at all.
  */
 const IDEMPOTENCY_KEY_MAX_LENGTH = 255;
 const IDEMPOTENCY_KEY_HELP = `idempotency key for safe retries (1-${IDEMPOTENCY_KEY_MAX_LENGTH} characters)`;
@@ -191,8 +192,19 @@ function register({ group, leaf, act }) {
       )
       .option('--domain-id <id>', 'only emails sent from this sending domain')
       .option('--status <status>', "only emails whose last event matches, e.g. 'delivered'")
+      .option(
+        '--statuses <status>',
+        'one or more current statuses (repeatable or comma-separated; merged with --status): bounced, canceled, clicked, complained, delivered, delivery_delayed, failed, opened, queued, replied, scheduled, sent, suppressed',
+        collect,
+      )
+      .option('--api-key-id <id>', 'only emails sent with this API key (its id)')
       .option('--search <text>', 'match recipients, subject or sender')
-      .option('--folder <folder>', "mailbox folder: outbox | sent | scheduled | failed"),
+      .option('--query <text>', 'alias of --search')
+      .option('--folder <folder>', "mailbox folder: outbox | sent | scheduled | failed")
+      .option('--engagement <event>', 'delivered | opened | clicked | replied | bounced | complained')
+      .option('--campaign-scope <scope>', "'direct' = one-off sends only (no campaign mail)")
+      .option('--created-after <iso>', 'created at or after this ISO 8601 date-time, e.g. 2026-01-31T00:00:00Z')
+      .option('--created-before <iso>', 'created before this ISO 8601 date-time'),
     ({ client, opts }) =>
       client.emails.list(
         clean({
@@ -202,8 +214,15 @@ function register({ group, leaf, act }) {
           source: opts.source,
           domain_id: opts.domainId,
           status: opts.status,
+          statuses: opts.statuses,
+          api_key_id: opts.apiKeyId,
           search: opts.search,
+          query: opts.query,
           folder: opts.folder,
+          engagement: opts.engagement,
+          campaign_scope: opts.campaignScope,
+          created_after: opts.createdAfter,
+          created_before: opts.createdBefore,
         }),
       ),
   );
@@ -226,6 +245,28 @@ function register({ group, leaf, act }) {
   );
 
   act(
+    leaf(emails, 'metrics', "Counts of what happened to the account's email in a window of UTC days (default: the last 7, max 92)")
+      .option('--start-date <day>', 'first UTC day, YYYY-MM-DD')
+      .option('--end-date <day>', 'last UTC day (inclusive), YYYY-MM-DD')
+      .option('--dimensions <dimension>', "split by 'period' (day), 'domain' and/or 'campaign' (repeatable or comma-separated)", collect)
+      .option('--domain-id <id>', 'only these sending domains (repeatable or comma-separated)', collect)
+      .option('--campaign-id <id>', 'only these campaigns (repeatable or comma-separated)', collect),
+    ({ client, opts }) =>
+      client.emails.metrics(clean({
+        start_date: opts.startDate,
+        end_date: opts.endDate,
+        dimensions: opts.dimensions,
+        domain_id: opts.domainId,
+        campaign_id: opts.campaignId,
+      })),
+  );
+
+  act(
+    leaf(emails, 'share <id>', 'Create a public read-only link to a sent email (48 hours; replaces the previous link)'),
+    ({ client, args: [id] }) => client.emails.share(id),
+  );
+
+  act(
     leaf(emails, 'attachments <emailId>', "List a sent email's attachments"),
     ({ client, args: [emailId] }) => client.emails.listAttachments(emailId),
   );
@@ -240,13 +281,22 @@ function register({ group, leaf, act }) {
   const receiving = emails.command('receiving').description('Manage inbound (received) email');
 
   act(
-    withPagination(leaf(receiving, 'list', 'List received emails')).option(
-      '--received-for <address>',
-      'only messages received for this address',
-    ),
+    withPagination(leaf(receiving, 'list', 'List received emails'))
+      .option('--received-for <address>', 'only messages received for this address')
+      .option('--search <text>', 'text search over the messages')
+      .option('--query <text>', 'alias of --search')
+      .option('--created-after <iso>', 'received at or after this ISO 8601 date-time')
+      .option('--created-before <iso>', 'received before this ISO 8601 date-time'),
     ({ client, opts }) =>
       client.emails.receiving.list(
-        clean({ ...pagination(opts), received_for: opts.receivedFor }),
+        clean({
+          ...pagination(opts),
+          received_for: opts.receivedFor,
+          search: opts.search,
+          query: opts.query,
+          created_after: opts.createdAfter,
+          created_before: opts.createdBefore,
+        }),
       ),
   );
 
@@ -320,6 +370,12 @@ function register({ group, leaf, act }) {
         opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : undefined,
       );
     },
+  );
+
+  act(
+    leaf(receiving, 'mark-read <id>', 'Mark a received email read (or unread with --unread)')
+      .option('--unread', 'mark it unread instead'),
+    ({ client, opts, args: [id] }) => client.emails.receiving.update(id, { read: !opts.unread }),
   );
 
   act(leaf(receiving, 'delete <id>', 'Delete a received email'), ({ client, args: [id] }) =>

@@ -31,20 +31,22 @@ class Templates extends Resource
         return $this->client->request('POST', '/templates', $payload);
     }
 
-    /** Retrieve a template. GET /templates/:id */
+    /** Retrieve a template (carries 'folder_id' and 'created_by'). GET /templates/:id */
     public function get(string $id): array
     {
         return $this->client->request('GET', '/templates/' . Client::e($id));
     }
 
     /**
-     * List templates. GET /templates
+     * List templates (rows carry 'folder_id'). GET /templates
      *
-     * @param array $params Cursor pagination: limit, after, before.
+     * @param array $params Cursor pagination (limit, after, before) plus
+     *                      'folder_id' (a folder id, or 'root' for templates
+     *                      in no folder).
      */
     public function list(array $params = []): array
     {
-        return $this->client->request('GET', '/templates' . $this->paginationQuery($params));
+        return $this->client->request('GET', '/templates' . $this->paginationQuery($params, ['folder_id']));
     }
 
     /**

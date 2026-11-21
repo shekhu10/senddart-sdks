@@ -4,9 +4,13 @@ import com.senddart.SendDart;
 import com.senddart.requests.ClaimDomainRequest;
 import com.senddart.requests.CreateDomainRequest;
 import com.senddart.requests.UpdateDomainRequest;
+import com.senddart.resources.Domains;
 
 /** Domains incl. claim flow and one-click DNS applies. */
 public final class DomainsTest {
+    // The DNS auto-setup methods are deprecated (the API answers 410 since
+    // 2026-10-15) but still shipped until 2.0, so they stay covered here.
+    @SuppressWarnings("deprecation")
     public static void run() {
         Check.suite("DomainsTest");
         StubTransport t = new StubTransport();
@@ -60,6 +64,33 @@ public final class DomainsTest {
         mb.domains().applyNamecheapDns("dom_1", "ncuser", "nckey");
         Check.eq("namecheap body without userName",
                 "{\"apiUser\":\"ncuser\",\"apiKey\":\"nckey\"}", t.lastBody);
+
+        // --- the 4 DNS auto-setup methods (all 5 overloads) are @Deprecated ---
+        try {
+            Check.isTrue("detectDns @Deprecated", Domains.class
+                    .getMethod("detectDns", String.class).isAnnotationPresent(Deprecated.class));
+            Check.isTrue("applyCloudflareDns @Deprecated", Domains.class
+                    .getMethod("applyCloudflareDns", String.class, String.class)
+                    .isAnnotationPresent(Deprecated.class));
+            Check.isTrue("applyGoDaddyDns @Deprecated", Domains.class
+                    .getMethod("applyGoDaddyDns", String.class, String.class, String.class)
+                    .isAnnotationPresent(Deprecated.class));
+            Check.isTrue("applyNamecheapDns(3) @Deprecated", Domains.class
+                    .getMethod("applyNamecheapDns", String.class, String.class, String.class)
+                    .isAnnotationPresent(Deprecated.class));
+            Check.isTrue("applyNamecheapDns(4) @Deprecated", Domains.class
+                    .getMethod("applyNamecheapDns", String.class, String.class, String.class, String.class)
+                    .isAnnotationPresent(Deprecated.class));
+        } catch (NoSuchMethodException e) {
+            Check.isTrue("DNS methods still exist: " + e.getMessage(), false);
+        }
+        // The non-DNS methods are not deprecated.
+        try {
+            Check.isTrue("recordsCsv not deprecated", !Domains.class
+                    .getMethod("recordsCsv", String.class).isAnnotationPresent(Deprecated.class));
+        } catch (NoSuchMethodException e) {
+            Check.isTrue("recordsCsv exists", false);
+        }
 
         // --- remove ---
         mb.domains().remove("dom_1");

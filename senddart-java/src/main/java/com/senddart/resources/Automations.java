@@ -28,14 +28,25 @@ public final class Automations extends Resource {
         return api.request("GET", "/automations/" + enc(id));
     }
 
-    /** {@code GET /automations} */
+    /**
+     * List automations. Each list row also carries {@code runs} (its run
+     * count), which {@link #get(String)} does not. A row's {@code status} may
+     * read {@code draining}: disabled, with contacts still mid-flow.
+     * {@code GET /automations}
+     */
     public SendDartResponse list() { return list(null); }
 
     public SendDartResponse list(ListParams params) {
         return api.request("GET", "/automations" + paginate(params));
     }
 
-    /** {@code PATCH /automations/:id} */
+    /**
+     * Enabling an automation whose contacts have waited more than an hour is a
+     * {@code 409 waiting_enrollments} — read {@code SendDartException#getWaiting()}
+     * / {@code getOldest()} and repeat with {@code onWaiting("resume")} or
+     * {@code onWaiting("skip_waiting")}. It is not retried automatically.
+     * {@code PATCH /automations/:id}
+     */
     public SendDartResponse update(String id, UpdateAutomationRequest request) {
         return api.request("PATCH", "/automations/" + enc(id), request);
     }
@@ -74,7 +85,8 @@ public final class Automations extends Resource {
 
     /**
      * List an automation's runs, optionally filtered by one or more run
-     * statuses (filtering is applied before pagination).
+     * statuses and a {@code created_after} / {@code created_before} window
+     * (filtering is applied before pagination).
      * {@code GET /automations/:id/runs?status=}
      */
     public SendDartResponse runs(String id, ListAutomationRunsParams params) {
@@ -83,7 +95,9 @@ public final class Automations extends Resource {
             q.add("limit", params.getLimit())
              .add("after", params.getAfter())
              .add("before", params.getBefore())
-             .add("status", params.getStatus());
+             .add("status", params.getStatus())
+             .add("created_after", params.getCreatedAfter())
+             .add("created_before", params.getCreatedBefore());
         }
         return api.request("GET", "/automations/" + enc(id) + "/runs" + q);
     }
@@ -91,6 +105,18 @@ public final class Automations extends Resource {
     /** Retrieve a single run with its step trace. {@code GET /automations/:id/runs/:runId} */
     public SendDartResponse getRun(String id, String runId) {
         return api.request("GET", "/automations/" + enc(id) + "/runs/" + enc(runId));
+    }
+
+    /**
+     * Stop one running run: the contact leaves the flow at the step it was on
+     * and the run ends {@code cancelled}. Answers {@code { object:
+     * 'automation_run', id, automation_id, status, cancelled }} — a run that had
+     * already finished comes back with its own status and
+     * {@code cancelled: false}. Needs write scope.
+     * {@code POST /automations/:id/runs/:runId/cancel}
+     */
+    public SendDartResponse cancelRun(String id, String runId) {
+        return api.request("POST", "/automations/" + enc(id) + "/runs/" + enc(runId) + "/cancel");
     }
 
     /**
@@ -110,6 +136,15 @@ public final class Automations extends Resource {
     /** Stop an automation — prevents new runs; in-progress runs finish. {@code POST /automations/:id/stop} */
     public SendDartResponse stop(String id) {
         return api.request("POST", "/automations/" + enc(id) + "/stop");
+    }
+
+    /**
+     * Copy an automation (steps and connections). The copy starts
+     * {@code disabled}; answers 201 with the full new automation.
+     * {@code POST /automations/:id/duplicate}
+     */
+    public SendDartResponse duplicate(String id) {
+        return api.request("POST", "/automations/" + enc(id) + "/duplicate");
     }
 
     /** {@code DELETE /automations/:id} */

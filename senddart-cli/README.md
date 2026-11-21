@@ -57,6 +57,11 @@ senddart emails send --to 'ada@yourdomain.com,rae@yourdomain.com' \
 senddart emails list --limit 20
 senddart emails list --status delivered --search 'invoice'
 senddart emails list --folder scheduled      # mailbox folder: outbox | sent | scheduled | failed (anything else is a 422)
+senddart emails list --engagement clicked --campaign-scope direct   # one-off sends someone clicked
+senddart emails list --created-after 2026-11-01T00:00:00Z --created-before 2026-12-01T00:00:00Z
+senddart emails list --statuses bounced,failed --api-key-id 7 --query invoice   # --statuses merges with --status
+senddart emails metrics --start-date 2026-11-01 --end-date 2026-11-07 --dimensions period,domain   # ≤92 UTC days
+senddart emails share em_123                 # public read-only link, 48 h; replaces the previous one
 senddart emails sources                      # per-source metrics: one row per campaign/automation + api and individual one-off roll-ups
 senddart emails get em_123
 senddart emails update em_123 --scheduled-at 2026-08-02T09:00:00Z
@@ -80,7 +85,7 @@ senddart emails send --to delivered@test.senddart.com \
   --template-alias welcome --variables '{"first_name":"Ada"}'
 ```
 
-`--idempotency-key` accepts **1–255 characters**, measured after the server trims the value — 255, not 256 — and is honoured by `emails send`, `emails batch`, `emails receiving reply`, and `emails receiving forward`. The CLI sends the key verbatim and lets the server be the authority: an out-of-range key comes back as `400 invalid_idempotency_key`. Reusing a key with a different body is rejected (`409 invalid_idempotent_request`); replaying it with the same body returns the original response instead of sending twice. Every other command ignores the header, so a retry there creates a second resource.
+`--idempotency-key` accepts **1–255 characters**, measured after the server trims the value — 255, not 256 — and is honoured by `emails send`, `emails batch`, `emails receiving reply`, `emails receiving forward`, `campaigns test`, `inboxes threads reply`, `inboxes threads forward` and `inboxes drafts send`. The CLI sends the key verbatim and lets the server be the authority: an out-of-range key comes back as `400 invalid_idempotency_key`. Reusing a key with a different body is rejected (`409 invalid_idempotent_request`); replaying it with the same body returns the original response instead of sending twice. Every other command ignores the header, so a retry there creates a second resource.
 
 Batch-send up to 100 emails in one request from a JSON file (an array of send payloads) or inline JSON:
 
@@ -93,6 +98,7 @@ senddart emails batch --data '[{"from":"hi@yourdomain.com","to":["delivered@test
 
 ```bash
 senddart emails receiving list --limit 20
+senddart emails receiving list --search refund --created-after 2026-11-01T00:00:00Z   # --query is an alias of --search
 senddart emails receiving addresses                                         # per-address inbound stats
 senddart emails receiving get rem_123
 senddart emails receiving attachments rem_123
@@ -100,6 +106,7 @@ senddart emails receiving attachment rem_123 att_456 --output invoice.pdf   # de
 senddart emails receiving raw rem_123 --output message.eml                  # default filename: <id>.eml
 senddart emails receiving forward rem_123 --from you@yourdomain.com --to delivered@test.senddart.com
 senddart emails receiving reply rem_123 --from you@yourdomain.com --html '<p>thanks!</p>'
+senddart emails receiving mark-read rem_123            # --unread to mark it unread again
 senddart emails receiving delete rem_123
 ```
 
@@ -121,7 +128,7 @@ senddart domains delete dom_123
 
 `records-csv` answers `text/csv`, not JSON, so the CLI writes it to `--output` (or the default filename) and prints where it landed — the same shape as the `emails receiving` binary downloads.
 
-One-click DNS — detect the provider, then apply the records via its API (auto-verifies after):
+**Deprecated:** automatic DNS setup was retired on 2026-10-15 and every `domains dns` subcommand now answers `410 dns_setup_disabled`. Add the records from `domains get` / `domains records-csv` at your DNS provider instead. The subcommands stay until 2.0:
 
 ```bash
 senddart domains dns detect dom_123
@@ -162,7 +169,11 @@ Bulk-import a CSV. Files up to 5 MB / 10,000 rows go inline with `--csv`; anythi
 senddart contacts import aud_123 --csv ./contacts.csv --segment-id seg_123
 senddart contacts import-upload aud_123 --csv ./big-list.csv     # → { storage_key, upload_url, max_bytes, ... }
 curl -X PUT --upload-file ./big-list.csv "$UPLOAD_URL"
+senddart contacts import-preview aud_123 --storage-key "$STORAGE_KEY"   # optional: counts, columns, header_row, mapping — nothing is written
 senddart contacts import aud_123 --storage-key "$STORAGE_KEY"
+# Map columns yourself (one must map to email; others to first_name, last_name, unsubscribed, ignore or a property key):
+senddart contacts import-preview aud_123 --storage-key "$STORAGE_KEY" --mapping '{"E-mail":"email","Company":"company"}'
+senddart contacts import aud_123 --storage-key "$STORAGE_KEY" --mapping '{"E-mail":"email","Company":"company"}'
 ```
 
 `import` takes exactly one of `--csv` / `--storage-key`. The `upload_url` is a short-lived bearer credential — don't log it or paste it into a shared shell history.
@@ -200,6 +211,8 @@ senddart segments create --domain yourdomain.com --name VIP
 senddart segments create --domain yourdomain.com --name Actives --filter '{"status":"subscribed"}'
 senddart segments list --domain yourdomain.com
 senddart segments contacts seg_123
+senddart segments move seg_123 --destination-id seg_456 --all --preview   # check first…
+senddart segments move seg_123 --destination-id seg_456 --all             # …then move (or --contact-id con_1)
 
 senddart topics create --domain yourdomain.com --name 'Product updates' --default-subscription opt_in
 senddart topics list --domain yourdomain.com
@@ -218,8 +231,24 @@ senddart campaigns send camp_123 --scheduled-at 2026-08-01T09:00:00Z
 senddart campaigns send camp_123 --scheduled-at 'in 1 min'
 senddart campaigns stats camp_123
 senddart campaigns engagement camp_123    # who opened, clicked and replied (each list capped at 500 rows)
+senddart campaigns recipients camp_123 --type clicked --limit 50   # page with --after <last row id>
+senddart campaigns clicked-links camp_123 --limit 10               # most-clicked first
 senddart campaigns ab camp_123
 senddart campaigns cancel camp_123
+senddart campaigns update camp_123 --name 'Summer sale (EU)'   # a name-only rename works in any status
+senddart campaigns test camp_123 --to delivered@test.senddart.com   # [Test] copy to up to 5 inboxes
+senddart campaigns duplicate camp_123          # new draft copy
+senddart campaigns save-template camp_123      # new draft template from its content
+senddart campaigns batches camp_123            # daily-batch progress
+senddart campaigns continue camp_123           # resume a paused send once the checks pass
+senddart campaigns bounced-contacts camp_123   # count, sample and a version…
+senddart campaigns remove-bounced-contacts camp_123 <version>   # …that proves you reviewed the list
+
+# Follow-ups on a sending or sent campaign (max 5 active)
+senddart campaigns followup-create camp_123 --condition opened --delay-days 1 --delay-hours 0 --html '<p>Did you see this?</p>'
+senddart campaigns followup-get camp_123 cfu_123
+senddart campaigns followup-update camp_123 cfu_123 --condition opened --delay-days 2 --delay-hours 0 --html '<p>…</p>' --resend-previously-sent
+senddart campaigns followup-cancel camp_123 cfu_123
 ```
 
 ### Templates
@@ -227,6 +256,7 @@ senddart campaigns cancel camp_123
 ```bash
 senddart templates create --name Welcome --subject 'Hi {{first_name}}' --html '<p>Welcome!</p>'
 senddart templates list
+senddart templates list --folder-id root     # a folder id, or root = templates in no folder
 senddart templates duplicate tmpl_123 --name 'Welcome v2'
 senddart templates publish tmpl_123
 
@@ -251,8 +281,13 @@ senddart automations update auto_123 --status enabled
 # with `add-step --key` to re-key it.
 senddart automations runs auto_123
 senddart automations runs auto_123 --status failed,skipped   # filtered before paging; repeatable
+senddart automations runs auto_123 --status cancelled --created-after 2026-11-01
 senddart automations run auto_123 run_456
+senddart automations cancel-run auto_123 run_456   # cancelled: false if it had already finished
 senddart automations stop auto_123
+senddart automations duplicate auto_123      # disabled copy
+# Re-enabling after contacts waited over an hour answers 409 waiting_enrollments (waiting, oldest):
+senddart automations update auto_123 --status enabled --on-waiting skip_waiting   # or resume
 
 # Author (or extend) the step graph from a prompt — the automation must be stopped, and this spends AI credits
 senddart automations ai auto_123 --prompt 'Welcome new signups, then nudge anyone who has not opened after 2 days'
@@ -261,6 +296,7 @@ senddart automations ai auto_123 --prompt 'Send the upgrade nudge' --attach-from
 # Fire a custom event — only yourdomain.com's automations are triggered
 senddart events send --domain yourdomain.com --name signup.completed --email ada@yourdomain.com --data '{"plan":"pro"}'
 senddart events list
+senddart events get signup.completed          # by id or name
 senddart events create --name signup.completed --schema '{"plan":"string"}'
 senddart events update evt_123 --schema '{"plan":"string","seats":"number"}'   # the name is immutable
 ```
@@ -271,10 +307,19 @@ senddart events update evt_123 --schema '{"plan":"string","seats":"number"}'   #
 senddart webhooks create --endpoint https://yourapp.com/hooks --events email.delivered,email.bounced
 senddart webhooks rotate wh_123
 senddart webhooks test wh_123
+senddart webhooks events wh_123 --status failed --type email.bounced   # what the endpoint was sent, newest first
+senddart webhooks event wh_123 msg_123            # with the payload
+senddart webhooks event-attempts wh_123 msg_123
+senddart webhooks replay-event wh_123 msg_123     # one attempt now, same payload and id
 senddart webhooks verify --secret whsec_xxx --payload-file ./delivery.json \
   --svix-id msg_123 --svix-timestamp 1754000000 --svix-signature 'v1,base64sig'
 
-senddart api-keys list
+senddart api-keys list          # rows include total_uses and created_by
+senddart api-keys create --name CI --permission sending_access --domain-id dom_123   # prints the secret token once
+senddart api-keys update key_123 --name 'CI (prod)'   # or --permission, --domain-id, --all-domains
+senddart api-keys delete key_123                      # revoke
+senddart account get            # the account this key belongs to (plan, status, timezone)
+senddart usage get              # usage meters and limits (limit null = unlimited)
 
 senddart logs list --limit 100 --method POST --status 429
 senddart logs get log_123
@@ -285,13 +330,50 @@ senddart polls get em_123
 
 `webhooks verify` is the only command that makes no HTTP request: it recomputes the delivery signature locally and prints `{ valid, reason }`. It is also the only command that needs **no API key** — it never contacts the API, so a webhook receiver can run it without holding a send-capable key. Pass the **exact raw body bytes** your endpoint received via `--payload` or `--payload-file` — re-serialized JSON will not match. `--tolerance <seconds>` caps timestamp skew (default `300`; `0` skips the freshness check). Note the exit code is `0` whenever the check ran, whatever the verdict — branch on `.valid`, not on `$?` (unlike `webhooks test`, which exits `1` on a failed delivery).
 
-#### API keys are read-only from the CLI
+#### API keys need full access to change
 
-`api-keys list` is the whole group. There is no `create`, `update` or `delete`, and that is deliberate: **keys are created, re-scoped and revoked in the [SendDart dashboard](https://www.senddart.com/app/api-keys)**, behind a signed-in session.
+`api-keys list` works with any key that can read. `api-keys create`, `update` and `delete` need a **full-access** key (or the dashboard): a sending-only key gets `401 restricted_api_key`, so a key that leaks from a CI log cannot mint itself a wider one. `create` prints the full secret `token` once — store it then.
 
-Every CLI invocation authenticates with an API key, so keeping key lifecycle out of the CLI means a key that leaks — from a shell history, a CI log, a `.env` someone pasted — cannot mint itself a replacement, widen its own permission or domain scope, or revoke the keys around it. Its blast radius stays fixed at what it could already do. The API enforces the same rule: `POST /api-keys`, `PATCH /api-keys/:id` and `DELETE /api-keys/:id` answer `403 dashboard_only` to any API-key caller.
+### Suppressions
 
-`api-keys list` still shows everything you need to audit: each key's non-secret prefix, permission, domain scoping and `last_used_at`.
+```bash
+senddart suppressions add ada@example.com          # already listed: the existing row comes back
+senddart suppressions list --origin bounce --search example.com --limit 50
+senddart suppressions get ada@example.com          # by id or address
+senddart suppressions delete ada@example.com       # by address: every row for it
+senddart suppressions batch-add --emails a@x.com,b@x.com   # or --file list.txt (one per line); ≤1000, skipped ones listed
+senddart suppressions batch-remove --ids 41,42 --emails c@x.com
+```
+
+### Inboxes
+
+Reads need read access; changes need a full-access key; `threads reply`, `threads forward` and `drafts send` need write **and** send scope.
+
+```bash
+senddart inboxes create --email-address support@yourdomain.com --name Support   # --receiving domain|forward if the domain does not receive yet
+senddart inboxes list
+senddart inboxes update inb_123 --from-name 'Ada from Support' --view-mode board
+senddart inboxes labels create inb_123 --name Urgent --color red
+senddart inboxes labels list inb_123
+
+senddart inboxes threads list inb_123 --folder inbox --unread --limit 20     # page with --after <last thread id>
+senddart inboxes threads search inb_123 --query invoice --from carol@example.org
+senddart inboxes threads update inb_123 thr_123 --read --assignee ada@yourdomain.com
+senddart inboxes threads add-labels inb_123 thr_123 --labels lbl_1,lbl_2
+senddart inboxes threads set-labels inb_123 thr_123 --clear
+senddart inboxes threads remove-label inb_123 thr_123 lbl_1
+senddart inboxes threads delete inb_123 thr_123      # to Trash; again = for good
+senddart inboxes threads emails inb_123 thr_123
+senddart inboxes threads reply inb_123 thr_123 msg_123 --text 'Refund issued.' --idempotency-key refund-1041
+senddart inboxes threads forward inb_123 thr_123 msg_123 --to colleague@example.org
+
+senddart inboxes drafts create inb_123 --mode reply --email-id msg_123 --text 'Hi'
+senddart inboxes drafts update inb_123 drf_123 --subject 'Your refund'
+senddart inboxes drafts send inb_123 drf_123
+
+senddart inboxes agent get inb_123
+senddart inboxes agent update inb_123 --actions draft_reply,apply_label --tone '{"length":30,"register":20}'
+```
 
 ## Command names vs. SDK method names
 
@@ -307,6 +389,12 @@ after its plural noun and every download after the thing downloaded:
 | `emails receiving raw <id>` | `emails.receiving.getRaw` |
 | `automations ai <id>` | `automations.createWithAi` |
 | `contacts import-upload <audienceId>` | `contacts.createImportUpload` |
+| `suppressions add <email>` | `suppressions.create` |
+| `webhooks events <id>` | `webhooks.listEvents` |
+| `webhooks event <id> <eventId>` | `webhooks.getEvent` |
+| `webhooks event-attempts <id> <eventId>` | `webhooks.listEventAttempts` |
+| `inboxes threads emails <inboxId> <threadId>` | `inboxes.threads.listEmails` |
+| `inboxes threads email <inboxId> <threadId> <emailId>` | `inboxes.threads.getEmail` |
 
 This is a shell-surface convention, not drift: the CLI applies the same
 shortening rule to every endpoint rather than to some.

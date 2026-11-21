@@ -13,7 +13,9 @@ Usage::
     })
 
 Every method returns the parsed JSON response and raises
-:class:`senddart.SendDartError` on any non-2xx status.
+:class:`senddart.SendDartError` on any non-2xx status. The status and headers
+of the latest response on the current thread are on
+:func:`senddart.last_response`; :func:`senddart.auto_paginate` iterates a list.
 """
 
 from typing import Optional
@@ -25,6 +27,8 @@ from .http_client import (
     VERSION,
 )
 from .exceptions import SendDartError
+from .response import RateLimit, ResponseInfo, last_response
+from .pagination import auto_paginate
 from .emails import Emails
 from .batch import Batch
 from .domains import Domains
@@ -41,6 +45,10 @@ from .events import Events
 from .api_keys import ApiKeys
 from .logs import Logs
 from .polls import Polls
+from .account import Account
+from .inboxes import Inboxes
+from .suppressions import Suppressions
+from .usage import Usage
 
 # ---- Module-level configuration ----
 
@@ -56,6 +64,10 @@ __all__ = [
     "api_key",
     "base_url",
     "SendDartError",
+    "RateLimit",
+    "ResponseInfo",
+    "last_response",
+    "auto_paginate",
     "verify_webhook_signature",
     "Emails",
     "Batch",
@@ -73,6 +85,10 @@ __all__ = [
     "ApiKeys",
     "Logs",
     "Polls",
+    "Account",
+    "Inboxes",
+    "Suppressions",
+    "Usage",
     "DEFAULT_BASE_URL",
     "IDEMPOTENCY_KEY_MAX_LENGTH",
     "USER_AGENT",

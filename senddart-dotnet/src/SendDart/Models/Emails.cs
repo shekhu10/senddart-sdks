@@ -198,7 +198,9 @@ public static class EmailFolders
 /// <summary>
 /// Options for listing sent emails (GET /emails): cursor pagination plus
 /// optional server-side <c>campaign_id</c> / <c>automation_id</c> /
-/// <c>source</c> / <c>domain_id</c> / <c>status</c> / <c>search</c> filters.
+/// <c>source</c> / <c>domain_id</c> / <c>status</c> / <c>search</c> /
+/// <c>folder</c> / <c>engagement</c> / <c>campaign_scope</c> /
+/// <c>created_after</c> / <c>created_before</c> filters.
 /// </summary>
 public class EmailListOptions
 {
@@ -230,9 +232,8 @@ public class EmailListOptions
     public string? DomainId { get; set; }
 
     /// <summary>
-    /// Only emails whose latest state matches, case-insensitively — the same
-    /// value reads expose as <c>last_event</c> (e.g. <c>delivered</c>,
-    /// <c>bounced</c>, <c>scheduled</c>, <c>failed</c>).
+    /// Only emails in this status — the same vocabulary as
+    /// <see cref="Statuses"/>; an unknown status is a 422.
     /// </summary>
     public string? Status { get; set; }
 
@@ -245,6 +246,43 @@ public class EmailListOptions
     /// value is rejected with a 422 <c>validation_error</c>.
     /// </summary>
     public string? Folder { get; set; }
+
+    /// <summary>
+    /// Only emails that reached this engagement: <c>delivered</c>, <c>opened</c>,
+    /// <c>clicked</c>, <c>replied</c>, <c>bounced</c> or <c>complained</c>; any
+    /// other value is a 422.
+    /// </summary>
+    public string? Engagement { get; set; }
+
+    /// <summary><c>direct</c> = one-off sends only, excluding campaign mail; any other value is a 422.</summary>
+    public string? CampaignScope { get; set; }
+
+    /// <summary>
+    /// Only emails created after this ISO 8601 date-time, e.g.
+    /// <c>2026-01-31T00:00:00Z</c> (named <c>created_*</c> because
+    /// <c>After</c>/<c>Before</c> are the cursors). Must be earlier than
+    /// <see cref="CreatedBefore"/>; a malformed value is a 422.
+    /// </summary>
+    public string? CreatedAfter { get; set; }
+
+    /// <summary>Only emails created before this ISO 8601 date-time.</summary>
+    public string? CreatedBefore { get; set; }
+
+    /// <summary>
+    /// Only emails in any of these statuses (Resend's <c>statuses</c>, sent
+    /// comma-separated): <c>bounced</c>, <c>canceled</c>, <c>clicked</c>,
+    /// <c>complained</c>, <c>delivered</c>, <c>delivery_delayed</c>,
+    /// <c>failed</c>, <c>opened</c>, <c>queued</c>, <c>replied</c>,
+    /// <c>scheduled</c>, <c>sent</c>, <c>suppressed</c>. Merged with
+    /// <see cref="Status"/>; an unknown status is a 422.
+    /// </summary>
+    public IEnumerable<string>? Statuses { get; set; }
+
+    /// <summary>Only emails sent with this API key (its numeric id).</summary>
+    public string? ApiKeyId { get; set; }
+
+    /// <summary>Resend's name for <see cref="Search"/>; the server reads <c>search</c> first.</summary>
+    public string? Query { get; set; }
 }
 
 /// <summary>Response of a send: <c>{ id }</c>.</summary>

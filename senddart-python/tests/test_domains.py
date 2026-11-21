@@ -34,14 +34,34 @@ class TestDomains(RecordingTestCase):
         self.assertCall("POST", "/domains/dom_1/claim/verify")
 
     def test_dns_providers(self):
-        senddart.Domains.detect_dns("dom_1")
+        # Deprecated (the API answers 410 dns_setup_disabled) but still callable.
+        with self.assertWarns(DeprecationWarning):
+            senddart.Domains.detect_dns("dom_1")
         self.assertCall("GET", "/domains/dom_1/dns/detect")
-        senddart.Domains.apply_cloudflare_dns("dom_1", {"token": "cf_tok"})
+        with self.assertWarns(DeprecationWarning):
+            senddart.Domains.apply_cloudflare_dns("dom_1", {"token": "cf_tok"})
         self.assertCall("POST", "/domains/dom_1/dns/cloudflare", {"token": "cf_tok"})
-        senddart.Domains.apply_godaddy_dns("dom_1", {"key": "k", "secret": "s"})
+        with self.assertWarns(DeprecationWarning):
+            senddart.Domains.apply_godaddy_dns("dom_1", {"key": "k", "secret": "s"})
         self.assertCall("POST", "/domains/dom_1/dns/godaddy", {"key": "k", "secret": "s"})
-        senddart.Domains.apply_namecheap_dns("dom_1", {"apiUser": "u", "apiKey": "k"})
+        with self.assertWarns(DeprecationWarning):
+            senddart.Domains.apply_namecheap_dns("dom_1", {"apiUser": "u", "apiKey": "k"})
         self.assertCall("POST", "/domains/dom_1/dns/namecheap", {"apiUser": "u", "apiKey": "k"})
+
+    def test_dns_setup_deprecation_points_at_the_caller(self):
+        """stacklevel lands the warning on the caller's line, not inside the SDK."""
+        calls = (
+            lambda: senddart.Domains.detect_dns("dom_1"),
+            lambda: senddart.Domains.apply_cloudflare_dns("dom_1", {}),
+            lambda: senddart.Domains.apply_godaddy_dns("dom_1", {}),
+            lambda: senddart.Domains.apply_namecheap_dns("dom_1", {}),
+        )
+        for call in calls:
+            with self.assertWarns(DeprecationWarning) as caught:
+                call()
+            self.assertEqual(caught.filename, __file__)
+            self.assertIn("dns_setup_disabled", str(caught.warning))
+            self.assertIn("removed in 2.0", str(caught.warning))
 
     def test_mx_check(self):
         senddart.Domains.mx_check("acme.com")

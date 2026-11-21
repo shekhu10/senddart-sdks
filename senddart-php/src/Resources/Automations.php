@@ -45,6 +45,10 @@ class Automations extends Resource
     /**
      * List automations. GET /automations
      *
+     * Each list row also carries 'runs' (int, total runs) — present on list
+     * rows only, not on get(). 'status' may also read 'draining' (being
+     * switched off while in-flight runs finish).
+     *
      * @param array $params Cursor pagination: limit, after, before.
      */
     public function list(array $params = []): array
@@ -57,6 +61,16 @@ class Automations extends Resource
      * 'trigger_config' (['at' => …, 'timezone' => …]) updates the
      * 'senddart:schedule' trigger's schedule (only valid on automations with
      * that trigger). PATCH /automations/:id
+     *
+     * Enabling an automation whose contacts have been waiting more than an
+     * hour (while it was off) answers 409 `waiting_enrollments`, writing
+     * nothing; the exception's getWaiting() / getOldest() give the count and
+     * the oldest due time. It is not retryable as-is — repeat the call with
+     * 'on_waiting' => 'resume' (run their next step now) or 'skip_waiting'
+     * (skip them and enable for new contacts only).
+     *
+     * @param array $payload name, status, domain, trigger, trigger_config,
+     *                       connections, on_waiting ('resume'|'skip_waiting').
      */
     public function update(string $id, array $payload): array
     {
@@ -139,16 +153,33 @@ class Automations extends Resource
      * List an automation's runs. GET /automations/:id/runs
      *
      * @param array $params Cursor pagination (limit, after, before) plus an
-     *                      optional 'status' filter — a comma-separated list of
-     *                      run statuses ('running', 'completed', 'failed',
-     *                      'skipped'), applied before pagination.
+     *                      optional 'status' filter — a list or comma-separated
+     *                      list of run statuses ('running', 'completed',
+     *                      'failed', 'skipped', 'cancelled', 'quota_exceeded'),
+     *                      applied before pagination — and 'created_after' /
+     *                      'created_before' (ISO 8601). A bad status or date
+     *                      is a 422.
      */
     public function runs(string $id, array $params = []): array
     {
         return $this->client->request(
             'GET',
-            '/automations/' . Client::e($id) . '/runs' . $this->paginationQuery($params, ['status'])
+            '/automations/' . Client::e($id) . '/runs'
+                . $this->listQuery($params, ['limit', 'after', 'before', 'status', 'created_after', 'created_before'])
         );
+    }
+
+    /**
+     * Stop one running run; the contact leaves the flow at the step it was on.
+     * POST /automations/:id/runs/:runId/cancel
+     *
+     * @return array{object: 'automation_run', id: string, automation_id: string, status: string, cancelled: bool}
+     *               'status' is 'cancelled', or the run's own status with
+     *               'cancelled' => false when it had already finished.
+     */
+    public function cancelRun(string $id, string $runId): array
+    {
+        return $this->client->request('POST', '/automations/' . Client::e($id) . '/runs/' . Client::e($runId) . '/cancel');
     }
 
     /** Retrieve a single automation run (with its step trace). GET /automations/:id/runs/:runId */
@@ -158,6 +189,17 @@ class Automations extends Resource
             'GET',
             '/automations/' . Client::e($id) . '/runs/' . Client::e($runId)
         );
+    }
+
+    /**
+     * Copy an automation (steps and connections) into a new one with status
+     * 'disabled'. POST /automations/:id/duplicate
+     *
+     * @return array The full new automation, as get() returns it.
+     */
+    public function duplicate(string $id): array
+    {
+        return $this->client->request('POST', '/automations/' . Client::e($id) . '/duplicate');
     }
 
     /** Stop an automation — prevents new runs; in-progress runs finish. POST /automations/:id/stop */

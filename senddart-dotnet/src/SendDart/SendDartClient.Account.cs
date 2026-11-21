@@ -4,13 +4,35 @@ namespace SendDart;
 
 public partial class SendDartClient
 {
-    // ---- API keys ----
-    //
-    // Listing is the whole surface: creating, re-scoping and revoking a key are
-    // dashboard-only operations (see ISendDart.Account.cs).
+    // ---- Account ----
+
+    public Task<Account> AccountRetrieveAsync(CancellationToken cancellationToken = default)
+        => RequestAsync<Account>(HttpMethod.Get, "/user", null, null, cancellationToken);
+
+    // ---- API keys (create / update / revoke need a full-access key) ----
 
     public Task<ListResponse<ApiKey>> ApiKeyListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default)
         => RequestAsync<ListResponse<ApiKey>>(HttpMethod.Get, "/api-keys" + Paginate(pagination), null, null, cancellationToken);
+
+    public Task<ApiKeyCreated> ApiKeyCreateAsync(ApiKeyCreateOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return RequestAsync<ApiKeyCreated>(HttpMethod.Post, "/api-keys", options, null, cancellationToken);
+    }
+
+    public Task<ApiKey> ApiKeyUpdateAsync(string apiKeyId, ApiKeyUpdateOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return RequestAsync<ApiKey>(HttpMethod.Patch, $"/api-keys/{E(apiKeyId)}", options, null, cancellationToken);
+    }
+
+    public Task<RemovedResponse> ApiKeyDeleteAsync(string apiKeyId, CancellationToken cancellationToken = default)
+        => RequestAsync<RemovedResponse>(HttpMethod.Delete, $"/api-keys/{E(apiKeyId)}", null, null, cancellationToken);
+
+    // ---- Usage ----
+
+    public Task<Usage> UsageRetrieveAsync(CancellationToken cancellationToken = default)
+        => RequestAsync<Usage>(HttpMethod.Get, "/usage", null, null, cancellationToken);
 
     // ---- Logs ----
 

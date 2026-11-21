@@ -30,14 +30,14 @@ class Campaigns extends Resource
         return $this->client->request('POST', '/campaigns', $payload);
     }
 
-    /** Retrieve a campaign (includes statistics). GET /campaigns/:id */
+    /** Retrieve a campaign (includes statistics and 'updated_at'). GET /campaigns/:id */
     public function get(string $id): array
     {
         return $this->client->request('GET', '/campaigns/' . Client::e($id));
     }
 
     /**
-     * List campaigns. GET /campaigns
+     * List campaigns (rows carry 'updated_at'). GET /campaigns
      *
      * @param array $params Cursor pagination: limit, after, before.
      */
@@ -47,7 +47,10 @@ class Campaigns extends Resource
     }
 
     /**
-     * Update a draft campaign. PATCH /campaigns/:id
+     * Update a campaign. PATCH /campaigns/:id
+     *
+     * A rename (a payload of only ['name' => …]) is accepted in any status;
+     * every other change is still draft-only.
      *
      * @param array $payload The create-side fields plus followups (replace
      *                       pending follow-ups; [] clears), list_to (bool),
@@ -110,6 +113,221 @@ class Campaigns extends Resource
     public function ab(string $id): array
     {
         return $this->client->request('GET', '/campaigns/' . Client::e($id) . '/ab');
+    }
+
+    /**
+     * Copy a campaign (any status) into a new DRAFT, follow-up rules
+     * included. POST /campaigns/:id/duplicate
+     *
+     * @return array{object: 'campaign', id: string, name: string}
+     */
+    public function duplicate(string $id): array
+    {
+        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/duplicate');
+    }
+
+    /**
+     * Send the campaign's SAVED content as one ordinary test email (send
+     * scope). The subject is prefixed '[Test] ', merge tags render with
+     * sample/fallback values, and the campaign's status is not changed.
+     * POST /campaigns/:id/test
+     *
+     * @param array $payload ['to' => 1-5 addresses, as a list or one
+     *                       comma-separated string]
+     * @param array $options 'idempotencyKey' (1-255 characters) so a retried
+     *                       call cannot send the test twice.
+     *
+     * @return array{object: 'email', id: string, to: list<string>}
+     */
+    public function test(string $id, array $payload, array $options = []): array
+    {
+        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/test', $payload, $options);
+    }
+
+    /**
+     * Save the campaign's content as a new DRAFT template. A campaign with no
+     * content is a 422 validation_error. POST /campaigns/:id/template
+     *
+     * @return array{object: 'template', id: string, name: string}
+     */
+    public function saveAsTemplate(string $id): array
+    {
+        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/template');
+    }
+
+    /**
+     * Resume a campaign in status 'paused' (stopped by a reputation or limit
+     * pause) once the server's checks pass (send scope).
+     * POST /campaigns/:id/continue
+     *
+     * Errors: 409 validation_error when it is not paused, changed meanwhile or
+     * has nothing left to send; 429 daily_quota_exceeded or a plan-limit
+     * name; a reputation-gate name when sending is still held.
+     *
+     * Named continueSending because `continue` is a reserved word.
+     *
+     * @return array{id: string, status: 'queued', remaining: int}
+     */
+    public function continueSending(string $id): array
+    {
+        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/continue');
+    }
+
+    /**
+     * The campaign's recipients that bounced: a count, up to 25 sample
+     * addresses, and a 'version' (64 hex chars) to hand to
+     * {@see removeBouncedContacts()}. GET /campaigns/:id/bounced-contacts
+     *
+     * @return array{count: int, sample: list<string>, version: string}
+     */
+    public function bouncedContacts(string $id): array
+    {
+        return $this->client->request('GET', '/campaigns/' . Client::e($id) . '/bounced-contacts');
+    }
+
+    /**
+     * Remove the bounced contacts reported by {@see bouncedContacts()}.
+     * POST /campaigns/:id/bounced-contacts
+     *
+     * A 409 validation_error means the list changed since that read — fetch
+     * it again and retry with the new version. A version that is not 64 hex
+     * characters is a 422.
+     *
+     * @param array $payload ['version' => the 'version' from bouncedContacts()]
+     *
+     * @return array{removed: int}
+     */
+    public function removeBouncedContacts(string $id, array $payload): array
+    {
+        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/bounced-contacts', $payload);
+    }
+
+    /**
+     * Daily-batch progress for a staggered campaign: what is left, whether a
+     * batch can be sent now, and the batch history (newest first, up to 100).
+     * NOT a paginated list — there is no 'object'/'has_more'.
+     * GET /campaigns/:id/batches
+     *
+     * @return array{
+     *     remaining_count: int, current_batch_id: ?string, can_send: bool,
+     *     history_complete: bool, in_progress: bool,
+     *     data: list<array{id: string, requested_count: int, selected_count: int,
+     *                      created_at: string, attempted_count: int,
+     *                      sent_count: int, failed_count: int}>
+     * }
+     */
+    public function batches(string $id): array
+    {
+        return $this->client->request('GET', '/campaigns/' . Client::e($id) . '/batches');
+    }
+
+    /**
+     * Add a follow-up to a campaign that is 'sending' or 'sent' (write + send
+     * scope; at most 5 active follow-ups, else 422).
+     * POST /campaigns/:id/followups
+     *
+     * @param array $payload ['condition' => 'delivered'|'opened'|'clicked'|'replied',
+     *                       'delay_days' => 0-7, 'delay_hours' => 0-23,
+     *                       'html' => REQUIRED,
+     *                       'subject' => omitted or '' reuses the campaign subject,
+     *                       'auto_followup' => bool]
+     *
+     * @return array{object: 'campaign_followup', id: string, recipients: int}
+     */
+    public function createFollowup(string $id, array $payload): array
+    {
+        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/followups', $payload);
+    }
+
+    /**
+     * Retrieve one follow-up. GET /campaigns/:id/followups/:followupId
+     *
+     * @return array{
+     *     object: 'campaign_followup', id: string, condition: string,
+     *     delay: ?string, subject: ?string, html: string, status: string,
+     *     run_at: ?string, sent_count: int, created_at: string, updated_at: string,
+     *     mode: 'manual'|'auto', auto_followup: bool, delay_days: int,
+     *     delay_hours: int, content_version: int, active: bool,
+     *     delivery_counts: array{pending: int, sending: int, sent: int, failed: int, canceled: int}
+     * }
+     */
+    public function getFollowup(string $id, string $followupId): array
+    {
+        return $this->client->request(
+            'GET',
+            '/campaigns/' . Client::e($id) . '/followups/' . Client::e($followupId)
+        );
+    }
+
+    /**
+     * Replace a follow-up. The body is validated exactly like
+     * {@see createFollowup()}, so send every required field again.
+     * PATCH /campaigns/:id/followups/:followupId
+     *
+     * @param array $payload The full createFollowup() payload, plus
+     *                       'resend_previously_sent' => bool.
+     *
+     * @return array{object: 'campaign_followup', id: string, recipients: int}
+     */
+    public function updateFollowup(string $id, string $followupId, array $payload): array
+    {
+        return $this->client->request(
+            'PATCH',
+            '/campaigns/' . Client::e($id) . '/followups/' . Client::e($followupId),
+            $payload
+        );
+    }
+
+    /**
+     * Cancel a follow-up (it is kept, not hard-deleted, so the answer is
+     * ['canceled' => true], not ['deleted' => true]).
+     * DELETE /campaigns/:id/followups/:followupId
+     *
+     * @return array{object: 'campaign_followup', id: string, canceled: true}
+     */
+    public function removeFollowup(string $id, string $followupId): array
+    {
+        return $this->client->request(
+            'DELETE',
+            '/campaigns/' . Client::e($id) . '/followups/' . Client::e($followupId)
+        );
+    }
+
+    /**
+     * One page of the people the campaign went to, optionally only one
+     * outcome. Marketing analytics: paid marketing plans only.
+     * GET /campaigns/:id/recipients
+     *
+     * @param array $params 'type' ('delivered', 'opened', 'clicked',
+     *                      'bounced', 'complained', 'failed', 'suppressed'),
+     *                      'limit' (1-100, default 20), 'after' (the last
+     *                      row's 'id').
+     * @return array ['object' => 'list', 'has_more', 'data' => [['object' =>
+     *               'campaign_recipient', 'id', 'email', 'contact_id',
+     *               'status', 'sent_at', 'opened_at', 'clicked_at',
+     *               'open_count', 'click_count']]]
+     */
+    public function recipients(string $id, array $params = []): array
+    {
+        return $this->client->request(
+            'GET',
+            '/campaigns/' . Client::e($id) . '/recipients' . $this->listQuery($params, ['type', 'limit', 'after'])
+        );
+    }
+
+    /**
+     * Every tracked link with its click total, most-clicked first. Marketing
+     * analytics: paid marketing plans only. GET /campaigns/:id/clicked-links
+     *
+     * @param array $params 'limit' (1-100, default 50).
+     * @return array ['object' => 'list', 'data' => [['object' => 'campaign_link', 'url', 'clicks']]]
+     */
+    public function clickedLinks(string $id, array $params = []): array
+    {
+        return $this->client->request(
+            'GET',
+            '/campaigns/' . Client::e($id) . '/clicked-links' . $this->listQuery($params, ['limit'])
+        );
     }
 
     /** Delete a campaign. DELETE /campaigns/:id */

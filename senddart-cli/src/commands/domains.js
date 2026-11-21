@@ -109,15 +109,15 @@ function register({ group, leaf, act }) {
 
   const dns = domains
     .command('dns')
-    .description("Detect a domain's DNS provider and apply its records via provider APIs");
+    .description("[deprecated] One-click DNS setup — retired; every subcommand now answers 410 dns_setup_disabled. Removed in 2.0");
 
   act(
-    leaf(dns, 'detect <id>', 'Detect the DNS provider and available one-click apply methods'),
+    leaf(dns, 'detect <id>', 'Detect the DNS provider and available one-click apply methods [deprecated: automatic DNS setup was retired; the API answers 410 dns_setup_disabled — add the records from `domains get` at your DNS provider]'),
     ({ client, args: [id] }) => client.domains.detectDns(id),
   );
 
   act(
-    leaf(dns, 'cloudflare <id>', 'Apply DNS records via the Cloudflare API, then auto-verify').requiredOption(
+    leaf(dns, 'cloudflare <id>', 'Apply DNS records via the Cloudflare API, then auto-verify [deprecated: automatic DNS setup was retired; the API answers 410 dns_setup_disabled — add the records from `domains get` at your DNS provider]').requiredOption(
       '--token <token>',
       'Cloudflare API token with DNS edit access',
     ),
@@ -125,7 +125,7 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    leaf(dns, 'godaddy <id>', 'Apply DNS records via the GoDaddy API, then auto-verify')
+    leaf(dns, 'godaddy <id>', 'Apply DNS records via the GoDaddy API, then auto-verify [deprecated: automatic DNS setup was retired; the API answers 410 dns_setup_disabled — add the records from `domains get` at your DNS provider]')
       .requiredOption('--key <key>', 'GoDaddy API key')
       .requiredOption('--secret <secret>', 'GoDaddy API secret'),
     ({ client, opts, args: [id] }) =>
@@ -133,7 +133,7 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    leaf(dns, 'namecheap <id>', 'Apply DNS records via the Namecheap API, then auto-verify')
+    leaf(dns, 'namecheap <id>', 'Apply DNS records via the Namecheap API, then auto-verify [deprecated: automatic DNS setup was retired; the API answers 410 dns_setup_disabled — add the records from `domains get` at your DNS provider]')
       .requiredOption('--api-user <user>', 'Namecheap API user')
       .requiredOption('--key <key>', 'Namecheap API key')
       .option('--user-name <name>', 'Namecheap account user name (default: the API user)'),

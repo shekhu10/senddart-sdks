@@ -51,10 +51,19 @@ type CampaignFollowupInput struct {
 	Html    string `json:"html"`
 }
 
-// CampaignFollowup is a follow-up echoed back on retrieve.
+// CampaignFollowup is a follow-up, as echoed back on Campaigns.Get
+// (Campaign.Followups) and returned by Campaigns.GetFollowup.
+//
+// Follow-ups created with Campaigns.CreateFollowup ("manual" / "auto" Mode)
+// also carry DelayDays/DelayHours, ContentVersion, Active and DeliveryCounts;
+// those stay zero on the legacy rules set through CreateCampaignRequest.
 type CampaignFollowup struct {
+	// Object is "campaign_followup" on Campaigns.GetFollowup; empty inside
+	// Campaign.Followups.
+	Object    string `json:"object,omitempty"`
 	Id        string `json:"id"`
 	Condition string `json:"condition"`
+	// Delay is a readable label (e.g. "2 days"); empty when unset.
 	Delay     string `json:"delay"`
 	Subject   string `json:"subject"`
 	Html      string `json:"html"`
@@ -62,6 +71,17 @@ type CampaignFollowup struct {
 	RunAt     string `json:"run_at"`
 	SentCount int    `json:"sent_count"`
 	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+	// Mode is "manual", "auto" or "legacy".
+	Mode string `json:"mode,omitempty"`
+	// AutoFollowup is true when Mode is "auto".
+	AutoFollowup   bool `json:"auto_followup,omitempty"`
+	DelayDays      int  `json:"delay_days,omitempty"`
+	DelayHours     int  `json:"delay_hours,omitempty"`
+	ContentVersion int  `json:"content_version,omitempty"`
+	Active         bool `json:"active,omitempty"`
+	// DeliveryCounts tallies deliveries by state; all zero for legacy rules.
+	DeliveryCounts *CampaignFollowupDeliveryCounts `json:"delivery_counts,omitempty"`
 }
 
 // CampaignRecurrenceState is the recurrence cadence echoed back on retrieve.
@@ -95,6 +115,8 @@ type Campaign struct {
 	ScheduledAt string `json:"scheduled_at"`
 	SentAt      string `json:"sent_at"`
 	CreatedAt   string `json:"created_at"`
+	// UpdatedAt is the last change (CreatedAt when never changed).
+	UpdatedAt string `json:"updated_at"`
 	// ScheduleTimezone is the IANA zone the schedule and daily batching are
 	// evaluated in.
 	ScheduleTimezone string `json:"schedule_timezone,omitempty"`
@@ -146,6 +168,8 @@ type CampaignListItem struct {
 	CreatedAt   string           `json:"created_at"`
 	ScheduledAt string           `json:"scheduled_at"`
 	SentAt      string           `json:"sent_at"`
+	// UpdatedAt is the last change (CreatedAt when never changed).
+	UpdatedAt string `json:"updated_at"`
 	// FailureReason explains a failed or reputation-paused campaign.
 	FailureReason string `json:"failure_reason"`
 }
@@ -198,7 +222,8 @@ type CreateCampaignRequest struct {
 }
 
 // UpdateCampaignRequest is the payload for PATCH /campaigns/:id. Only a draft
-// campaign can be edited — anything else is a 422.
+// campaign can be edited — anything else is a 422 — with one exception: a
+// rename (Name and nothing else) is allowed in any status.
 //
 // The API patches by key presence, so a field left at its zero value is
 // omitted and stays untouched. The two fields with replace semantics

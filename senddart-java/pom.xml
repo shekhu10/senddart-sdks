@@ -6,7 +6,7 @@
 
   <groupId>com.senddart</groupId>
   <artifactId>senddart</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
   <packaging>jar</packaging>
 
   <name>senddart</name>
@@ -31,7 +31,7 @@
     <url>https://github.com/shekhu10/senddart-sdks</url>
     <connection>scm:git:https://github.com/shekhu10/senddart-sdks.git</connection>
     <developerConnection>scm:git:git@github.com:shekhu10/senddart-sdks.git</developerConnection>
-    <tag>v1.0.0</tag>
+    <tag>v1.1.0</tag>
   </scm>
   <developers>
     <developer>

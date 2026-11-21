@@ -91,19 +91,41 @@ public final class Domains extends Resource {
     /**
      * Detect the domain's DNS provider and the one-click apply methods
      * available. {@code GET /domains/:id/dns/detect}
+     *
+     * @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+     *     answers {@code 410 dns_setup_disabled}. Add the records from
+     *     {@link #get(String)} / {@link #recordsCsv(String)} at your DNS
+     *     provider. This method will be removed in 2.0.
      */
+    @Deprecated
     public SendDartResponse detectDns(String id) {
         return api.request("GET", "/domains/" + enc(id) + "/dns/detect");
     }
 
-    /** Apply DNS records via the Cloudflare API, then auto-verify. {@code POST /domains/:id/dns/cloudflare} */
+    /**
+     * Apply DNS records via the Cloudflare API, then auto-verify. {@code POST /domains/:id/dns/cloudflare}
+     *
+     * @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+     *     answers {@code 410 dns_setup_disabled}. Add the records from
+     *     {@link #get(String)} / {@link #recordsCsv(String)} at your DNS
+     *     provider. This method will be removed in 2.0.
+     */
+    @Deprecated
     public SendDartResponse applyCloudflareDns(String id, String token) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("token", token);
         return api.request("POST", "/domains/" + enc(id) + "/dns/cloudflare", body);
     }
 
-    /** Apply DNS records via the GoDaddy API, then auto-verify. {@code POST /domains/:id/dns/godaddy} */
+    /**
+     * Apply DNS records via the GoDaddy API, then auto-verify. {@code POST /domains/:id/dns/godaddy}
+     *
+     * @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+     *     answers {@code 410 dns_setup_disabled}. Add the records from
+     *     {@link #get(String)} / {@link #recordsCsv(String)} at your DNS
+     *     provider. This method will be removed in 2.0.
+     */
+    @Deprecated
     public SendDartResponse applyGoDaddyDns(String id, String key, String secret) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("key", key);
@@ -115,11 +137,27 @@ public final class Domains extends Resource {
      * Apply DNS records via the Namecheap API (existing records preserved),
      * then auto-verify. Namecheap must have the calling server's IP
      * whitelisted. {@code POST /domains/:id/dns/namecheap}
+     *
+     * @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+     *     answers {@code 410 dns_setup_disabled}. Add the records from
+     *     {@link #get(String)} / {@link #recordsCsv(String)} at your DNS
+     *     provider. This method will be removed in 2.0.
      */
+    @Deprecated
     public SendDartResponse applyNamecheapDns(String id, String apiUser, String apiKey) {
         return applyNamecheapDns(id, apiUser, apiKey, null);
     }
 
+    /**
+     * {@link #applyNamecheapDns(String, String, String)} with a Namecheap
+     * {@code userName}.
+     *
+     * @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+     *     answers {@code 410 dns_setup_disabled}. Add the records from
+     *     {@link #get(String)} / {@link #recordsCsv(String)} at your DNS
+     *     provider. This method will be removed in 2.0.
+     */
+    @Deprecated
     public SendDartResponse applyNamecheapDns(String id, String apiUser, String apiKey, String userName) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("apiUser", apiUser);

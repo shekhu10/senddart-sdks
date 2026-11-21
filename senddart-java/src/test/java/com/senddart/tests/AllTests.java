@@ -13,6 +13,11 @@ public final class AllTests {
         ContractParityTest.run();
         HttpCoreTest.run();
         RecoveryTest.run();
+        CampaignOpsTest.run();
+        ApiAdditionsTest.run();
+        HeadersPaginationTest.run();
+        Phase2ApiTest.run();
+        InboxesTest.run();
         Check.finish();
     }
 }

@@ -39,6 +39,13 @@ module SendDart
         Client.request(:patch, "/events/#{Client.path_escape(event_id)}", body: params)
       end
 
+      # One custom-event definition by its id OR its name: { "object" =>
+      # "event", "id", "name", "schema", "created_at", "updated_at" }.
+      # GET /events/:id
+      def get(event_id)
+        Client.request(:get, "/events/#{Client.path_escape(event_id)}")
+      end
+
       # List custom-event definitions. GET /events
       def list(params = {})
         Client.request(:get, "/events", query: Client.pagination(params))

@@ -87,14 +87,62 @@ class Emails extends Resource
      *                      search (matches recipients, subject or sender;
      *                      'q' is accepted as an alias), folder ('outbox',
      *                      'sent', 'scheduled' or 'failed'; any other value
-     *                      is a 422).
+     *                      is a 422), engagement ('delivered', 'opened',
+     *                      'clicked', 'replied', 'bounced' or 'complained'),
+     *                      campaign_scope ('direct' = one-off sends only,
+     *                      campaign mail excluded), created_after /
+     *                      created_before (ISO 8601 date-times such as
+     *                      '2026-01-31T00:00:00Z'; created_after must be
+     *                      earlier than created_before, and a malformed value
+     *                      is a 422 — named created_* because 'after' and
+     *                      'before' are the cursors), statuses (a list or
+     *                      comma list of bounced, canceled, clicked,
+     *                      complained, delivered, delivery_delayed, failed,
+     *                      opened, queued, replied, scheduled, sent,
+     *                      suppressed — merged with status; an unknown one is
+     *                      a 422), api_key_id (the key that sent it) and
+     *                      query (alias of search).
      */
     public function list(array $params = []): array
     {
-        return $this->client->request('GET', '/emails' . $this->paginationQuery(
+        return $this->client->request('GET', '/emails' . $this->listQuery($params, [
+            'limit', 'after', 'before', 'campaign_id', 'automation_id', 'source', 'domain_id', 'status',
+            'statuses', 'api_key_id', 'search', 'query', 'q', 'folder', 'engagement', 'campaign_scope',
+            'created_after', 'created_before',
+        ]));
+    }
+
+    /**
+     * What happened to the account's email over a window of UTC days.
+     * GET /emails/metrics
+     *
+     * @param array $params 'start_date' / 'end_date' (YYYY-MM-DD; default the
+     *                      last 7 days, at most 92), 'dimensions' (list or
+     *                      comma list of 'period', 'domain', 'campaign'),
+     *                      'domain_id', 'campaign_id' (list or comma list).
+     * @return array ['object' => 'list', 'start_date', 'end_date',
+     *               'dimensions', 'data' => [['period'?, 'domain_id'?,
+     *               'campaign_id'?, 'sent', 'delivered', 'delivery_delayed',
+     *               'opened', 'clicked', 'bounced', 'complained', 'failed']]]
+     */
+    public function metrics(array $params = []): array
+    {
+        return $this->client->request('GET', '/emails/metrics' . $this->listQuery(
             $params,
-            ['campaign_id', 'automation_id', 'source', 'domain_id', 'status', 'search', 'q', 'folder']
+            ['start_date', 'end_date', 'dimensions', 'domain_id', 'campaign_id', 'broadcast_id']
         ));
+    }
+
+    /**
+     * Create a public, read-only link to one sent email, valid 48 hours (a new
+     * link revokes the previous one; the URL is only in this answer). Needs
+     * write access. POST /emails/:id/share
+     *
+     * @return array{object: 'email_share', email_id: string, url: string, expires_at: string}
+     */
+    public function share(string $id): array
+    {
+        return $this->client->request('POST', '/emails/' . Client::e($id) . '/share');
     }
 
     /**

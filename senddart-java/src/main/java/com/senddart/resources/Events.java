@@ -59,6 +59,15 @@ public final class Events extends Resource {
     }
 
     /**
+     * One custom-event definition, by its id OR its name:
+     * {@code { object: 'event', id, name, schema, created_at, updated_at }}.
+     * {@code GET /events/:id}
+     */
+    public SendDartResponse get(String idOrName) {
+        return api.request("GET", "/events/" + enc(idOrName));
+    }
+
+    /**
      * Update a custom-event definition's payload schema. The event NAME is
      * immutable (automations reference it) — create a new event to rename.
      * {@code PATCH /events/:id}

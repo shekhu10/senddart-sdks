@@ -108,6 +108,23 @@ class TestAutomations(RecordingTestCase):
         senddart.Automations.list()
         self.assertCall("GET", "/automations")
 
+    def test_duplicate(self):
+        self.response = {"object": "automation", "id": "auto_2", "status": "disabled"}
+        self.assertEqual(senddart.Automations.duplicate("auto_1")["status"], "disabled")
+        self.assertCall("POST", "/automations/auto_1/duplicate")
+
+    def test_update_with_on_waiting(self):
+        params = {"status": "enabled", "on_waiting": "skip_waiting"}
+        senddart.Automations.update("auto_1", params)
+        self.assertCall("PATCH", "/automations/auto_1", params)
+
+
+class TestAccount(RecordingTestCase):
+    def test_get(self):
+        self.response = {"id": 7, "email": "me@acme.com", "plan": "pro", "account_status": "active"}
+        self.assertEqual(senddart.Account.get()["plan"], "pro")
+        self.assertCall("GET", "/user")
+
 
 class TestEvents(RecordingTestCase):
     def test_send_domain_required_payload(self):
@@ -151,14 +168,41 @@ class TestApiKeys(RecordingTestCase):
         senddart.ApiKeys.list({"limit": 10, "after": "41"})
         self.assertCall("GET", "/api-keys?limit=10&after=41")
 
-    def test_lifecycle_is_dashboard_only(self):
-        """Keys are created, re-scoped and revoked in the dashboard only, so
-        the SDK exposes no method that would reach those endpoints."""
-        for name in ("create", "update", "remove", "delete", "revoke"):
+    def test_lifecycle_needs_full_access_key(self):
+        """Since D3 a full-access key may create, update and revoke keys, so
+        the SDK exposes create / update / remove (and no other verb)."""
+        for name in ("create", "update", "remove"):
+            self.assertTrue(hasattr(senddart.ApiKeys, name), f"ApiKeys.{name} must exist")
+        for name in ("delete", "revoke"):
             self.assertFalse(
                 hasattr(senddart.ApiKeys, name),
                 f"ApiKeys.{name} must not exist",
             )
+
+    def test_create(self):
+        self.response = {"id": "42", "object": "api_key", "token": "mb_secret",
+                         "domain_id": "d_1", "domain_ids": ["d_1"]}
+        params = {"name": "Prod", "permission": "sending_access", "domain_ids": ["d_1"]}
+        out = senddart.ApiKeys.create(params)
+        self.assertCall("POST", "/api-keys", params)
+        self.assertEqual(out["token"], "mb_secret")
+        self.assertEqual(out["domain_ids"], ["d_1"])
+
+    def test_update(self):
+        self.response = {"id": "42", "object": "api_key", "name": "Prod EU",
+                         "permission": "full_access", "domain_id": None, "domain_ids": None,
+                         "total_uses": 3, "created_by": None}
+        out = senddart.ApiKeys.update("42", {"name": "Prod EU", "permission": "full_access"})
+        self.assertCall("PATCH", "/api-keys/42", {"name": "Prod EU", "permission": "full_access"})
+        self.assertEqual(out["permission"], "full_access")
+
+    def test_remove_escapes_id(self):
+        self.response = {"object": "api_key", "id": "42", "deleted": True}
+        out = senddart.ApiKeys.remove("42")
+        self.assertCall("DELETE", "/api-keys/42")
+        self.assertTrue(out["deleted"])
+        senddart.ApiKeys.remove("../emails")
+        self.assertCall("DELETE", "/api-keys/..%2Femails")
 
 
 class TestLogs(RecordingTestCase):

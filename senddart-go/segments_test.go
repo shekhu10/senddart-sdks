@@ -149,3 +149,54 @@ func TestSegmentsUpdateClearsEngagementAndPropertyFilters(t *testing.T) {
 		t.Fatalf("Update: %v", err)
 	}
 }
+
+func TestSegmentsMove(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/segments/seg_1/move" {
+			t.Errorf("%s %s, want POST /segments/seg_1/move", r.Method, r.URL.Path)
+		}
+		assertAuth(t, r)
+		body := decodeBody(t, r)
+		if body["destination_id"] != "seg_2" || body["all"] != true || body["expected_count"] != float64(0) {
+			t.Errorf("body = %#v", body)
+		}
+		for _, k := range []string{"contact_id", "preview"} {
+			if _, present := body[k]; present {
+				t.Errorf("%s must be omitted when unset", k)
+			}
+		}
+		w.Write([]byte(`{"source_id":"seg_1","destination_id":"seg_2","source_name":"Trial",` +
+			`"destination_name":"Paid","count":0,"preview":false,"moved":0}`))
+	})
+
+	res, err := client.Segments.Move("seg_1", &MoveSegmentContactsRequest{
+		DestinationId: "seg_2", All: true, ExpectedCount: Int(0),
+	})
+	if err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	if res.SourceId != "seg_1" || res.DestinationName != "Paid" || res.SourceName != "Trial" || res.Preview || res.Moved != 0 {
+		t.Errorf("result = %+v", res)
+	}
+}
+
+func TestSegmentsMovePreviewOneContact(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body := decodeBody(t, r)
+		if body["contact_id"] != "con_1" || body["preview"] != true {
+			t.Errorf("body = %#v", body)
+		}
+		if _, present := body["all"]; present {
+			t.Error("all must be omitted when false")
+		}
+		w.Write([]byte(`{"source_id":"seg_1","destination_id":"seg_2","source_name":"a","destination_name":"b","count":1,"preview":true,"moved":0}`))
+	})
+
+	res, err := client.Segments.Move("seg_1", &MoveSegmentContactsRequest{DestinationId: "seg_2", ContactId: "con_1", Preview: true})
+	if err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	if !res.Preview || res.Count != 1 {
+		t.Errorf("result = %+v", res)
+	}
+}

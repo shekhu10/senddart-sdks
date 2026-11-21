@@ -200,21 +200,18 @@ public class SendDartClientTests
 
         Assert.Equal(HttpMethod.Get, stub.LastRequest.Method);
         Assert.Equal("https://www.senddart.com/api/api-keys?limit=5", stub.LastRequest.RequestUri!.AbsoluteUri);
-        // `token` is only the display prefix — the full secret never leaves the dashboard.
+        // `token` on a listed key is only the display prefix; the full secret is returned once, on create.
         Assert.Equal("mb_ab12", keys.Data[0].Token);
     }
 
     [Fact]
-    public void ApiKeys_AreListOnly_LifecycleIsDashboardOnly()
+    public void ApiKeys_SurfaceIsListCreateUpdateDelete()
     {
-        // Creating, re-scoping and revoking a key require a signed-in dashboard
-        // session, so the SDK offers no method for them: a leaked key cannot
-        // mint itself a replacement, widen its permission, or revoke other keys.
-        // The option/response types for those calls are gone too, which C#
-        // enforces at compile time — this guards the public surface itself.
-        // Both types are swept: SendDartClient is public with a public
-        // constructor, so a write method added there would be callable even if
-        // it never reached ISendDart.
+        // Since D3 a full-access key may also mint, re-scope and revoke keys (a
+        // sending-only key gets 401 restricted_api_key). Both types are swept:
+        // SendDartClient is public with a public constructor, so a method added
+        // there would be callable even if it never reached ISendDart. The sweep
+        // pins the surface to exactly these four calls.
         foreach (var surface in new[] { typeof(ISendDart), typeof(SendDartClient) })
         {
             var apiKeyMethods = surface.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
@@ -224,7 +221,7 @@ public class SendDartClientTests
                 .OrderBy(n => n, StringComparer.Ordinal)
                 .ToArray();
 
-            Assert.Equal(new[] { "ApiKeyListAsync" }, apiKeyMethods);
+            Assert.Equal(new[] { "ApiKeyCreateAsync", "ApiKeyDeleteAsync", "ApiKeyListAsync", "ApiKeyUpdateAsync" }, apiKeyMethods);
         }
     }
 

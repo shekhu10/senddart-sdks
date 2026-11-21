@@ -127,3 +127,65 @@ func TestAutomationsCreateWithAi(t *testing.T) {
 		t.Errorf("ai result not decoded: %+v", aut.Ai)
 	}
 }
+
+func TestAutomationsDuplicate(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/automations/aut_1/duplicate" {
+			t.Errorf("%s %s, want POST /automations/aut_1/duplicate", r.Method, r.URL.Path)
+		}
+		assertAuth(t, r)
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"object":"automation","id":"aut_2","name":"Welcome (copy)","status":"disabled","domain":"yourdomain.com"}`))
+	})
+
+	a, err := client.Automations.Duplicate("aut_1")
+	if err != nil {
+		t.Fatalf("Duplicate: %v", err)
+	}
+	if a.Id != "aut_2" || a.Status != "disabled" || a.Name != "Welcome (copy)" {
+		t.Errorf("automation = %+v", a)
+	}
+}
+
+// List rows carry the run total; it is absent (0) elsewhere.
+func TestAutomationsListRuns(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"object":"list","has_more":false,"data":[{"object":"automation","id":"aut_1","runs":57},{"object":"automation","id":"aut_2"}]}`))
+	})
+
+	res, err := client.Automations.List(nil)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(res.Data) != 2 || res.Data[0].Runs != 57 || res.Data[1].Runs != 0 {
+		t.Errorf("runs = %+v", res.Data)
+	}
+}
+
+func TestAutomationsUpdateOnWaiting(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body := decodeBody(t, r)
+		if body["status"] != "enabled" || body["on_waiting"] != AutomationOnWaitingSkip {
+			t.Errorf("body = %#v, want status enabled + on_waiting skip_waiting", body)
+		}
+		w.Write([]byte(`{"object":"automation","id":"aut_1","status":"enabled"}`))
+	})
+
+	if _, err := client.Automations.Update("aut_1", &UpdateAutomationRequest{
+		Status: "enabled", OnWaiting: AutomationOnWaitingSkip,
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+}
+
+func TestAutomationsUpdateOmitsOnWaitingByDefault(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, present := decodeBody(t, r)["on_waiting"]; present {
+			t.Error("on_waiting must be omitted when unset")
+		}
+		w.Write([]byte(`{"object":"automation","id":"aut_1"}`))
+	})
+	if _, err := client.Automations.Update("aut_1", &UpdateAutomationRequest{Name: "x"}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+}

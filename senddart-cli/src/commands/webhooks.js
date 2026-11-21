@@ -56,6 +56,33 @@ function register({ group, leaf, act }) {
     },
   );
 
+  act(
+    leaf(webhooks, 'events <id>', 'What this endpoint was sent, newest first (page with --after = the last event id)')
+      .option('--limit <n>', 'events per page (1-100, default 20)')
+      .option('--after <eventId>', 'the last event id (msg_…) of the previous page')
+      .option('--status <status>', "'delivered' | 'failed' | 'retrying'")
+      .option('--type <event>', 'one event name, e.g. email.bounced'),
+    ({ client, opts, args: [id] }) =>
+      client.webhooks.listEvents(id, clean({
+        limit: toInt(opts.limit, '--limit'), after: opts.after, status: opts.status, type: opts.type,
+      })),
+  );
+
+  act(
+    leaf(webhooks, 'event <id> <eventId>', 'Retrieve one event with the payload that was sent'),
+    ({ client, args: [id, eventId] }) => client.webhooks.getEvent(id, eventId),
+  );
+
+  act(
+    leaf(webhooks, 'event-attempts <id> <eventId>', 'Every try at delivering one event, oldest first'),
+    ({ client, args: [id, eventId] }) => client.webhooks.listEventAttempts(id, eventId),
+  );
+
+  act(
+    leaf(webhooks, 'replay-event <id> <eventId>', 'Send one event again now (same payload and id, one attempt)'),
+    ({ client, args: [id, eventId] }) => client.webhooks.replayEvent(id, eventId),
+  );
+
   act(leaf(webhooks, 'delete <id>', 'Delete a webhook'), ({ client, args: [id] }) =>
     client.webhooks.remove(id),
   );

@@ -79,6 +79,7 @@ keeps the whole parsed body in `Body` for anything not modelled yet:
 | `Limit` (`*PlanLimitDetail`) | `plan_limit_reached`, `daily_quota_exceeded`, `monthly_quota_exceeded`, `contact_limit_reached`, `ai_credits_exceeded`, `automation_quota_exceeded` | WHICH allowance ran out (`Kind`), `Used` / `Limit` / `Remaining`, the rolling `Period`, the current `Plan`, the cheapest `NextPlan` that would fit (nil when only Enterprise does), and prepaid `Credits` for the email-quota kinds |
 | `Reputation` (`*ReputationDetail`) | `reputation_paused`, `reputation_limit_exceeded`, `sending_service_unavailable` | whether it is `Retryable`, the `Scope` (`tenant` / `domain` / `platform`), hourly and daily counters, and `RetryAt` |
 | `Sent` / `SentCount` | a `POST /emails/batch` that failed part way through, with or without an `Idempotency-Key` | the emails that DID go out, so a retry does not send them twice. `SentCount` falls back to `len(Sent)` when the server omits it |
+| `Waiting` (`*int`) / `Oldest` (`*string`) | `409 waiting_enrollments` from `Automations.Update` | how many contacts were left waiting while the automation was off, and the ISO due time of the oldest. Not retryable as-is — repeat the update with `OnWaiting` (see [Automations](#automations)) |
 
 ```go
 emails := []*senddart.BatchEmailRequest{ /* ... */ }
@@ -109,6 +110,34 @@ is rejected with `403 validation_error` before it is even authenticated. You may
 override `client.UserAgent`; setting it to `""` falls back to the default rather
 than producing a client that 403s on every call.
 
+### Response headers and rate limits
+
+Every method returns only the decoded body, so response headers are opt-in
+and per call. Wrap the context you pass to a `...WithContext` (or
+`...WithOptions`) method with `senddart.WithResponse`, and the SDK records the
+final attempt's status code and headers into your `senddart.Response`:
+
+```go
+var resp senddart.Response
+sent, err := client.Emails.SendWithContext(senddart.WithResponse(ctx, &resp), params)
+
+rl := resp.RateLimit() // RateLimit-Limit / -Remaining / -Reset + Retry-After
+if rl.Remaining != nil && *rl.Remaining < 5 && rl.Reset != nil {
+	time.Sleep(time.Duration(*rl.Reset) * time.Second) // wait for the window to reset
+}
+fmt.Println(resp.StatusCode, resp.Header.Get("Content-Type"))
+```
+
+The destination travels with the context rather than living on the client,
+so one shared `Client` used from many goroutines never mixes up calls. It is
+filled on 2xx and non-2xx responses alike, and after retries it describes the
+last attempt.
+
+Errors carry their headers too: `apiErr.Header` and `apiErr.RateLimit()` on a
+`*SendDartError` — most useful on a `429`. Each `RateLimit` field is a pointer
+that stays nil when the header is absent; the `RateLimit-*` headers are sent by
+the rate-limited send routes, and `Retry-After` on `429`s and retryable `503`s.
+
 ### Options
 
 ```go
@@ -130,12 +159,13 @@ SendDart is **domain-first**: each of your verified sending domains has its own 
 
 The client exposes one service per resource, each following a consistent
 `Create` / `Get` / `List` / `Update` / `Remove` (plus resource-specific verbs) shape,
-all with `...WithContext` variants. `ApiKeys` is the deliberate exception — it
-is read-only, see [API keys are dashboard-only](#api-keys-are-dashboard-only):
+all with `...WithContext` variants:
 
 `Emails` (with nested `Emails.Receiving`), `Batch`, `Domains`, `Audiences`,
 `Contacts`, `ContactProperties`, `Campaigns`, `Segments`, `Topics`,
-`Templates`, `Automations`, `Webhooks`, `Events`, `ApiKeys`, `Logs`, `Polls`.
+`Templates`, `Automations`, `Webhooks`, `Events`, `ApiKeys`, `Logs`, `Polls`,
+`Account`, `Inboxes` (with nested `Labels`, `Threads`, `Drafts`, `Agent`),
+`Suppressions`, `Usage`.
 
 ```go
 // Emails
@@ -147,7 +177,22 @@ client.Emails.ListFiltered(&senddart.ListEmailsRequest{             // server-si
 	// senddart.EmailFolder* constants); any other value is rejected (422).
 	Folder: senddart.EmailFolderSent,
 })
+client.Emails.ListFiltered(&senddart.ListEmailsRequest{
+	Engagement:    senddart.EmailEngagementOpened,   // delivered / opened / clicked / replied / bounced / complained
+	CampaignScope: senddart.EmailCampaignScopeDirect, // one-off sends only, no campaign mail
+	CreatedAfter:  "2026-01-01T00:00:00Z",            // ISO 8601; After/Before stay the cursors
+	CreatedBefore: "2026-02-01T00:00:00Z",
+})
+client.Emails.ListFiltered(&senddart.ListEmailsRequest{
+	Statuses: []string{"bounced", "failed"}, // any of these (merged with Status)
+	ApiKeyId: keyId,                         // sent with this API key
+	Query:    "invoice",                     // Resend's name for Search
+})
 client.Emails.Sources() // per-campaign / automation / one-off (api, individual) send metrics
+client.Emails.Metrics(&senddart.EmailMetricsRequest{ // counters per UTC day / domain / campaign
+	StartDate: "2026-11-01", EndDate: "2026-11-07", Dimensions: "period,domain",
+})
+client.Emails.Share(id) // public read-only link, 48 hours; a new one revokes the last
 client.Emails.Get(id)
 client.Emails.ListAttachments(id)
 client.Emails.GetAttachment(id, attachmentId)
@@ -156,8 +201,12 @@ client.Emails.Cancel(id)
 
 // Inbound email
 client.Emails.Receiving.List(nil)
+client.Emails.Receiving.ListFiltered(&senddart.ListReceivedEmailsRequest{
+	Search: "invoice", CreatedAfter: "2026-11-01T00:00:00Z",
+})
 client.Emails.Receiving.ListAddresses() // inbound volume per receiving address
 client.Emails.Receiving.Get(id)
+client.Emails.Receiving.Update(id, &senddart.UpdateReceivedEmailRequest{Read: true}) // mark read / unread
 client.Emails.Receiving.GetAttachment(id, attachmentId) // raw []byte
 client.Emails.Receiving.GetRaw(id)                      // original RFC822 message
 client.Emails.Receiving.Forward(id, &senddart.ForwardReceivedEmailRequest{From: from, To: []string{"delivered@test.senddart.com"}})
@@ -170,15 +219,16 @@ client.Batch.SendEmails([]*senddart.BatchEmailRequest{ /* ... */ })
 // ScheduledAt, which BatchEmailRequest enforces at compile time. Send those
 // individually with client.Emails.Send.
 
-// Domains (incl. claiming a domain verified elsewhere + one-click DNS)
+// Domains (incl. claiming a domain verified elsewhere)
 client.Domains.Create(&senddart.CreateDomainRequest{Name: "example.com"})
 client.Domains.Verify(id)
 client.Domains.Claim(&senddart.ClaimDomainRequest{Name: "example.com"})
 client.Domains.VerifyClaim(id)
 client.Domains.MxCheck("example.com") // are the MX records already ours?
-client.Domains.RecordsCSV(id)         // DNS records as CSV bytes
-client.Domains.DetectDns(id)
-client.Domains.ApplyCloudflareDns(id, &senddart.CloudflareDnsRequest{Token: token})
+client.Domains.RecordsCSV(id)         // DNS records as CSV bytes — add them at your DNS provider
+// DetectDns / ApplyCloudflareDns / ApplyGoDaddyDns / ApplyNamecheapDns are
+// DEPRECATED: automatic DNS setup was retired on 2026-10-15 and the API answers
+// 410 dns_setup_disabled. They will be removed in 2.0.
 
 // Contacts (domain-first)
 client.Contacts.Create(&senddart.CreateContactRequest{Domain: "example.com", Email: email, FirstName: "Ada"})
@@ -191,6 +241,14 @@ client.Contacts.Batch(&senddart.BatchContactsRequest{AudienceId: audId, Contacts
 // Domain-first: import straight into a domain's pool, no audience id needed.
 client.Contacts.Batch(&senddart.BatchContactsRequest{Domain: "yourdomain.com", Contacts: contacts})
 client.Contacts.Import(&senddart.ImportContactsRequest{AudienceId: audId, Csv: csv})
+// Large files: CreateImportUpload → PUT the CSV → PreviewImport (dry run) → Import
+up, _ := client.Contacts.CreateImportUpload(&senddart.ImportContactsUploadRequest{AudienceId: audId, Filename: "list.csv", Size: size})
+client.Contacts.PreviewImport(&senddart.PreviewContactImportRequest{AudienceId: audId, StorageKey: up.StorageKey})
+client.Contacts.Import(&senddart.ImportContactsRequest{AudienceId: audId, StorageKey: up.StorageKey})
+// Map columns yourself (one column must be "email"); the preview echoes
+// HeaderRow, HeaderIsData and the Mapping it used.
+client.Contacts.Import(&senddart.ImportContactsRequest{AudienceId: audId, StorageKey: up.StorageKey,
+	Mapping: map[string]string{"E-mail": "email", "Notes": "ignore"}})
 client.Contacts.AddToSegment(contactId, segmentId)
 client.Contacts.ListSegments(contactId, nil) // nil ⇒ every segment; pass ListParams to page
 client.Contacts.GetTopics(contactId, nil)
@@ -209,12 +267,32 @@ client.Campaigns.Send(id, &senddart.SendCampaignRequest{ScheduledAt: at})
 client.Campaigns.Stats(id)      // counts, rates, top 50 links
 client.Campaigns.Engagement(id) // who opened / clicked / replied
 client.Campaigns.Ab(id)         // A/B winner, lift, confidence
+client.Campaigns.Update(id, &senddart.UpdateCampaignRequest{Name: "Renamed"}) // a rename works in any status; other edits are draft-only
+client.Campaigns.Duplicate(id)      // new draft copy, follow-up rules included
+client.Campaigns.SaveAsTemplate(id) // new draft template from the campaign's content
+client.Campaigns.TestWithOptions(ctx, id, // "[Test] " copy to 1-5 inboxes; status unchanged
+	&senddart.CampaignTestRequest{To: []string{"you@yourdomain.com"}},
+	&senddart.RequestOptions{IdempotencyKey: "test-" + id})
+client.Campaigns.ContinueSending(id) // resume a paused campaign
+client.Campaigns.Batches(id)         // manual send batches + remaining recipients
+review, _ := client.Campaigns.BouncedContacts(id) // count, sample, version
+client.Campaigns.RemoveBouncedContacts(id, review.Version) // 409 if the list changed since
+fu, _ := client.Campaigns.CreateFollowup(id, &senddart.CampaignFollowupRequest{
+	Condition: "opened", DelayDays: 2, DelayHours: 0, Html: "<p>Did you see this?</p>",
+})
+client.Campaigns.GetFollowup(id, fu.Id)
+client.Campaigns.UpdateFollowup(id, fu.Id, &senddart.UpdateCampaignFollowupRequest{ /* full payload again */ })
+client.Campaigns.RemoveFollowup(id, fu.Id) // cancels: {Canceled: true}
+client.Campaigns.Recipients(id, &senddart.ListCampaignRecipientsRequest{Type: "opened"}) // who it went to, per outcome
+client.Campaigns.ClickedLinks(id)                                                         // links by click total
 client.Segments.Create(&senddart.CreateSegmentRequest{
 	Domain: "yourdomain.com", Name: "VIP",
 	Filter: &senddart.SegmentFilterInput{Status: "subscribed"},
 })
 client.Segments.List(&senddart.ListSegmentsRequest{Domain: "yourdomain.com"})
 client.Segments.Contacts(id, nil) // preview who matches
+preview, _ := client.Segments.Move(id, &senddart.MoveSegmentContactsRequest{DestinationId: otherId, All: true, Preview: true})
+client.Segments.Move(id, &senddart.MoveSegmentContactsRequest{DestinationId: otherId, All: true, ExpectedCount: senddart.Int(preview.Count)})
 
 // Topics (domain-first)
 client.Topics.Create(&senddart.CreateTopicRequest{
@@ -226,19 +304,41 @@ client.Topics.List(&senddart.ListTopicsRequest{Domain: "example.com"})
 client.Templates.Create(&senddart.CreateTemplateRequest{Name: name, Subject: subject, Html: html})
 client.Templates.Duplicate(id, nil)
 client.Templates.Publish(id)
+client.Templates.ListFiltered(&senddart.ListTemplatesRequest{FolderId: folderId}) // or senddart.TemplateFolderRoot
 client.Emails.Send(&senddart.SendEmailRequest{
 	From: from, To: to, TemplateId: tmplId,
 	Variables: map[string]any{"first_name": "Ada"},
 })
 
-// API keys (read-only — see "API keys are dashboard-only" below)
-client.ApiKeys.List(nil)
+// API keys (create / update / revoke need a full-access key)
+client.ApiKeys.List(nil) // incl. TotalUses and CreatedBy
+key, _ := client.ApiKeys.Create(&senddart.CreateApiKeyRequest{
+	Name: "Production", Permission: senddart.ApiKeySendingAccess, DomainIds: []string{domId},
+})
+fmt.Println(key.Token) // the full secret, shown only here
+client.ApiKeys.Update(key.Id, &senddart.UpdateApiKeyRequest{Name: "Prod sender"})
+client.ApiKeys.Remove(key.Id)
+
+// Suppressions (addresses the account will not send to)
+client.Suppressions.Create(&senddart.CreateSuppressionRequest{Email: "jane@example.com"})
+client.Suppressions.List(&senddart.ListSuppressionsRequest{Origin: senddart.SuppressionOriginBounce})
+client.Suppressions.Get("jane@example.com") // by id or by address
+client.Suppressions.Remove("jane@example.com")
+client.Suppressions.BatchAdd(&senddart.BatchAddSuppressionsRequest{Emails: emails})          // up to 1,000; Skipped says why
+client.Suppressions.BatchRemove(&senddart.BatchRemoveSuppressionsRequest{Emails: emails})    // or Ids
+
+// Usage (meters and limits; a nil Limit means unlimited)
+client.Usage.Get()
+
+// Account
+client.Account.Get() // effective Plan, StoredPlan, AccountStatus, timezone
 
 // Custom events (definitions + ingestion)
 client.Events.Create(&senddart.CreateEventRequest{
 	Name:   "signup.completed",
 	Schema: map[string]string{"plan": "string"},
 })
+client.Events.Get("signup.completed") // by id or by name
 client.Events.Update(eventId, &senddart.UpdateEventRequest{
 	Schema: map[string]string{"plan": "string", "seats": "number"},
 })
@@ -250,26 +350,74 @@ client.Polls.List(nil)
 client.Polls.Get(emailId)
 ```
 
-### API keys are dashboard-only
+### API keys
 
-`ApiKeys` is the one read-only service: it has `List` and nothing else.
+`ApiKeys.Create`, `Update` and `Remove` need a **full-access** key (or the
+dashboard). A sending-access key is refused with `401 restricted_api_key`, so a
+leaked sending key cannot mint itself a replacement, promote itself to
+`full_access`, widen its own domain scope, or revoke other keys:
 
-Keys are created, re-scoped and revoked **only from a signed-in session in the
-SendDart dashboard**. The API enforces this — `POST /api-keys`,
-`PATCH /api-keys/:id` and `DELETE /api-keys/:id` answer `403 dashboard_only` to
-any caller authenticating with an API key, whatever its permission. Since every
-SDK call authenticates with a key, there is deliberately no Go method for those
-routes.
+```go
+_, err := client.ApiKeys.Create(&senddart.CreateApiKeyRequest{Name: "CI"})
+var apiErr *senddart.SendDartError
+if errors.As(err, &apiErr) && apiErr.Name == "restricted_api_key" {
+	// use a full-access key
+}
+```
 
-That boundary is worth having: a key that leaks cannot mint itself a
-replacement, promote itself to `full_access`, add a domain to its own scope, or
-revoke the keys you would have used to shut it down. Containing a leaked key is
-a dashboard action taken by a human, and it stays that way.
+`Create` returns the full secret in `Token` once; `List` only ever shows the
+non-secret 8-character prefix. A domain restriction (`DomainIds`) applies to
+sending-access keys only; switching a key to full access clears it, and
+`UpdateApiKeyRequest{DomainIds: []string{}}` clears it explicitly.
 
-`ApiKeys.List` still works with a key and is the SDK-side tool for it — it
-returns each key's non-secret 8-character display prefix, permission, domain
-scoping and `LastUsedAt`, which is enough to audit what is live and spot a key
-that is being used when it should not be. Revoke from the dashboard.
+### Inboxes
+
+Shared inboxes: one address on a domain you send from, with labels,
+conversations (threads), drafts and AI agent settings.
+
+```go
+inbox, _ := client.Inboxes.Create(&senddart.CreateInboxRequest{
+	EmailAddress: "support@yourdomain.com", Name: "Support",
+})
+label, _ := client.Inboxes.Labels.Create(inbox.Id, &senddart.CreateInboxLabelRequest{Name: "Billing"})
+
+threads, _ := client.Inboxes.Threads.List(inbox.Id, nil) // Inbox folder, most recent first
+client.Inboxes.Threads.Search(inbox.Id, &senddart.SearchInboxThreadsRequest{Query: "invoice", From: "jane@example.com"})
+th := threads.Data[0]
+client.Inboxes.Threads.Update(inbox.Id, th.Id, &senddart.UpdateInboxThreadRequest{
+	Folder: senddart.InboxFolderArchive, Read: senddart.Bool(true), Assignee: senddart.Set("ops@yourdomain.com"),
+})
+client.Inboxes.Threads.AddLabels(inbox.Id, th.Id, &senddart.AddInboxThreadLabelsRequest{Labels: []string{label.Id}})
+client.Inboxes.Threads.SetLabels(inbox.Id, th.Id, &senddart.SetInboxThreadLabelsRequest{}) // clears
+client.Inboxes.Threads.RemoveLabel(inbox.Id, th.Id, label.Id)
+client.Inboxes.Threads.Remove(inbox.Id, th.Id) // to Trash; again from Trash deletes it
+
+emails, _ := client.Inboxes.Threads.ListEmails(inbox.Id, th.Id) // oldest first
+last := emails.Data[len(emails.Data)-1]
+client.Inboxes.Threads.ReplyWithOptions(ctx, inbox.Id, th.Id, last.Id,
+	&senddart.ReplyInboxThreadEmailRequest{Html: "<p>Thanks — we are on it.</p>"},
+	&senddart.RequestOptions{IdempotencyKey: "reply-" + last.Id})
+client.Inboxes.Threads.Forward(inbox.Id, th.Id, last.Id,
+	&senddart.ForwardInboxThreadEmailRequest{To: []string{"teammate@yourdomain.com"}})
+
+draft, _ := client.Inboxes.Drafts.Create(inbox.Id, &senddart.CreateInboxDraftRequest{
+	To: []string{"jane@example.com"}, Subject: "Following up", Html: "<p>Hi Jane</p>",
+})
+client.Inboxes.Drafts.Update(inbox.Id, draft.Id, &senddart.UpdateInboxDraftRequest{Subject: "Following up on your order"})
+client.Inboxes.Drafts.Send(inbox.Id, draft.Id) // {Id, InboxId, ThreadId}
+
+client.Inboxes.Agent.Update(inbox.Id, &senddart.UpdateInboxAgentRequest{
+	Instructions: "Answer billing questions politely.",
+	Actions:      []string{"draft_reply", "apply_label"},
+	Tone:         &senddart.InboxAgentTone{Length: 30, Register: 20}, // both values are sent
+})
+```
+
+Replies, forwards and draft sends need a full-access key and go through the
+normal send pipeline (quota, suppressions, delivery tracking). Inbox errors
+are `422 validation_error` / `404 not_found` with a machine `code` in
+`SendDartError.Body` (for example `receiving_choice_required` — set
+`CreateInboxRequest.Receiving`).
 
 ### Automations
 
@@ -301,10 +449,13 @@ client.Events.Send(&senddart.SendEventRequest{
 // Inspect execution
 runs, err := client.Automations.Runs(automation.Id, &senddart.ListParams{Limit: 25})
 client.Automations.RunsFiltered(automation.Id, &senddart.ListAutomationRunsRequest{
-	Status: []string{"failed"},
+	Status:       []string{"failed", "cancelled"},
+	CreatedAfter: "2026-11-01T00:00:00Z", // and CreatedBefore (ISO 8601)
 })
 client.Automations.GetRun(automation.Id, runs.Data[0].Id)
+client.Automations.CancelRun(automation.Id, runs.Data[0].Id) // Cancelled false when it had already finished
 client.Automations.Stop(automation.Id)
+client.Automations.Duplicate(automation.Id) // disabled copy of the whole graph
 
 // Build the graph with AI (the automation must be stopped first)
 client.Automations.CreateWithAi(automation.Id, &senddart.AutomationAiRequest{
@@ -315,6 +466,26 @@ client.Automations.CreateWithAi(automation.Id, &senddart.AutomationAiRequest{
 Editing an automation's `Domain`, `Trigger`, `TriggerConfig`, `Connections` or
 steps requires it to be **disabled** — call `Automations.Stop` first, or the
 API answers `422`.
+
+Turning an automation back on when contacts waited more than an hour while it
+was off answers `409 waiting_enrollments` and changes nothing. The error says
+how many are waiting and since when; repeat the update with `OnWaiting`:
+
+```go
+_, err := client.Automations.Update(id, &senddart.UpdateAutomationRequest{Status: "enabled"})
+var apiErr *senddart.SendDartError
+if errors.As(err, &apiErr) && apiErr.Name == "waiting_enrollments" {
+	fmt.Println(*apiErr.Waiting, "contacts waiting")
+	_, err = client.Automations.Update(id, &senddart.UpdateAutomationRequest{
+		Status:    "enabled",
+		OnWaiting: senddart.AutomationOnWaitingResume, // or AutomationOnWaitingSkip
+	})
+}
+```
+
+`Automations.List` rows also carry `Runs`, the automation's total run count,
+and a disabled automation that still has contacts mid-flow is listed with
+status `senddart.AutomationStatusDraining` (`"draining"`).
 
 ### Webhooks
 
@@ -330,8 +501,8 @@ hook, err := client.Webhooks.Create(&senddart.CreateWebhookRequest{
 // hook.SigningSecret is shown ONCE — store it now.
 ```
 
-`senddart.WebhookEvents` lists every valid event name; an unknown one is a
-`422`. Endpoints must be `https://` and resolve to a public address.
+`senddart.WebhookEvents` lists every valid event name (email, contact,
+domain, topic, suppression and inbox events); an unknown one is a `422`. Endpoints must be `https://` and resolve to a public address.
 `Webhooks.Test` returns HTTP 200 even when the delivery failed — check the
 result's `Ok` field, not the error return.
 
@@ -351,6 +522,15 @@ func handler(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
+Inspect and replay what an endpoint was sent:
+
+```go
+events, _ := client.Webhooks.ListEvents(hook.Id, &senddart.ListWebhookEventsRequest{Status: senddart.WebhookEventFailed})
+ev, _ := client.Webhooks.GetEvent(hook.Id, events.Data[0].Id) // with Payload
+client.Webhooks.ListEventAttempts(hook.Id, ev.Id)
+client.Webhooks.ReplayEvent(hook.Id, ev.Id) // one attempt now, same payload and id
+```
+
 `client.Webhooks.Verify(...)` is an equivalent method form. The timestamp
 freshness check defaults to 5 minutes; pass
 `&senddart.VerifyWebhookOptions{ToleranceSec: -1}` to skip it.
@@ -364,6 +544,21 @@ are item ids and are mutually exclusive. Responses are
 `{Object, HasMore, Data}` — there is no total and no next-cursor, so page by
 feeding the last `Data[].Id` back in as `After`. An unknown cursor returns an
 empty page, not an error.
+
+To walk a whole list, `senddart.ForEach` fetches page after page for any
+`ListWithContext` method that takes `*ListParams`:
+
+```go
+err := senddart.ForEach(ctx, &senddart.ListParams{Limit: 100},
+	client.Campaigns.ListWithContext,
+	func(c senddart.CampaignListItem) error {
+		fmt.Println(c.Id, c.Status)
+		return nil // or senddart.ErrStopPaging to stop early
+	})
+```
+
+It pages forward only and leaves your `ListParams` untouched. (Go 1.22, this
+module's minimum, has no range-over-func iterators, so it takes a callback.)
 
 Watch the default: some endpoints skip the 20-row default when you pass no
 pagination params at all, returning the whole collection in one page — but
@@ -393,9 +588,10 @@ a `400 invalid_idempotency_key`. Reusing a key with a different payload is a `40
 in flight is a `409` `concurrent_idempotent_requests`; once the original
 completes, its response is replayed.
 
-`POST /emails`, `POST /emails/batch`, and received-email reply/forward honour the header — i.e.
-`Emails.SendWithOptions`, `Batch.SendEmailsWithOptions`, `Emails.Receiving.ReplyWithOptions`, `Emails.Receiving.ForwardWithOptions`, and
-the deprecated `Batch.SendWithOptions`. Everywhere else it is ignored, so a retry creates a
+`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends and inbox sends honour the header — i.e.
+`Emails.SendWithOptions`, `Batch.SendEmailsWithOptions`, `Emails.Receiving.ReplyWithOptions`, `Emails.Receiving.ForwardWithOptions`,
+`Campaigns.TestWithOptions`, `Inboxes.Threads.ReplyWithOptions` / `ForwardWithOptions`, `Inboxes.Drafts.SendWithOptions`,
+and the deprecated `Batch.SendWithOptions`. Everywhere else it is ignored, so a retry creates a
 second resource; `Events.SendWithOptions` is deprecated for exactly that reason.
 De-duplicate on your side instead.
 
@@ -408,7 +604,9 @@ listings) are NOT subject to that cap, so paging a large list no longer risks a
 The client retries `429` and `503` up to `MaxRetries` times (default 2),
 honouring `Retry-After`, and never retries other 5xx, network errors, or
 timeouts. Partial/uncertain outcomes stop; generic 503 writes require a supported
-operation key. See **Recovery and tracking contracts** below.
+operation key. See **Recovery and tracking contracts** below. To throttle
+before the API does, read the rate-limit headers — see
+[Response headers and rate limits](#response-headers-and-rate-limits).
 
 ## Documentation
 

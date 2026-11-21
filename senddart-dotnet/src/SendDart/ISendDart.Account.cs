@@ -2,13 +2,21 @@ namespace SendDart;
 
 public partial interface ISendDart
 {
-    // ---- API keys (read-only by design) ----
+    // ---- Account ----
+
+    /// <summary>
+    /// The account this API key belongs to: id, email, effective plan (lapse-aware;
+    /// <c>StoredPlan</c> is the purchased one), status and timezone. Read scope.
+    /// GET /user
+    /// </summary>
+    Task<Account> AccountRetrieveAsync(CancellationToken cancellationToken = default);
+
+    // ---- API keys ----
     //
-    // Keys are minted, re-scoped and revoked in the SendDart dashboard, and
-    // only there: those routes accept a signed-in dashboard session, never an
-    // API key. This SDK therefore exposes listing and nothing else, so a leaked
-    // key cannot mint itself a replacement, widen its own permission or revoke
-    // the keys around it.
+    // Listing needs read scope. Creating, updating and revoking need a
+    // FULL-ACCESS key (or a dashboard session): a sending-only key is refused
+    // with 401 restricted_api_key, so a leaked sending key cannot mint itself
+    // a wider one.
 
     /// <summary>
     /// List API keys (non-secret display prefixes only; revoked keys excluded).
@@ -19,6 +27,27 @@ public partial interface ISendDart
     /// GET /api-keys
     /// </summary>
     Task<ListResponse<ApiKey>> ApiKeyListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Create a key. <see cref="ApiKeyCreated.Token"/> is the full secret,
+    /// returned only here. 429 <c>rate_limit_exceeded</c> / <c>max_active_keys</c>
+    /// over the create caps. POST /api-keys
+    /// </summary>
+    Task<ApiKeyCreated> ApiKeyCreateAsync(ApiKeyCreateOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>Rename a key or change its permission / domain restriction. PATCH /api-keys/:id</summary>
+    Task<ApiKey> ApiKeyUpdateAsync(string apiKeyId, ApiKeyUpdateOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>Revoke a key; it stops authenticating at once. DELETE /api-keys/:id</summary>
+    Task<RemovedResponse> ApiKeyDeleteAsync(string apiKeyId, CancellationToken cancellationToken = default);
+
+    // ---- Usage ----
+
+    /// <summary>
+    /// The account's usage meters and limits (transactional, marketing, team);
+    /// a null <c>Limit</c> means unlimited. Any key that can read. GET /usage
+    /// </summary>
+    Task<Usage> UsageRetrieveAsync(CancellationToken cancellationToken = default);
 
     // ---- Logs ----
 

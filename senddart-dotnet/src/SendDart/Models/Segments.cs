@@ -188,3 +188,61 @@ public class SegmentUpdateOptions
     [JsonPropertyName("filter")]
     public SegmentFilterOptions? Filter { get; set; }
 }
+
+/// <summary>
+/// Payload for moving contacts between segments (POST /segments/:id/move). Set
+/// exactly one of <see cref="ContactId"/> or <see cref="All"/>.
+/// </summary>
+public class SegmentMoveOptions
+{
+    /// <summary>The segment to move the contacts into. Required.</summary>
+    [JsonPropertyName("destination_id")]
+    public string DestinationId { get; set; } = null!;
+
+    /// <summary>Move just this contact.</summary>
+    [JsonPropertyName("contact_id")]
+    public string? ContactId { get; set; }
+
+    /// <summary>Move every contact the source segment resolves to.</summary>
+    [JsonPropertyName("all")]
+    public bool? All { get; set; }
+
+    /// <summary>Only count what would move; nothing changes.</summary>
+    [JsonPropertyName("preview")]
+    public bool? Preview { get; set; }
+
+    /// <summary>
+    /// The count a preview returned. If the source no longer resolves to exactly
+    /// this many contacts the move is a 409 and nothing changes.
+    /// </summary>
+    [JsonPropertyName("expected_count")]
+    public int? ExpectedCount { get; set; }
+}
+
+/// <summary>The outcome of a segment move (or its preview).</summary>
+public class SegmentMoveResult
+{
+    [JsonPropertyName("source_id")]
+    public string SourceId { get; set; } = null!;
+
+    [JsonPropertyName("destination_id")]
+    public string DestinationId { get; set; } = null!;
+
+    [JsonPropertyName("source_name")]
+    public string? SourceName { get; set; }
+
+    [JsonPropertyName("destination_name")]
+    public string? DestinationName { get; set; }
+
+    /// <summary>Contacts selected for the move.</summary>
+    [JsonPropertyName("count")]
+    public int Count { get; set; }
+
+    /// <summary>True when this was a preview (nothing moved).</summary>
+    [JsonPropertyName("preview")]
+    public bool Preview { get; set; }
+
+    /// <summary>Contacts actually moved (0 on a preview).</summary>
+    [JsonPropertyName("moved")]
+    public int Moved { get; set; }
+}

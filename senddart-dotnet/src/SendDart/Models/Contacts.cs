@@ -258,6 +258,75 @@ public class ContactImportUpload
     public long MaxBytes { get; set; }
 }
 
+/// <summary>
+/// A dry run of an uploaded contact CSV (POST /audiences/:id/contacts/import/preview).
+/// Nothing is written.
+/// </summary>
+public class ContactImportPreview
+{
+    [JsonPropertyName("object")]
+    public string Object { get; set; } = "contact_import_preview";
+
+    [JsonPropertyName("file_name")]
+    public string FileName { get; set; } = null!;
+
+    [JsonPropertyName("size_bytes")]
+    public long SizeBytes { get; set; }
+
+    /// <summary>Whether the first row was read as a header.</summary>
+    [JsonPropertyName("has_header")]
+    public bool HasHeader { get; set; }
+
+    /// <summary>The CSV's columns, in file order.</summary>
+    [JsonPropertyName("columns")]
+    public List<string> Columns { get; set; } = new();
+
+    /// <summary>Custom property keys the non-builtin columns map to.</summary>
+    [JsonPropertyName("property_keys")]
+    public List<string> PropertyKeys { get; set; } = new();
+
+    [JsonPropertyName("source_rows")]
+    public int SourceRows { get; set; }
+
+    [JsonPropertyName("valid_rows")]
+    public int ValidRows { get; set; }
+
+    [JsonPropertyName("unique_contacts")]
+    public int UniqueContacts { get; set; }
+
+    [JsonPropertyName("duplicate_rows")]
+    public int DuplicateRows { get; set; }
+
+    [JsonPropertyName("invalid_rows")]
+    public int InvalidRows { get; set; }
+
+    /// <summary>Contacts already in the audience (an import would update them).</summary>
+    [JsonPropertyName("existing_contacts")]
+    public int ExistingContacts { get; set; }
+
+    [JsonPropertyName("new_contacts")]
+    public int NewContacts { get; set; }
+
+    /// <summary>Up to 20 parsed rows, as they would be imported.</summary>
+    [JsonPropertyName("sample")]
+    public List<ContactInput> Sample { get; set; } = new();
+
+    [JsonPropertyName("warnings")]
+    public List<string> Warnings { get; set; } = new();
+
+    /// <summary>The cells of the file's first row.</summary>
+    [JsonPropertyName("header_row")]
+    public List<string> HeaderRow { get; set; } = new();
+
+    /// <summary>True when that row holds an address, so it is data rather than a header.</summary>
+    [JsonPropertyName("header_is_data")]
+    public bool HeaderIsData { get; set; }
+
+    /// <summary>What each header is read as: the mapping sent, else the automatic one.</summary>
+    [JsonPropertyName("mapping")]
+    public Dictionary<string, string> Mapping { get; set; } = new();
+}
+
 /// <summary>Options for listing contacts (limit ≤ 100).</summary>
 public class ContactListOptions : PaginationOptions
 {

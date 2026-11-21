@@ -15,15 +15,20 @@ class FakeTransport implements TransportInterface
     /** @var array<int, array{method: string, url: string, headers: array, body: ?string}> */
     public array $requests = [];
 
-    /** @var array<int, array{status: int, body: string}> */
+    /** @var array<int, array{status: int, body: string, headers: array}> */
     private array $queue = [];
 
-    /** Queue the next response (arrays are JSON-encoded; strings pass through raw). */
-    public function queue(int $status, array|string $body): void
+    /**
+     * Queue the next response (arrays are JSON-encoded; strings pass through
+     * raw). $headers is returned as the transport's 'headers' (a name => value
+     * map or raw "Name: value" lines).
+     */
+    public function queue(int $status, array|string $body, array $headers = []): void
     {
         $this->queue[] = [
             'status' => $status,
             'body' => is_string($body) ? $body : (string) json_encode($body),
+            'headers' => $headers,
         ];
     }
 
@@ -36,7 +41,7 @@ class FakeTransport implements TransportInterface
             'body' => $body,
         ];
         $next = array_shift($this->queue);
-        return $next ?? ['status' => 200, 'body' => '{}'];
+        return $next ?? ['status' => 200, 'body' => '{}', 'headers' => []];
     }
 
     /** The most recent recorded request. */

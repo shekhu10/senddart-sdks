@@ -1,9 +1,9 @@
-import type { SendDartError, Result, RequestOptions } from './types';
+import type { SendDartError, Result, RequestOptions, ResponseHeaders } from './types';
 
 export const DEFAULT_BASE_URL = 'https://www.senddart.com/api';
 
 /** Keep in sync with package.json "version". */
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 export const USER_AGENT = `senddart-node/${VERSION}`;
 
 /**
@@ -58,6 +58,19 @@ function retryAfterMs(header: string | null): number | null {
   const when = Date.parse(header);
   if (!Number.isNaN(when)) return Math.min(Math.max(0, when - Date.now()), 30_000);
   return null;
+}
+
+/**
+ * Copy a response's headers into a plain object with lower-cased names (the
+ * shape Resend's Node SDK returns). `null` when the response carries no
+ * readable headers (e.g. a hand-rolled `fetch` stub).
+ */
+function headersOf(res: Response): ResponseHeaders | null {
+  const h = (res as { headers?: Headers }).headers;
+  if (!h || typeof h.forEach !== 'function') return null;
+  const out: ResponseHeaders = {};
+  h.forEach((value, name) => { out[name.toLowerCase()] = value; });
+  return out;
 }
 
 /** Decode a response body as JSON, falling back to the raw text. */
@@ -123,7 +136,7 @@ export class HttpClient {
   }
 
   /** Issue the fetch with a timeout, retrying only 429/503 (Retry-After aware). */
-  private async send(path: string, init: RequestInit, raw = false): Promise<{status: number; ok: boolean; body: string | ArrayBuffer}> {
+  private async send(path: string, init: RequestInit, raw = false): Promise<{status: number; ok: boolean; body: string | ArrayBuffer; headers: ResponseHeaders | null}> {
     for (let attempt = 0; ; attempt++) {
       const signal = this.timeoutMs > 0 ? AbortSignal.timeout(this.timeoutMs) : undefined;
       const res = await this.fetchImpl(`${this.baseUrl}${path}`, { ...init, signal, redirect: 'manual' });
@@ -133,7 +146,7 @@ export class HttpClient {
       const key = (init.headers as Record<string, string>)['Idempotency-Key'];
       if (!RETRYABLE_STATUS.has(res.status) || attempt >= this.maxRetries
         || !retryAllowed(res.status, parseBody(String(body)), init.method!, path, key)) {
-        return { status: res.status, ok: res.ok, body };
+        return { status: res.status, ok: res.ok, body, headers: headersOf(res) };
       }
       const wait = retryAfterMs(res.headers.get('retry-after')) ?? Math.min(30_000, 500 * 2 ** attempt);
       await sleep(wait);
@@ -156,12 +169,12 @@ export class HttpClient {
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (err) {
-      return { data: null, error: { statusCode: 0, name: 'network_error', message: (err as Error).message } };
+      return { data: null, error: { statusCode: 0, name: 'network_error', message: (err as Error).message }, headers: null };
     }
 
     const parsed = parseBody(res.body as string);
-    if (!res.ok) return { data: null, error: toError(parsed, res.status) };
-    return { data: parsed as T, error: null };
+    if (!res.ok) return { data: null, error: toError(parsed, res.status), headers: res.headers };
+    return { data: parsed as T, error: null, headers: res.headers };
   }
 
   /**
@@ -178,12 +191,12 @@ export class HttpClient {
     try {
       res = await this.send(path, { method, headers });
     } catch (err) {
-      return { data: null, error: { statusCode: 0, name: 'network_error', message: (err as Error).message } };
+      return { data: null, error: { statusCode: 0, name: 'network_error', message: (err as Error).message }, headers: null };
     }
 
     const text = res.body as string;
-    if (!res.ok) return { data: null, error: toError(parseBody(text), res.status) };
-    return { data: text, error: null };
+    if (!res.ok) return { data: null, error: toError(parseBody(text), res.status), headers: res.headers };
+    return { data: text, error: null, headers: res.headers };
   }
 
   /**
@@ -202,10 +215,10 @@ export class HttpClient {
     try {
       res = await this.send(path, { method, headers }, true);
     } catch (err) {
-      return { data: null, error: { statusCode: 0, name: 'network_error', message: (err as Error).message } };
+      return { data: null, error: { statusCode: 0, name: 'network_error', message: (err as Error).message }, headers: null };
     }
 
-    if (!res.ok) return { data: null, error: toError(parseBody(res.body as string), res.status) };
-    return { data: res.body as ArrayBuffer, error: null };
+    if (!res.ok) return { data: null, error: toError(parseBody(res.body as string), res.status), headers: res.headers };
+    return { data: res.body as ArrayBuffer, error: null, headers: res.headers };
   }
 }

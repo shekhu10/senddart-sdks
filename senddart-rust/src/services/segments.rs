@@ -284,6 +284,77 @@ impl ListSegmentsParams {
     }
 }
 
+/// Options for `segments.move_contacts` (`POST /segments/:id/move`). Build
+/// with [`contact`](Self::contact) (one contact) or [`all`](Self::all) (every
+/// contact of the source) — the API needs exactly one of the two.
+#[derive(Debug, Clone, Serialize)]
+pub struct SegmentMoveOptions {
+    /// The segment to move into (same audience as the source).
+    pub destination_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+    /// `true` answers with the counts and moves nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<bool>,
+    /// Guard: the move fails with `409` unless it would move exactly this
+    /// many contacts (pass the `count` a preview returned).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_count: Option<u64>,
+}
+
+impl SegmentMoveOptions {
+    /// Move one contact.
+    pub fn contact(destination_id: impl Into<String>, contact_id: impl Into<String>) -> Self {
+        Self {
+            destination_id: destination_id.into(),
+            contact_id: Some(contact_id.into()),
+            all: None,
+            preview: None,
+            expected_count: None,
+        }
+    }
+
+    /// Move every contact of the source segment.
+    pub fn all(destination_id: impl Into<String>) -> Self {
+        Self {
+            destination_id: destination_id.into(),
+            contact_id: None,
+            all: Some(true),
+            preview: None,
+            expected_count: None,
+        }
+    }
+
+    pub fn with_preview(mut self, preview: bool) -> Self {
+        self.preview = Some(preview);
+        self
+    }
+
+    pub fn with_expected_count(mut self, expected_count: u64) -> Self {
+        self.expected_count = Some(expected_count);
+        self
+    }
+}
+
+/// Result of `segments.move_contacts`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SegmentMoveResult {
+    pub source_id: String,
+    pub destination_id: String,
+    pub source_name: Option<String>,
+    pub destination_name: Option<String>,
+    /// Contacts the move selects.
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub preview: bool,
+    /// Contacts actually moved (`0` on a preview).
+    #[serde(default)]
+    pub moved: u64,
+}
+
 /// `senddart.segments`.
 #[derive(Clone, Debug)]
 pub struct SegmentsSvc {
@@ -367,6 +438,23 @@ impl SegmentsSvc {
         let path = format!("/segments/{}", seg(segment_id));
         self.config
             .send(self.config.request(Method::DELETE, &path))
+            .await
+    }
+
+    /// Move one contact, or all of them, from this segment to another in the
+    /// same audience (npm `segments.move`; `move` is a Rust keyword). Errors:
+    /// `422 validation_error` for bad input or contacts the destination's
+    /// rules would not admit, `404`, `409` when the source changed or
+    /// `expected_count` does not match, `503 application_error` when busy.
+    /// `POST /segments/:id/move`
+    pub async fn move_contacts(
+        &self,
+        segment_id: &str,
+        options: SegmentMoveOptions,
+    ) -> Result<SegmentMoveResult> {
+        let path = format!("/segments/{}/move", seg(segment_id));
+        self.config
+            .send(self.config.request(Method::POST, &path).json(&options))
             .await
     }
 }

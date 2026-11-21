@@ -48,19 +48,44 @@ $mb->domains->verifyClaim('dom_1');
 check_same('domains.verifyClaim: method', 'POST', $t->last()['method']);
 check_same('domains.verifyClaim: path', '/domains/dom_1/claim/verify', $t->lastPath());
 
-// ---- one-click DNS ----
-$mb->domains->detectDns('dom_1');
-check_same('domains.detectDns: path', '/domains/dom_1/dns/detect', $t->lastPath());
+// ---- one-click DNS (deprecated: the API answers 410 dns_setup_disabled) ----
+// Each call still sends its request, and reports E_USER_DEPRECATED. Capture it
+// with a temporary handler so the notice is asserted, not printed.
+$deprecations = [];
+set_error_handler(static function (int $errno, string $errstr) use (&$deprecations): bool {
+    $deprecations[] = $errstr;
+    return true;
+}, E_USER_DEPRECATED);
+try {
+    $mb->domains->detectDns('dom_1');
+    check_same('domains.detectDns: path', '/domains/dom_1/dns/detect', $t->lastPath());
 
-$mb->domains->applyCloudflareDns('dom_1', ['token' => 'cf_token']);
-check_same('domains.applyCloudflareDns: path', '/domains/dom_1/dns/cloudflare', $t->lastPath());
-check_same('domains.applyCloudflareDns: body', ['token' => 'cf_token'], $t->lastJson());
+    $mb->domains->applyCloudflareDns('dom_1', ['token' => 'cf_token']);
+    check_same('domains.applyCloudflareDns: path', '/domains/dom_1/dns/cloudflare', $t->lastPath());
+    check_same('domains.applyCloudflareDns: body', ['token' => 'cf_token'], $t->lastJson());
 
-$mb->domains->applyGoDaddyDns('dom_1', ['key' => 'k', 'secret' => 's']);
-check_same('domains.applyGoDaddyDns: path', '/domains/dom_1/dns/godaddy', $t->lastPath());
+    $mb->domains->applyGoDaddyDns('dom_1', ['key' => 'k', 'secret' => 's']);
+    check_same('domains.applyGoDaddyDns: path', '/domains/dom_1/dns/godaddy', $t->lastPath());
 
-$mb->domains->applyNamecheapDns('dom_1', ['apiUser' => 'u', 'apiKey' => 'k']);
-check_same('domains.applyNamecheapDns: path', '/domains/dom_1/dns/namecheap', $t->lastPath());
+    $mb->domains->applyNamecheapDns('dom_1', ['apiUser' => 'u', 'apiKey' => 'k']);
+    check_same('domains.applyNamecheapDns: path', '/domains/dom_1/dns/namecheap', $t->lastPath());
+} finally {
+    restore_error_handler();
+}
+check_same('domains DNS methods: one deprecation each', 4, count($deprecations));
+foreach (['detectDns', 'applyCloudflareDns', 'applyGoDaddyDns', 'applyNamecheapDns'] as $i => $method) {
+    check("domains.$method: deprecation names the method", str_contains($deprecations[$i] ?? '', "Domains::$method()"));
+    check("domains.$method: deprecation explains the 410", str_contains($deprecations[$i] ?? '', '410 dns_setup_disabled'));
+}
+check('domains DNS methods: deprecation says removed in 2.0', str_contains($deprecations[0] ?? '', 'removed in 2.0'));
+foreach (['detectDns', 'applyCloudflareDns', 'applyGoDaddyDns', 'applyNamecheapDns'] as $method) {
+    $doc = (string) (new ReflectionMethod(\SendDart\Resources\Domains::class, $method))->getDocComment();
+    check("domains.$method: @deprecated docblock", str_contains($doc, '@deprecated'));
+}
+check('domains.recordsCsv: not deprecated', !str_contains(
+    (string) (new ReflectionMethod(\SendDart\Resources\Domains::class, 'recordsCsv'))->getDocComment(),
+    '@deprecated'
+));
 
 $mb->domains->remove('dom_1');
 check_same('domains.remove: method', 'DELETE', $t->last()['method']);

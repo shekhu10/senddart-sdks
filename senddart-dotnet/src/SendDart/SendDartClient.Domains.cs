@@ -51,9 +51,11 @@ public partial class SendDartClient
     public Task<DomainClaim> DomainVerifyClaimAsync(string domainId, CancellationToken cancellationToken = default)
         => RequestAsync<DomainClaim>(HttpMethod.Post, $"/domains/{E(domainId)}/claim/verify", null, null, cancellationToken);
 
+    [Obsolete("Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from DomainRetrieveAsync / DomainRetrieveRecordsCsvAsync at your DNS provider. This method will be removed in 2.0.")]
     public Task<DnsDetectionResult> DomainDetectDnsAsync(string domainId, CancellationToken cancellationToken = default)
         => RequestAsync<DnsDetectionResult>(HttpMethod.Get, $"/domains/{E(domainId)}/dns/detect", null, null, cancellationToken);
 
+    [Obsolete("Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from DomainRetrieveAsync / DomainRetrieveRecordsCsvAsync at your DNS provider. This method will be removed in 2.0.")]
     public Task<JsonElement> DomainApplyCloudflareDnsAsync(string domainId, string apiToken, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(apiToken);
@@ -61,6 +63,7 @@ public partial class SendDartClient
         return RequestAsync<JsonElement>(HttpMethod.Post, $"/domains/{E(domainId)}/dns/cloudflare", body, null, cancellationToken);
     }
 
+    [Obsolete("Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from DomainRetrieveAsync / DomainRetrieveRecordsCsvAsync at your DNS provider. This method will be removed in 2.0.")]
     public Task<JsonElement> DomainApplyGoDaddyDnsAsync(string domainId, string apiKey, string apiSecret, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(apiKey);
@@ -69,6 +72,7 @@ public partial class SendDartClient
         return RequestAsync<JsonElement>(HttpMethod.Post, $"/domains/{E(domainId)}/dns/godaddy", body, null, cancellationToken);
     }
 
+    [Obsolete("Automatic DNS setup was retired on 2026-10-15; the API now answers 410 dns_setup_disabled. Add the records from DomainRetrieveAsync / DomainRetrieveRecordsCsvAsync at your DNS provider. This method will be removed in 2.0.")]
     public Task<JsonElement> DomainApplyNamecheapDnsAsync(string domainId, NamecheapDnsCredentials credentials, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(credentials);

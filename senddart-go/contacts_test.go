@@ -357,3 +357,39 @@ func TestContactsBatchAudienceSendsNoDomain(t *testing.T) {
 		t.Fatalf("Batch: %v", err)
 	}
 }
+
+func TestContactsPreviewImport(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/audiences/aud_1/contacts/import/preview" {
+			t.Errorf("%s %s, want POST /audiences/aud_1/contacts/import/preview", r.Method, r.URL.Path)
+		}
+		assertAuth(t, r)
+		body := decodeBody(t, r)
+		if body["storage_key"] != "imports/k1.csv" || len(body) != 1 {
+			t.Errorf("body = %#v, want only storage_key", body)
+		}
+		w.Write([]byte(`{"object":"contact_import_preview","file_name":"list.csv","size_bytes":2048,` +
+			`"has_header":true,"columns":["email","first_name","plan"],"property_keys":["plan"],` +
+			`"source_rows":5,"valid_rows":4,"unique_contacts":3,"duplicate_rows":1,"invalid_rows":1,` +
+			`"existing_contacts":1,"new_contacts":2,"sample":[{"email":"a@b.com","first_name":"Ada",` +
+			`"properties":{"plan":"pro"}}],"warnings":["1 row will be skipped because the email is missing or invalid."]}`))
+	})
+
+	p, err := client.Contacts.PreviewImport(&PreviewContactImportRequest{AudienceId: "aud_1", StorageKey: "imports/k1.csv"})
+	if err != nil {
+		t.Fatalf("PreviewImport: %v", err)
+	}
+	if p.Object != "contact_import_preview" || p.FileName != "list.csv" || p.SizeBytes != 2048 || !p.HasHeader {
+		t.Errorf("preview = %+v", p)
+	}
+	if len(p.Columns) != 3 || len(p.PropertyKeys) != 1 || p.SourceRows != 5 || p.ValidRows != 4 ||
+		p.UniqueContacts != 3 || p.DuplicateRows != 1 || p.InvalidRows != 1 || p.ExistingContacts != 1 || p.NewContacts != 2 {
+		t.Errorf("counts = %+v", p)
+	}
+	if len(p.Sample) != 1 || p.Sample[0].Email != "a@b.com" || p.Sample[0].Properties["plan"] != "pro" {
+		t.Errorf("sample = %+v", p.Sample)
+	}
+	if len(p.Warnings) != 1 {
+		t.Errorf("warnings = %v", p.Warnings)
+	}
+}

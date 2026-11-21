@@ -761,4 +761,36 @@ pub struct ReceivedEmail {
     pub raw: Option<RawDownload>,
     pub raw_url: Option<String>,
     pub created_at: String,
+    /// The sender's display name from the From header; `None` when it
+    /// carried none.
+    #[serde(default)]
+    pub from_name: Option<String>,
+    /// Short body preview (list rows only).
+    #[serde(default)]
+    pub snippet: Option<String>,
+    /// Whether the message has been read (see `emails.receiving.update`).
+    #[serde(default)]
+    pub read: Option<bool>,
+    /// When the message was first read; `None` while unread.
+    #[serde(default)]
+    pub read_at: Option<String>,
+}
+
+/// Options for `emails.receiving.update` (`PATCH /emails/receiving/:id`).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct UpdateReceivedEmailOptions {
+    /// Mark the message read (`true`) or unread (`false`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read: Option<bool>,
+}
+
+impl UpdateReceivedEmailOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_read(mut self, read: bool) -> Self {
+        self.read = Some(read);
+        self
+    }
 }

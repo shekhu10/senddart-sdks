@@ -12,6 +12,16 @@ public class ObjectRef
     public string Id { get; set; } = null!;
 }
 
+/// <summary>
+/// A slim acknowledgement that also names the created resource:
+/// <c>{ object, id, name }</c> (campaign duplicate, campaign save-as-template).
+/// </summary>
+public class NamedObjectRef : ObjectRef
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+}
+
 /// <summary>A bare <c>{ id }</c> acknowledgement.</summary>
 public class IdResponse
 {

@@ -4,6 +4,7 @@ import com.senddart.ListParams;
 import com.senddart.SendDartResponse;
 import com.senddart.http.ApiClient;
 import com.senddart.http.Query;
+import com.senddart.requests.EmailMetricsParams;
 import com.senddart.requests.ForwardEmailRequest;
 import com.senddart.requests.ListEmailsParams;
 import com.senddart.requests.ListReceivedEmailsParams;
@@ -80,7 +81,9 @@ public final class Emails extends Resource {
     /**
      * List sent emails with optional server-side {@code campaign_id} /
      * {@code automation_id} / {@code source} / {@code domain_id} /
-     * {@code status} / {@code search} / {@code folder} filters —
+     * {@code status} / {@code search} / {@code folder} / {@code engagement} /
+     * {@code campaign_scope} / {@code created_after} / {@code created_before} /
+     * {@code statuses} / {@code api_key_id} / {@code query} filters —
      * {@code folder} is one of {@code outbox}, {@code sent},
      * {@code scheduled} or {@code failed}. {@code GET /emails}
      */
@@ -96,7 +99,14 @@ public final class Emails extends Resource {
              .add("domain_id", params.getDomainId())
              .add("status", params.getStatus())
              .add("search", params.getSearch())
-             .add("folder", params.getFolder());
+             .add("folder", params.getFolder())
+             .add("engagement", params.getEngagement())
+             .add("campaign_scope", params.getCampaignScope())
+             .add("created_after", params.getCreatedAfter())
+             .add("created_before", params.getCreatedBefore())
+             .add("statuses", params.getStatuses())
+             .add("api_key_id", params.getApiKeyId())
+             .add("query", params.getQuery());
         }
         return api.request("GET", "/emails" + q);
     }
@@ -111,6 +121,38 @@ public final class Emails extends Resource {
      */
     public SendDartResponse sources() {
         return api.request("GET", "/emails/sources");
+    }
+
+    /**
+     * Delivery metrics for the last 7 UTC days, as one total row.
+     * {@code GET /emails/metrics}
+     */
+    public SendDartResponse metrics() { return metrics(null); }
+
+    /**
+     * Delivery metrics for a window of UTC days, optionally split by
+     * {@code period} (day), {@code domain} and {@code campaign}. Answers
+     * {@code { object: 'list', start_date, end_date, dimensions, data }}; each
+     * row carries the dimension keys it was split by ({@code period},
+     * {@code domain_id}, {@code campaign_id}) and the counters {@code sent},
+     * {@code delivered}, {@code delivery_delayed}, {@code opened},
+     * {@code clicked}, {@code bounced}, {@code complained}, {@code failed}.
+     * {@code GET /emails/metrics}
+     */
+    public SendDartResponse metrics(EmailMetricsParams params) {
+        Query q = new Query();
+        if (params != null) params.applyTo(q);
+        return api.request("GET", "/emails/metrics" + q);
+    }
+
+    /**
+     * Create a public, read-only link to one sent email, valid for 48 hours.
+     * Creating a new link revokes the previous one, and the link is only in
+     * this response. Answers {@code { object: 'email_share', email_id, url,
+     * expires_at }}. Needs write scope. {@code POST /emails/:id/share}
+     */
+    public SendDartResponse share(String id) {
+        return api.request("POST", "/emails/" + enc(id) + "/share");
     }
 
     /** Retrieve a sent email and its events. {@code GET /emails/:id} */
@@ -156,8 +198,10 @@ public final class Emails extends Resource {
         }
 
         /**
-         * List received emails with an optional {@code received_for} filter
-         * (only messages received for that address). {@code GET /emails/receiving}
+         * List received emails with optional {@code received_for} (only
+         * messages received for that address), {@code search} / {@code query}
+         * and {@code created_after} / {@code created_before} filters.
+         * {@code GET /emails/receiving}
          */
         public SendDartResponse list(ListReceivedEmailsParams params) {
             Query q = new Query();
@@ -165,7 +209,11 @@ public final class Emails extends Resource {
                 q.add("limit", params.getLimit())
                  .add("after", params.getAfter())
                  .add("before", params.getBefore())
-                 .add("received_for", params.getReceivedFor());
+                 .add("received_for", params.getReceivedFor())
+                 .add("search", params.getSearch())
+                 .add("query", params.getQuery())
+                 .add("created_after", params.getCreatedAfter())
+                 .add("created_before", params.getCreatedBefore());
             }
             return api.request("GET", "/emails/receiving" + q);
         }
@@ -178,9 +226,22 @@ public final class Emails extends Resource {
             return api.request("GET", "/emails/receiving/addresses");
         }
 
-        /** Retrieve a received email. {@code GET /emails/receiving/:id} */
+        /**
+         * Retrieve a received email, incl. its read state ({@code read},
+         * {@code read_at}). {@code GET /emails/receiving/:id}
+         */
         public SendDartResponse get(String id) {
             return api.request("GET", "/emails/receiving/" + enc(id));
+        }
+
+        /**
+         * Mark a received email read ({@code true}) or unread ({@code false}).
+         * Answers the full received email with {@code read} and
+         * {@code read_at}. Needs write scope. {@code PATCH /emails/receiving/:id}
+         */
+        public SendDartResponse update(String id, boolean read) {
+            return api.request("PATCH", "/emails/receiving/" + enc(id),
+                    Collections.singletonMap("read", read));
         }
 
         /**

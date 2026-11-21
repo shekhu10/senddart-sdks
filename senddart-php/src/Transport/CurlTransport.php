@@ -42,7 +42,11 @@ class CurlTransport implements TransportInterface
 
             if (!in_array($response['status'], self::RETRYABLE, true) || $attempt >= $maxRetries
                 || !self::retryAllowed($method, $url, $headers, $response['status'], $response['body'])) {
-                return ['status' => $response['status'], 'body' => $response['body']];
+                return [
+                    'status' => $response['status'],
+                    'body' => $response['body'],
+                    'headers' => $response['headers'] ?? [],
+                ];
             }
 
             $this->sleepSeconds($this->backoffSeconds($response['retryAfter'], $attempt));
@@ -69,14 +73,17 @@ class CurlTransport implements TransportInterface
     }
 
     /**
-     * Execute a single HTTP request via curl, capturing the status, body, and the
-     * Retry-After response header (null when absent). Response headers are read via
-     * a header callback since curl otherwise returns only the body. Isolated behind
-     * a protected method so the retry loop above can be exercised without real I/O.
+     * Execute a single HTTP request via curl, capturing the status, body, the
+     * Retry-After response header (null when absent) and every response header
+     * (lower-cased name => value, repeats joined with ", "). Response headers are
+     * read via a header callback since curl otherwise returns only the body; the
+     * map restarts on each status line, so an interim `100 Continue` block is
+     * dropped. Isolated behind a protected method so the retry loop above can be
+     * exercised without real I/O.
      *
      * @param string[] $headers
      *
-     * @return array{status: int, body: string, retryAfter: ?string}
+     * @return array{status: int, body: string, retryAfter: ?string, headers?: array<string, string>}
      */
     protected function perform(string $method, string $url, array $headers, ?string $body): array
     {
@@ -86,16 +93,31 @@ class CurlTransport implements TransportInterface
         }
 
         $retryAfter = null;
+        $responseHeaders = [];
         curl_setopt_array($ch, [
             CURLOPT_CUSTOMREQUEST => $method,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPHEADER => $headers,
             CURLOPT_TIMEOUT => max(0, $this->timeoutSeconds),
             CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_HEADERFUNCTION => static function ($ch, string $header) use (&$retryAfter): int {
+            CURLOPT_HEADERFUNCTION => static function ($ch, string $header) use (&$retryAfter, &$responseHeaders): int {
+                if (strncasecmp($header, 'HTTP/', 5) === 0) {
+                    $retryAfter = null;
+                    $responseHeaders = [];
+                    return strlen($header);
+                }
                 $colon = strpos($header, ':');
-                if ($colon !== false && strcasecmp(substr($header, 0, $colon), 'Retry-After') === 0) {
-                    $retryAfter = trim(substr($header, $colon + 1));
+                if ($colon !== false) {
+                    $name = strtolower(trim(substr($header, 0, $colon)));
+                    $value = trim(substr($header, $colon + 1));
+                    if ($name === 'retry-after') {
+                        $retryAfter = $value;
+                    }
+                    if ($name !== '') {
+                        $responseHeaders[$name] = isset($responseHeaders[$name])
+                            ? $responseHeaders[$name] . ', ' . $value
+                            : $value;
+                    }
                 }
                 return strlen($header);
             },
@@ -114,7 +136,12 @@ class CurlTransport implements TransportInterface
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         curl_close($ch);
 
-        return ['status' => $status, 'body' => (string) $responseBody, 'retryAfter' => $retryAfter];
+        return [
+            'status' => $status,
+            'body' => (string) $responseBody,
+            'retryAfter' => $retryAfter,
+            'headers' => $responseHeaders,
+        ];
     }
 
     /**

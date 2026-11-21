@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace SendDart;
 
 public partial class SendDartClient
@@ -50,6 +52,68 @@ public partial class SendDartClient
     public Task<RemovedResponse> CampaignDeleteAsync(string campaignId, CancellationToken cancellationToken = default)
         => RequestAsync<RemovedResponse>(HttpMethod.Delete, $"/campaigns/{E(campaignId)}", null, null, cancellationToken);
 
+    public Task<ListResponse<CampaignRecipient>> CampaignListRecipientsAsync(string campaignId, CampaignListRecipientsOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var query = Query(
+            ("type", options?.Type),
+            ("limit", options?.Limit?.ToString(CultureInfo.InvariantCulture)),
+            ("after", options?.After));
+        return RequestAsync<ListResponse<CampaignRecipient>>(HttpMethod.Get, $"/campaigns/{E(campaignId)}/recipients" + query, null, null, cancellationToken);
+    }
+
+    public Task<ListResponse<CampaignLink>> CampaignListClickedLinksAsync(string campaignId, int? limit = null, CancellationToken cancellationToken = default)
+        => RequestAsync<ListResponse<CampaignLink>>(HttpMethod.Get, $"/campaigns/{E(campaignId)}/clicked-links"
+            + Query(("limit", limit?.ToString(CultureInfo.InvariantCulture))), null, null, cancellationToken);
+
+    public Task<NamedObjectRef> CampaignDuplicateAsync(string campaignId, CancellationToken cancellationToken = default)
+        => RequestAsync<NamedObjectRef>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/duplicate", null, null, cancellationToken);
+
+    public Task<CampaignTestSend> CampaignTestAsync(string campaignId, EmailAddressList to, string? idempotencyKey = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(to);
+        var body = new Dictionary<string, EmailAddressList> { ["to"] = to };
+        return RequestAsync<CampaignTestSend>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/test", body, idempotencyKey, cancellationToken);
+    }
+
+    public Task<NamedObjectRef> CampaignSaveAsTemplateAsync(string campaignId, CancellationToken cancellationToken = default)
+        => RequestAsync<NamedObjectRef>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/template", null, null, cancellationToken);
+
+    public Task<CampaignContinueResult> CampaignContinueSendingAsync(string campaignId, CancellationToken cancellationToken = default)
+        => RequestAsync<CampaignContinueResult>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/continue", null, null, cancellationToken);
+
+    public Task<CampaignBouncedContacts> CampaignRetrieveBouncedContactsAsync(string campaignId, CancellationToken cancellationToken = default)
+        => RequestAsync<CampaignBouncedContacts>(HttpMethod.Get, $"/campaigns/{E(campaignId)}/bounced-contacts", null, null, cancellationToken);
+
+    public Task<CampaignBouncedContactsRemoved> CampaignRemoveBouncedContactsAsync(string campaignId, string version, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(version);
+        var body = new Dictionary<string, string> { ["version"] = version };
+        return RequestAsync<CampaignBouncedContactsRemoved>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/bounced-contacts", body, null, cancellationToken);
+    }
+
+    public Task<CampaignBatches> CampaignRetrieveBatchesAsync(string campaignId, CancellationToken cancellationToken = default)
+        => RequestAsync<CampaignBatches>(HttpMethod.Get, $"/campaigns/{E(campaignId)}/batches", null, null, cancellationToken);
+
+    // ---- Campaign follow-ups ----
+
+    public Task<CampaignFollowupWriteResult> CampaignCreateFollowupAsync(string campaignId, CampaignFollowupCreateOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return RequestAsync<CampaignFollowupWriteResult>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/followups", options, null, cancellationToken);
+    }
+
+    public Task<CampaignFollowupDetail> CampaignRetrieveFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default)
+        => RequestAsync<CampaignFollowupDetail>(HttpMethod.Get, $"/campaigns/{E(campaignId)}/followups/{E(followupId)}", null, null, cancellationToken);
+
+    public Task<CampaignFollowupWriteResult> CampaignUpdateFollowupAsync(string campaignId, string followupId, CampaignFollowupUpdateOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return RequestAsync<CampaignFollowupWriteResult>(HttpMethod.Patch, $"/campaigns/{E(campaignId)}/followups/{E(followupId)}", options, null, cancellationToken);
+    }
+
+    public Task<CampaignFollowupCanceled> CampaignDeleteFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default)
+        => RequestAsync<CampaignFollowupCanceled>(HttpMethod.Delete, $"/campaigns/{E(campaignId)}/followups/{E(followupId)}", null, null, cancellationToken);
+
     // ---- Segments ----
 
     public Task<Segment> SegmentCreateAsync(SegmentCreateOptions options, CancellationToken cancellationToken = default)
@@ -83,6 +147,12 @@ public partial class SendDartClient
 
     public Task<RemovedResponse> SegmentDeleteAsync(string segmentId, CancellationToken cancellationToken = default)
         => RequestAsync<RemovedResponse>(HttpMethod.Delete, $"/segments/{E(segmentId)}", null, null, cancellationToken);
+
+    public Task<SegmentMoveResult> SegmentMoveAsync(string segmentId, SegmentMoveOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return RequestAsync<SegmentMoveResult>(HttpMethod.Post, $"/segments/{E(segmentId)}/move", options, null, cancellationToken);
+    }
 
     // ---- Topics ----
 
@@ -128,6 +198,17 @@ public partial class SendDartClient
 
     public Task<ListResponse<TemplateListItem>> TemplateListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default)
         => RequestAsync<ListResponse<TemplateListItem>>(HttpMethod.Get, "/templates" + Paginate(pagination), null, null, cancellationToken);
+
+    public Task<ListResponse<TemplateListItem>> TemplateListAsync(TemplateListOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var query = Query(
+            ("limit", options.Limit?.ToString(CultureInfo.InvariantCulture)),
+            ("after", options.After),
+            ("before", options.Before),
+            ("folder_id", options.FolderId));
+        return RequestAsync<ListResponse<TemplateListItem>>(HttpMethod.Get, "/templates" + query, null, null, cancellationToken);
+    }
 
     public Task<ObjectRef> TemplateUpdateAsync(string templateId, TemplateUpdateOptions options, CancellationToken cancellationToken = default)
     {

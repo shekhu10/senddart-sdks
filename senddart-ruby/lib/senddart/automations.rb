@@ -22,7 +22,9 @@ module SendDart
         Client.request(:get, "/automations/#{Client.path_escape(automation_id)}")
       end
 
-      # GET /automations
+      # GET /automations — list rows also carry "runs" (the automation's run
+      # count); a single get does not. "status" may also read "draining"
+      # (being switched off while in-flight runs finish).
       def list(params = {})
         Client.request(:get, "/automations", query: Client.pagination(params))
       end
@@ -30,6 +32,13 @@ module SendDart
       # PATCH /automations/:id — params: { name:, status: "enabled"|"disabled", ... }
       # `trigger_config` ({ at:, timezone: }) updates the "senddart:schedule"
       # trigger's schedule (only valid on automations with that trigger).
+      #
+      # Enabling an automation whose contacts have been waiting more than an
+      # hour answers 409 `waiting_enrollments` (not retried) — the error's
+      # #waiting / #oldest say how many and since when. Repeat the call with
+      # `on_waiting:` "resume" (run their next step now) or "skip_waiting"
+      # (skip them; enable for new contacts only):
+      #   Automations.update(id, { status: "enabled", on_waiting: "resume" })
       def update(automation_id, params)
         Client.request(:patch, "/automations/#{Client.path_escape(automation_id)}", body: params)
       end
@@ -72,18 +81,32 @@ module SendDart
       end
 
       # List an automation's runs. `status` filters to specific run statuses
-      # ("running", "completed", "failed", "skipped") and accepts an Array or a
-      # comma-separated String. GET /automations/:id/runs
+      # ("running", "completed", "failed", "skipped", "cancelled",
+      # "quota_exceeded") and accepts an Array or a comma-separated String;
+      # `created_after` / `created_before` (ISO 8601) bound the window. A bad
+      # status or date is a 422. GET /automations/:id/runs
       def runs(automation_id, params = {})
-        query = Client.pagination(params)
-        status = Client.opt(params, :status)
-        query[:status] = status.is_a?(Array) ? status.join(",") : status unless status.nil?
+        query = Client.pagination(params).merge(
+          Client.list_filters(params, :status, :created_after, :created_before)
+        )
         Client.request(:get, "/automations/#{Client.path_escape(automation_id)}/runs", query: query)
       end
 
       # Retrieve a single run with its step trace. GET /automations/:id/runs/:run_id
       def get_run(automation_id, run_id)
         Client.request(:get, "/automations/#{Client.path_escape(automation_id)}/runs/#{Client.path_escape(run_id)}")
+      end
+
+      # Stop one running run; the contact leaves the flow at the step it was
+      # on. Returns { "object" => "automation_run", "id", "automation_id",
+      # "status", "cancelled" } — "cancelled", or the run's own status with
+      # "cancelled" => false when it had already finished.
+      # POST /automations/:id/runs/:run_id/cancel
+      def cancel_run(automation_id, run_id)
+        Client.request(
+          :post,
+          "/automations/#{Client.path_escape(automation_id)}/runs/#{Client.path_escape(run_id)}/cancel"
+        )
       end
 
       # Stop an automation — no new runs; in-progress runs finish. POST /automations/:id/stop
@@ -94,6 +117,12 @@ module SendDart
       # DELETE /automations/:id
       def delete(automation_id)
         Client.request(:delete, "/automations/#{Client.path_escape(automation_id)}")
+      end
+
+      # Copy an automation with its steps. The copy starts `disabled`.
+      # POST /automations/:id/duplicate — returns the full new automation.
+      def duplicate(automation_id)
+        Client.request(:post, "/automations/#{Client.path_escape(automation_id)}/duplicate")
       end
     end
   end

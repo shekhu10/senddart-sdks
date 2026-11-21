@@ -1,6 +1,6 @@
 'use strict';
 
-const { parseJson, clean, withPagination, pagination } = require('../helpers');
+const { CliError, parseJson, clean, toInt, withPagination, pagination } = require('../helpers');
 
 function register({ group, leaf, act }) {
   const segments = group('segments', 'Manage contact segments (scoped to a sending domain)');
@@ -41,6 +41,25 @@ function register({ group, leaf, act }) {
       .option('--filter <json>', 'new filter as JSON'),
     ({ client, opts, args: [id] }) =>
       client.segments.update(id, clean({ name: opts.name, filter: parseJson(opts.filter, '--filter') })),
+  );
+
+  act(
+    leaf(segments, 'move <id>', 'Move one contact (--contact-id) or all (--all) to another segment of the same audience')
+      .requiredOption('--destination-id <id>', 'the segment to move contacts into')
+      .option('--contact-id <id>', 'move this one contact')
+      .option('--all', 'move every contact in the segment')
+      .option('--preview', 'count and check only; nothing moves')
+      .option('--expected-count <n>', 'fail (409) unless the source still holds exactly this many contacts'),
+    ({ client, opts, args: [id] }) => {
+      if (!!opts.contactId === !!opts.all) throw new CliError('Pass exactly one of --contact-id or --all.');
+      return client.segments.move(id, clean({
+        destination_id: opts.destinationId,
+        contact_id: opts.contactId,
+        all: opts.all,
+        preview: opts.preview,
+        expected_count: toInt(opts.expectedCount, '--expected-count'),
+      }));
+    },
   );
 
   act(leaf(segments, 'delete <id>', 'Delete a segment'), ({ client, args: [id] }) =>

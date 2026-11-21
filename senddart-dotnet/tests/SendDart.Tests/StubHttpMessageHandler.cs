@@ -26,6 +26,9 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
     /// </summary>
     public Queue<(HttpStatusCode Status, string Body, string? RetryAfter)> ScriptedResponses { get; } = new();
 
+    /// <summary>Extra headers set on every response (e.g. <c>RateLimit-Remaining</c>).</summary>
+    public Dictionary<string, string> ResponseHeaders { get; } = new();
+
     public HttpRequestMessage LastRequest => Requests[^1];
 
     public string? LastRequestBody => RequestBodies[^1];
@@ -50,6 +53,10 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
             Content = new StringContent(body, Encoding.UTF8, "application/json"),
             RequestMessage = request,
         };
+        foreach (var (name, value) in ResponseHeaders)
+        {
+            response.Headers.TryAddWithoutValidation(name, value);
+        }
         if (retryAfter is not null)
         {
             response.Headers.TryAddWithoutValidation("Retry-After", retryAfter);

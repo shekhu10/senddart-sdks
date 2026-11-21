@@ -45,6 +45,20 @@ class TestEmails(RecordingTestCase):
         senddart.Emails.list({"campaign_id": "cmp_1", "domain_id": "dom_1"})
         self.assertCall("GET", "/emails?campaign_id=cmp_1&domain_id=dom_1")
 
+    def test_list_with_engagement_scope_and_date_range(self):
+        senddart.Emails.list({
+            "engagement": "opened",
+            "campaign_scope": "direct",
+            "created_after": "2026-01-01T00:00:00Z",
+            "created_before": "2026-01-31T00:00:00Z",
+            "after": "em_9",
+        })
+        self.assertCall(
+            "GET",
+            "/emails?after=em_9&engagement=opened&campaign_scope=direct"
+            "&created_after=2026-01-01T00%3A00%3A00Z&created_before=2026-01-31T00%3A00%3A00Z",
+        )
+
     def test_sources(self):
         senddart.Emails.sources()
         self.assertCall("GET", "/emails/sources")
@@ -94,6 +108,15 @@ class TestReceiving(RecordingTestCase):
     def test_get(self):
         senddart.Emails.Receiving.get("rcv_1")
         self.assertCall("GET", "/emails/receiving/rcv_1")
+
+    def test_update_read_state(self):
+        self.response = {"object": "received_email", "id": "rcv_1", "read": True,
+                         "read_at": "2026-11-21T10:00:00Z"}
+        result = senddart.Emails.Receiving.update("rcv_1", {"read": True})
+        self.assertCall("PATCH", "/emails/receiving/rcv_1", {"read": True})
+        self.assertTrue(result["read"])
+        senddart.Emails.Receiving.update("rcv_1", {"read": False})
+        self.assertCall("PATCH", "/emails/receiving/rcv_1", {"read": False})
 
     def test_addresses(self):
         senddart.Emails.Receiving.list_addresses()

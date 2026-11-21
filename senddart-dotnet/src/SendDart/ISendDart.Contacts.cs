@@ -102,6 +102,30 @@ public partial interface ISendDart
     Task<ImportContactsResponse> ContactImportStorageKeyAsync(string audienceId, string storageKey, string? onConflict = null, bool? createProperties = null, string? segmentId = null, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Dry-run a CSV uploaded via <see cref="ContactImportCreateUploadAsync"/>:
+    /// column mapping, row counts, how many contacts are new vs existing, up to
+    /// 20 sample rows and warnings. Read-only — nothing is written; import it
+    /// afterwards with <see cref="ContactImportStorageKeyAsync"/>.
+    /// POST /audiences/:id/contacts/import/preview
+    /// </summary>
+    Task<ContactImportPreview> ContactImportPreviewAsync(string audienceId, string storageKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <see cref="ContactImportPreviewAsync(string, string, CancellationToken)"/>
+    /// with a header <paramref name="mapping"/> (CSV header → <c>email</c>,
+    /// <c>first_name</c>, <c>last_name</c>, <c>unsubscribed</c>, <c>ignore</c>
+    /// or a property key), echoed back in <c>Mapping</c>.
+    /// POST /audiences/:id/contacts/import/preview
+    /// </summary>
+    Task<ContactImportPreview> ContactImportPreviewAsync(string audienceId, string storageKey, IDictionary<string, string>? mapping, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Import inline CSV or an uploaded file with every option, including a
+    /// header <c>Mapping</c>. POST /audiences/:id/contacts/import
+    /// </summary>
+    Task<ImportContactsResponse> ContactImportAsync(string audienceId, ContactImportOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Update a contact. On the flat API, set <c>options.Domain</c> when
     /// <c>options.Id</c> is an EMAIL (disambiguates across pools).
     /// PATCH /contacts/:id | PATCH /audiences/:id/contacts/:id

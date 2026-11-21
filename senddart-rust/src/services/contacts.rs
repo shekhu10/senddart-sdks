@@ -5,6 +5,7 @@
 //! the path. Also covers bulk/batch/CSV imports, segment membership, and
 //! per-contact topic subscriptions. Types live in [`super::contact_types`].
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use reqwest::Method;
@@ -12,10 +13,10 @@ use serde_json::json;
 
 use crate::client::{page_query, seg, Config};
 use crate::services::contact_types::{
-    Contact, ContactImportUpload, ContactInput, ContactLookup, ContactSegmentRef, ContactTopics,
-    CreateContactOptions, DeletedContactResponse, ImportContactsResponse, ImportCsvOptions,
-    ListContactsParams, OnConflict, RemovedFromSegmentResponse, UpdateContactOptions,
-    UpdateContactTopicsOptions,
+    Contact, ContactImportPreview, ContactImportUpload, ContactInput, ContactLookup,
+    ContactSegmentRef, ContactTopics, CreateContactOptions, DeletedContactResponse,
+    ImportContactsResponse, ImportCsvOptions, ListContactsParams, OnConflict,
+    RemovedFromSegmentResponse, UpdateContactOptions, UpdateContactTopicsOptions,
 };
 use crate::types::{Error, IdResponse, ListResponse, ObjectAck, PaginationParams, Result};
 
@@ -196,6 +197,48 @@ impl ContactsSvc {
             .await
     }
 
+    /// Preview what importing an uploaded CSV would do — columns, counts of
+    /// valid / duplicate / invalid rows, new vs existing contacts, and up to
+    /// 20 parsed rows — without writing anything. Pass the `storage_key` from
+    /// [`create_import_upload`](Self::create_import_upload) after the PUT.
+    /// `POST /audiences/:id/contacts/import/preview`
+    pub async fn preview_import(
+        &self,
+        audience_id: &str,
+        storage_key: &str,
+    ) -> Result<ContactImportPreview> {
+        self.preview_import_inner(audience_id, storage_key, None)
+            .await
+    }
+
+    /// Like [`preview_import`](Self::preview_import), reading the columns
+    /// with your own header `mapping` (as on [`ImportCsvOptions::with_mapping`]).
+    pub async fn preview_import_with_mapping(
+        &self,
+        audience_id: &str,
+        storage_key: &str,
+        mapping: HashMap<String, String>,
+    ) -> Result<ContactImportPreview> {
+        self.preview_import_inner(audience_id, storage_key, Some(mapping))
+            .await
+    }
+
+    async fn preview_import_inner(
+        &self,
+        audience_id: &str,
+        storage_key: &str,
+        mapping: Option<HashMap<String, String>>,
+    ) -> Result<ContactImportPreview> {
+        let path = format!("/audiences/{}/contacts/import/preview", seg(audience_id));
+        let mut body = json!({ "storage_key": storage_key });
+        if let Some(mapping) = mapping {
+            body["mapping"] = json!(mapping);
+        }
+        self.config
+            .send(self.config.request(Method::POST, &path).json(&body))
+            .await
+    }
+
     /// Shared transport for both CSV import modes: the query string carries
     /// `on_conflict` / `create_properties` / `segment_id`.
     async fn import_body(
@@ -205,6 +248,10 @@ impl ContactsSvc {
         options: &ImportCsvOptions,
     ) -> Result<ImportContactsResponse> {
         let path = format!("/audiences/{}/contacts/import", seg(audience_id));
+        let mut body = body;
+        if let Some(mapping) = &options.mapping {
+            body["mapping"] = json!(mapping);
+        }
         let mut query: Vec<(&str, String)> = Vec::new();
         if let Some(oc) = options.on_conflict {
             query.push(("on_conflict", oc.as_str().to_owned()));

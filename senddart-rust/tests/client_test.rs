@@ -819,10 +819,8 @@ async fn template_variables_carry_only_the_declaration() {
     handle.join().unwrap();
 }
 
-/// `api_keys` is read-only: key create / re-scope / revoke are dashboard-only,
-/// so `list` is the whole surface. Absence of the write methods is a
-/// compile-time guarantee, asserted by the `compile_fail` doctest on
-/// `ApiKeysSvc` (`cargo test --doc`) — it cannot be checked at runtime here.
+/// `api_keys.list` reads prefixes and scoping. Create / update / revoke (a
+/// full-access key only) are covered in `tests/phase2_test.rs`.
 #[tokio::test]
 async fn api_key_list_reads_prefixes_and_scoping() {
     let (base_url, handle) = spawn_stub(

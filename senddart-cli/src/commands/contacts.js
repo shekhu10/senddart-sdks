@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { CliError, parseJson, clean, withPagination, pagination } = require('../helpers');
 
+/** Help for `--mapping` on `contacts import` and `contacts import-preview`. */
+const MAPPING_HELP = 'column mapping as JSON: {"<CSV header>": "email" | "first_name" | "last_name" | "unsubscribed" | "ignore" | "<property key>"}; one column must map to email';
+
 /**
  * A contact lives either in a sending domain's pool (`--domain`, the
  * domain-first default) or in a plain audience (`--audience-id`, the nested
@@ -181,7 +184,8 @@ function register({ group, leaf, act }) {
       .option('--file-name <name>', 'name recorded for the archived source file (inline --csv mode)')
       .option('--segment-id <id>', 'also add every imported email to this segment (must belong to the audience)')
       .option('--on-conflict <mode>', "how to resolve an existing email: 'upsert' (default) or 'skip'")
-      .option('--no-create-properties', 'strict mode: keep only columns matching a registered property'),
+      .option('--no-create-properties', 'strict mode: keep only columns matching a registered property')
+      .option('--mapping <json>', MAPPING_HELP),
     ({ client, opts, args: [audienceId] }) => {
       if (opts.csv && opts.storageKey) {
         throw new CliError('Provide only one of --csv or --storage-key.');
@@ -199,6 +203,7 @@ function register({ group, leaf, act }) {
         audienceId, csv, storage_key: opts.storageKey, file_name: opts.fileName,
         segment_id: opts.segmentId, on_conflict: opts.onConflict,
         create_properties: opts.createProperties === false ? false : undefined,
+        mapping: parseJson(opts.mapping, '--mapping'),
       }));
     },
   );
@@ -221,6 +226,19 @@ function register({ group, leaf, act }) {
         size: stat.size,
       });
     },
+  );
+
+  act(
+    leaf(
+      contacts,
+      'import-preview <audienceId>',
+      'Validate an uploaded CSV and preview the import (nothing is written)',
+    ).requiredOption('--storage-key <key>', 'the storage_key from `contacts import-upload`, after the PUT')
+      .option('--mapping <json>', MAPPING_HELP),
+    ({ client, opts, args: [audienceId] }) =>
+      client.contacts.previewImport(clean({
+        audienceId, storage_key: opts.storageKey, mapping: parseJson(opts.mapping, '--mapping'),
+      })),
   );
 }
 

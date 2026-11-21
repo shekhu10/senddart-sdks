@@ -16,6 +16,7 @@ module SendDart
       get: Net::HTTP::Get,
       post: Net::HTTP::Post,
       patch: Net::HTTP::Patch,
+      put: Net::HTTP::Put,
       delete: Net::HTTP::Delete
     }.freeze
 
@@ -36,10 +37,17 @@ module SendDart
     # the server be the authority.
     IDEMPOTENCY_KEY_MAX_LENGTH = 255
 
+    # Thread.current key behind SendDart.last_response. Thread.current[] is
+    # fiber-local, so concurrent threads (and fibers) never see each other's.
+    LAST_RESPONSE_KEY = :senddart_last_response
+
     # Perform an API request and return the parsed JSON body (a Hash/Array),
     # or the raw body String when `raw: true` (binary download endpoints).
     # Raises SendDart::Error on any non-2xx response.
     def request(verb, path, body: nil, query: nil, options: {}, raw: false)
+      # Cleared first, so a call that fails without a response (missing key,
+      # network error) never leaves an older call's headers behind.
+      Thread.current[LAST_RESPONSE_KEY] = nil
       key = SendDart.api_key
       if key.nil? || key.to_s.strip.empty?
         raise SendDart::Error.new(
@@ -54,7 +62,16 @@ module SendDart
       end
 
       req = build_request(verb, uri, body, options, key)
-      handle_response(deliver_with_retries(req, uri), raw: raw)
+      resp = deliver_with_retries(req, uri)
+      handle_response(resp, raw: raw, response: record_response(resp))
+    end
+
+    # Snapshot the final attempt's status + headers as a SendDart::Response
+    # and publish it as SendDart.last_response for the current thread.
+    def record_response(resp)
+      response = Response.from_http(resp)
+      Thread.current[LAST_RESPONSE_KEY] = response
+      response
     end
 
     # The single request chokepoint: both the JSON and raw/binary paths funnel
@@ -166,7 +183,7 @@ module SendDart
       end
     end
 
-    def handle_response(resp, raw: false)
+    def handle_response(resp, raw: false, response: nil)
       code = resp.code.to_i
       body = resp.body
 
@@ -193,7 +210,8 @@ module SendDart
           parsed["message"] || "Request failed with status #{code}",
           status_code: code,
           error_name: parsed["name"] || "application_error",
-          body: parsed
+          body: parsed,
+          response: response
         )
       end
     end
@@ -249,6 +267,13 @@ module SendDart
         v = opt(params, k)
         q[k] = v unless v.nil?
       end
+    end
+
+    # Like `filters`, for list endpoints that take comma lists: an Array value
+    # is sent comma-separated (`statuses`, `dimensions`, `from`...) instead
+    # of as a repeated key.
+    def list_filters(params, *keys)
+      filters(params, *keys).transform_values { |v| v.is_a?(Array) ? v.join(",") : v }
     end
 
     # Domain-first guard: several resources require the sending domain.

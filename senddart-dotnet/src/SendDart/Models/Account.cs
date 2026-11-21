@@ -3,6 +3,48 @@ using System.Text.Json.Serialization;
 
 namespace SendDart;
 
+// ---- Account ----
+
+/// <summary>The account an API key belongs to (GET /user).</summary>
+public class Account
+{
+    [JsonPropertyName("id")]
+    public long Id { get; set; }
+
+    [JsonPropertyName("email")]
+    public string Email { get; set; } = null!;
+
+    /// <summary>
+    /// The plan limits are enforced against right now — lapse-aware, so an
+    /// expired paid plan reads as the free plan here.
+    /// </summary>
+    [JsonPropertyName("plan")]
+    public string Plan { get; set; } = null!;
+
+    /// <summary>The plan as purchased/stored, regardless of expiry.</summary>
+    [JsonPropertyName("stored_plan")]
+    public string? StoredPlan { get; set; }
+
+    /// <summary>When the paid plan lapses; null for no expiry.</summary>
+    [JsonPropertyName("plan_expires_at")]
+    public string? PlanExpiresAt { get; set; }
+
+    /// <summary><c>active</c> | <c>suspended</c> | <c>closed</c>.</summary>
+    [JsonPropertyName("account_status")]
+    public string? AccountStatus { get; set; }
+
+    /// <summary>IANA timezone, e.g. <c>Europe/Berlin</c>; null when unset.</summary>
+    [JsonPropertyName("timezone_name")]
+    public string? TimezoneName { get; set; }
+
+    /// <summary>The stored UTC offset of the account's timezone; null when unset.</summary>
+    [JsonPropertyName("timezone_offset")]
+    public int? TimezoneOffset { get; set; }
+
+    [JsonPropertyName("created_at")]
+    public string CreatedAt { get; set; } = null!;
+}
+
 // ---- API keys ----
 
 /// <summary>An API key as returned by ApiKeyListAsync (GET /api-keys).</summary>
@@ -23,7 +65,7 @@ public class ApiKey
     /// Non-secret display prefix of the key — its first 8 characters, e.g.
     /// <c>mb_ab12</c>; null for legacy keys with no stored prefix. (There is no
     /// <c>mb_live_</c> prefix — every key starts with <c>mb_</c>.) The full
-    /// secret is shown once, in the dashboard, at the moment the key is created.
+    /// secret is returned once, by <c>ApiKeyCreateAsync</c> (<see cref="ApiKeyCreated.Token"/>).
     /// </summary>
     [JsonPropertyName("token")]
     public string? Token { get; set; }
@@ -46,11 +88,15 @@ public class ApiKey
     /// <summary>Last time the key authenticated a request; null if never used.</summary>
     [JsonPropertyName("last_used_at")]
     public string? LastUsedAt { get; set; }
-}
 
-// There are deliberately no create/update option types here: minting,
-// re-scoping and revoking a key happen in the SendDart dashboard, under a
-// signed-in session, so no key can change its own standing or anyone else's.
+    /// <summary>Requests this key has authenticated since usage counting began.</summary>
+    [JsonPropertyName("total_uses")]
+    public long TotalUses { get; set; }
+
+    /// <summary>Email of the teammate who created the key; null when not recorded.</summary>
+    [JsonPropertyName("created_by")]
+    public string? CreatedBy { get; set; }
+}
 
 // ---- Logs ----
 

@@ -108,6 +108,20 @@ class EmailsTest < Minitest::Test
     assert_request :get, "/emails?q=acme"
   end
 
+  def test_list_forwards_engagement_scope_and_created_range
+    SendDart::Emails.list({
+                            limit: 50,
+                            engagement: "opened",
+                            campaign_scope: "direct",
+                            created_after: "2026-01-01T00:00:00Z",
+                            created_before: "2026-01-31T00:00:00Z",
+                            after: "em_9"
+                          })
+    assert_request :get,
+                   "/emails?limit=50&after=em_9&engagement=opened&campaign_scope=direct" \
+                   "&created_after=2026-01-01T00%3A00%3A00Z&created_before=2026-01-31T00%3A00%3A00Z"
+  end
+
   def test_list_omits_filters_that_were_not_supplied
     SendDart::Emails.list({ status: "bounced" })
     assert_request :get, "/emails?status=bounced"
@@ -169,6 +183,19 @@ class EmailsTest < Minitest::Test
 
     SendDart::Emails::Receiving.delete("recv_1")
     assert_request :delete, "/emails/receiving/recv_1"
+  end
+
+  def test_receiving_update_marks_read_and_decodes_read_state
+    stub_response!(200, { "object" => "received_email", "id" => "recv_1", "read" => true,
+                          "read_at" => "2026-11-21T10:00:00Z", "from_name" => "Ada", "snippet" => "Hi" })
+    out = SendDart::Emails::Receiving.update("recv_1", { read: true })
+    assert_request :patch, "/emails/receiving/recv_1"
+    assert_equal({ "read" => true }, last_body)
+    assert_equal true, out["read"]
+    assert_equal "2026-11-21T10:00:00Z", out["read_at"]
+
+    SendDart::Emails::Receiving.update("recv_1", { read: false })
+    assert_equal({ "read" => false }, last_body)
   end
 
   def test_receiving_raw_downloads_return_body_string_unparsed

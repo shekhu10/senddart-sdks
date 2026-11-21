@@ -88,7 +88,7 @@ public final class DefaultHttpTransport implements HttpTransport {
             int status = res.statusCode();
 
             if (!isRetryable(status) || attempt >= maxRetries || !retryAllowed(method, url, headers, status, res.body())) {
-                return new HttpResult(status, res.body());
+                return new HttpResult(status, res.body(), flatten(res.headers().map()));
             }
 
             long wait = waitMs(res.headers().firstValue("Retry-After").orElse(null), attempt);
@@ -96,6 +96,17 @@ public final class DefaultHttpTransport implements HttpTransport {
                 Thread.sleep(wait);
             }
         }
+    }
+
+    /** One value per header name; a repeated header is joined with {@code ", "}. */
+    private static Map<String, String> flatten(Map<String, java.util.List<String>> raw) {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, java.util.List<String>> e : raw.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
+                out.put(e.getKey(), String.join(", ", e.getValue()));
+            }
+        }
+        return out;
     }
 
     private static boolean retryAllowed(String method, String url, Map<String, String> headers, int status, byte[] raw) {

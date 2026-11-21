@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Send-payload limits enforced by the API. Exceeding one is a 422
@@ -383,14 +384,50 @@ type ListEmailsRequest struct {
 	// — the same value reads expose as LastEvent (e.g. "delivered", "bounced",
 	// "opened").
 	Status string
+	// Statuses restricts to any of these statuses (bounced, canceled, clicked,
+	// complained, delivered, delivery_delayed, failed, opened, queued,
+	// replied, scheduled, sent, suppressed); merged with Status. Sent as a
+	// comma-separated list; an unknown value is a 422.
+	Statuses []string
+	// ApiKeyId restricts to emails sent with this API key.
+	ApiKeyId string
 	// Search matches recipients, subject, and sender (case-insensitive
 	// substring).
 	Search string
+	// Query is Resend's name for Search; set one of them.
+	Query string
 	// Folder is a mailbox folder: EmailFolderOutbox (status=sending),
 	// EmailFolderSent, EmailFolderScheduled, or EmailFolderFailed. Any other
 	// value is a 422 (validation_error).
 	Folder string
+	// Engagement restricts to emails with that engagement: "delivered",
+	// "opened", "clicked", "replied", "bounced" or "complained" (the
+	// EmailEngagement* constants). Any other value is a 422.
+	Engagement string
+	// CampaignScope EmailCampaignScopeDirect keeps one-off sends only,
+	// excluding campaign mail. Any other value is a 422.
+	CampaignScope string
+	// CreatedAfter and CreatedBefore bound the creation time with ISO 8601
+	// date-times (e.g. "2026-01-31T00:00:00Z"); CreatedAfter must be earlier
+	// than CreatedBefore, and a malformed value is a 422. (After/Before are
+	// the pagination cursors, hence the created_ prefix.)
+	CreatedAfter  string
+	CreatedBefore string
 }
+
+// Values accepted by ListEmailsRequest.Engagement.
+const (
+	EmailEngagementDelivered  = "delivered"
+	EmailEngagementOpened     = "opened"
+	EmailEngagementClicked    = "clicked"
+	EmailEngagementReplied    = "replied"
+	EmailEngagementBounced    = "bounced"
+	EmailEngagementComplained = "complained"
+)
+
+// EmailCampaignScopeDirect is the only ListEmailsRequest.CampaignScope value:
+// one-off sends only, campaign mail excluded.
+const EmailCampaignScopeDirect = "direct"
 
 // UpdateEmailRequest reschedules a scheduled email.
 type UpdateEmailRequest struct {
@@ -454,7 +491,8 @@ func (s *EmailsService) ListWithContext(ctx context.Context, params *ListParams)
 }
 
 // ListFiltered lists sent emails with optional campaign_id/automation_id/
-// source/domain_id/status/search filters. GET /emails
+// source/domain_id/status/search/folder/engagement/campaign_scope/
+// created_after/created_before filters. GET /emails
 func (s *EmailsService) ListFiltered(params *ListEmailsRequest) (*ListResponse[SentEmailListItem], error) {
 	return s.ListFilteredWithContext(context.Background(), params)
 }
@@ -487,11 +525,32 @@ func (s *EmailsService) ListFilteredWithContext(ctx context.Context, params *Lis
 		if params.Status != "" {
 			q.Set("status", params.Status)
 		}
+		if len(params.Statuses) > 0 {
+			q.Set("statuses", strings.Join(params.Statuses, ","))
+		}
+		if params.ApiKeyId != "" {
+			q.Set("api_key_id", params.ApiKeyId)
+		}
 		if params.Search != "" {
 			q.Set("search", params.Search)
 		}
+		if params.Query != "" {
+			q.Set("query", params.Query)
+		}
 		if params.Folder != "" {
 			q.Set("folder", params.Folder)
+		}
+		if params.Engagement != "" {
+			q.Set("engagement", params.Engagement)
+		}
+		if params.CampaignScope != "" {
+			q.Set("campaign_scope", params.CampaignScope)
+		}
+		if params.CreatedAfter != "" {
+			q.Set("created_after", params.CreatedAfter)
+		}
+		if params.CreatedBefore != "" {
+			q.Set("created_before", params.CreatedBefore)
 		}
 	}
 	path := "/emails"

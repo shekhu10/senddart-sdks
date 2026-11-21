@@ -1,9 +1,23 @@
-"""Domains resource — create, verify, claim, and one-click DNS providers."""
+"""Domains resource — create, verify, claim (the one-click DNS provider
+methods are deprecated: the API retired them on 2026-10-15)."""
 
+import warnings
 from typing import Dict, TypedDict
 
 from . import http_client
 from .http_client import build_query, paginate, path_escape as _e
+
+DNS_SETUP_DEPRECATION = (
+    "Automatic DNS setup was retired on 2026-10-15; the API now answers 410 "
+    "dns_setup_disabled. Add the records from Domains.get / Domains.records_csv at your "
+    "DNS provider. This method will be removed in 2.0."
+)
+
+
+def _warn_dns_setup(method):
+    # stacklevel=3: point at the caller of the deprecated Domains method.
+    warnings.warn(f"Domains.{method}: {DNS_SETUP_DEPRECATION}", DeprecationWarning, stacklevel=3)
+
 
 # Regions a domain can be created in today.
 AVAILABLE_REGIONS = ("us-east-1", "ap-south-1")
@@ -112,26 +126,50 @@ class Domains:
     @classmethod
     def detect_dns(cls, domain_id):
         """Detect the domain's DNS provider and available one-click apply
-        methods. GET /domains/:id/dns/detect"""
+        methods. GET /domains/:id/dns/detect
+
+        .. deprecated:: 1.1.0
+           Automatic DNS setup was retired on 2026-10-15 and the API answers
+           410 ``dns_setup_disabled``. Add the records from :meth:`get` /
+           :meth:`records_csv` at your DNS provider. Removed in 2.0."""
+        _warn_dns_setup("detect_dns")
         return http_client.request("GET", f"/domains/{_e(domain_id)}/dns/detect")
 
     @classmethod
     def apply_cloudflare_dns(cls, domain_id, params):
         """Apply this domain's DNS records via the Cloudflare API, then
-        auto-verify. POST /domains/:id/dns/cloudflare — ``{"token": ...}``"""
+        auto-verify. POST /domains/:id/dns/cloudflare — ``{"token": ...}``
+
+        .. deprecated:: 1.1.0
+           Automatic DNS setup was retired on 2026-10-15 and the API answers
+           410 ``dns_setup_disabled``. Add the records from :meth:`get` /
+           :meth:`records_csv` at your DNS provider. Removed in 2.0."""
+        _warn_dns_setup("apply_cloudflare_dns")
         return http_client.request("POST", f"/domains/{_e(domain_id)}/dns/cloudflare", params)
 
     @classmethod
     def apply_godaddy_dns(cls, domain_id, params):
         """Apply this domain's DNS records via the GoDaddy API, then
-        auto-verify. POST /domains/:id/dns/godaddy — ``{"key", "secret"}``"""
+        auto-verify. POST /domains/:id/dns/godaddy — ``{"key", "secret"}``
+
+        .. deprecated:: 1.1.0
+           Automatic DNS setup was retired on 2026-10-15 and the API answers
+           410 ``dns_setup_disabled``. Add the records from :meth:`get` /
+           :meth:`records_csv` at your DNS provider. Removed in 2.0."""
+        _warn_dns_setup("apply_godaddy_dns")
         return http_client.request("POST", f"/domains/{_e(domain_id)}/dns/godaddy", params)
 
     @classmethod
     def apply_namecheap_dns(cls, domain_id, params):
         """Apply this domain's DNS records via the Namecheap API (existing
         records preserved), then auto-verify.
-        POST /domains/:id/dns/namecheap — ``{"apiUser", "apiKey", "userName"?}``"""
+        POST /domains/:id/dns/namecheap — ``{"apiUser", "apiKey", "userName"?}``
+
+        .. deprecated:: 1.1.0
+           Automatic DNS setup was retired on 2026-10-15 and the API answers
+           410 ``dns_setup_disabled``. Add the records from :meth:`get` /
+           :meth:`records_csv` at your DNS provider. Removed in 2.0."""
+        _warn_dns_setup("apply_namecheap_dns")
         return http_client.request("POST", f"/domains/{_e(domain_id)}/dns/namecheap", params)
 
     @classmethod

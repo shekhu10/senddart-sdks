@@ -56,7 +56,7 @@ rescue SendDart::Error => e
 end
 ```
 
-Branch on `e.name`, never on `e.message` — messages are sanitized server-side and may change. The same `name` can arrive with different HTTP statuses depending on the endpoint, so read `e.status_code` rather than assuming one. Common names: `missing_api_key` (401), `restricted_api_key` (401, the key lacks the scope), `invalid_api_key` (403), `validation_error` (422), `not_found` (404), `plan_limit_reached` (402), `daily_quota_exceeded` / `monthly_quota_exceeded` / `rate_limit_exceeded` (429).
+Branch on `e.name`, never on `e.message` — messages are sanitized server-side and may change. The same `name` can arrive with different HTTP statuses depending on the endpoint, so read `e.status_code` rather than assuming one. Common names: `missing_api_key` (401), `restricted_api_key` (401, the key lacks the scope — e.g. a sending-only key calling `ApiKeys.create`), `invalid_api_key` (403), `validation_error` (422), `not_found` (404), `plan_limit_reached` (402), `daily_quota_exceeded` / `monthly_quota_exceeded` / `rate_limit_exceeded` (429).
 
 Some errors carry more than that envelope. The extras are readers on the error and are `nil` on an ordinary one:
 
@@ -82,7 +82,7 @@ rescue SendDart::Error => e
 end
 ```
 
-`e.body` is the whole parsed error body, so a field newer than this SDK version is still reachable.
+`e.body` is the whole parsed error body, so a field newer than this SDK version is still reachable. `e.waiting` / `e.oldest` carry the extras of a 409 `waiting_enrollments` (see Automations), and `e.response` / `e.headers` / `e.rate_limit` the failed response's headers (see [Response headers](#response-headers)).
 
 Every request carries a `User-Agent` automatically — the API rejects requests without one with a 403 `validation_error`.
 
@@ -105,7 +105,15 @@ SendDart::Emails.send({ from: from, to: to, subject: subject, html: html })
 SendDart::Emails.list({ limit: 20, after: cursor })   # cursor pagination
 SendDart::Emails.list({ status: "bounced", search: "acme.com" }) # filters
 SendDart::Emails.list({ folder: "scheduled" }) # one of outbox | sent | scheduled | failed — any other value is rejected (422)
+SendDart::Emails.list({ engagement: "opened" })     # delivered | opened | clicked | replied | bounced | complained
+SendDart::Emails.list({ campaign_scope: "direct" }) # one-off sends only, no campaign mail
+# Created between two ISO 8601 instants (after < before; a malformed value is a 422).
+# `created_*`, because `after` / `before` are the pagination cursors.
+SendDart::Emails.list({ created_after: "2026-01-01T00:00:00Z", created_before: "2026-01-31T00:00:00Z" })
+SendDart::Emails.list({ statuses: %w[bounced failed], api_key_id: "41", query: "acme" }) # several statuses; the sending key
 SendDart::Emails.sources                              # per-campaign/automation send metrics
+SendDart::Emails.metrics({ start_date: "2026-11-01", end_date: "2026-11-21", dimensions: %w[period domain] })
+SendDart::Emails.share(email_id)                      # public read-only link, valid 48 h
 SendDart::Emails.get(email_id)
 SendDart::Emails.list_attachments(email_id)
 SendDart::Emails.get_attachment(email_id, attachment_id)
@@ -133,8 +141,10 @@ SendDart::Emails.send({
 
 ```ruby
 SendDart::Emails::Receiving.list
+SendDart::Emails::Receiving.list({ query: "invoice", created_after: "2026-11-01T00:00:00Z" })
 SendDart::Emails::Receiving.list_addresses # per-address inbound stats
 SendDart::Emails::Receiving.get(id)
+SendDart::Emails::Receiving.update(id, { read: true }) # mark read / unread; returns the email with "read" and "read_at"
 SendDart::Emails::Receiving.list_attachments(id)
 SendDart::Emails::Receiving.get_attachment(id, attachment_id) # => raw bytes (String)
 SendDart::Emails::Receiving.get_raw(id)                           # => original RFC822 message
@@ -159,13 +169,9 @@ SendDart::Domains.delete(id)
 SendDart::Domains.claim({ name: "yourdomain.com" })
 SendDart::Domains.get_claim(id)
 SendDart::Domains.verify_claim(id)
-
-# One-click DNS setup
-SendDart::Domains.detect_dns(id)
-SendDart::Domains.apply_cloudflare_dns(id, { token: cf_token })
-SendDart::Domains.apply_godaddy_dns(id, { key: key, secret: secret })
-SendDart::Domains.apply_namecheap_dns(id, { apiUser: user, apiKey: key })
 ```
+
+**Deprecated:** `detect_dns`, `apply_cloudflare_dns`, `apply_godaddy_dns` and `apply_namecheap_dns`. Automatic DNS setup was retired on 2026-10-15 and the API now answers `410 dns_setup_disabled` to all four. They still send their request (so existing code keeps running and gets that 410 as a `SendDart::Error`), print a `[DEPRECATION]` warning on `$stderr` (silenced by `ruby -W0`), and will be removed in 2.0. Add the records from `Domains.get` / `Domains.records_csv` at your DNS provider instead.
 
 ## Contacts (domain-first)
 
@@ -189,8 +195,16 @@ SendDart::Contacts.import({ audience_id: aud_id, csv: "email,company\na@b.com,Ac
 
 # CSV too big to inline (5 MB / 10,000 rows)? Upload it directly, then import by key.
 slot = SendDart::Contacts.create_import_upload({ audience_id: aud_id, filename: "list.csv", size: bytes })
-# PUT the file to slot["upload_url"], then:
+# PUT the file to slot["upload_url"], then optionally dry-run it (nothing is written) …
+preview = SendDart::Contacts.preview_import({ audience_id: aud_id, storage_key: slot["storage_key"] })
+preview["valid_rows"]; preview["new_contacts"]; preview["warnings"]; preview["sample"] # up to 20 parsed rows
+# … and import it:
 SendDart::Contacts.import({ audience_id: aud_id, storage_key: slot["storage_key"] })
+# Map columns yourself (one column must be email): preview and import both take `mapping`;
+# the preview answers "header_row", "header_is_data" and the "mapping" it used.
+mapping = { "E-mail" => "email", "Given name" => "first_name", "Notes" => "ignore", "Company" => "company" }
+SendDart::Contacts.preview_import({ audience_id: aud_id, storage_key: slot["storage_key"], mapping: mapping })
+SendDart::Contacts.import({ audience_id: aud_id, storage_key: slot["storage_key"], mapping: mapping })
 
 # Segments & topics per contact
 SendDart::Contacts.add_to_segment(contact_id, segment_id)
@@ -226,6 +240,10 @@ SendDart::Segments.contacts(id) # preview who matches
 SendDart::Segments.update(id, { name: "VIP customers" })
 SendDart::Segments.delete(id)
 
+# Move contacts to another segment: one (contact_id:) or all (all: true).
+check = SendDart::Segments.move(id, { destination_id: other_id, all: true, preview: true }) # counts only
+SendDart::Segments.move(id, { destination_id: other_id, all: true, expected_count: check["count"] }) # 409 if it changed
+
 SendDart::Topics.create({ domain: "yourdomain.com", name: "Product updates", default_subscription: "opt_in" })
 SendDart::Topics.list({ domain: "yourdomain.com" })
 SendDart::Topics.update(id, { description: "New features" })
@@ -248,11 +266,40 @@ SendDart::Campaigns.send(campaign["id"], { scheduled_at: "2026-08-01T09:00:00Z" 
 SendDart::Campaigns.cancel(campaign["id"])
 SendDart::Campaigns.stats(campaign["id"])
 SendDart::Campaigns.engagement(campaign["id"]) # who opened / clicked / replied
+SendDart::Campaigns.recipients(campaign["id"], { type: "clicked", limit: 50 }) # page with after: <last id>
+SendDart::Campaigns.clicked_links(campaign["id"], { limit: 10 })               # most-clicked first
 SendDart::Campaigns.ab(campaign["id"]) # A/B winner evaluation
 SendDart::Campaigns.get(campaign["id"])
 SendDart::Campaigns.list({ limit: 25 })
-SendDart::Campaigns.update(campaign["id"], { subject: "Bigger news" })
+SendDart::Campaigns.update(campaign["id"], { subject: "Bigger news" }) # draft only
+SendDart::Campaigns.update(campaign["id"], { name: "Spring launch" })  # a name-only rename works in any status
 SendDart::Campaigns.delete(campaign["id"])
+
+# Check it in a real inbox first: 1-5 addresses, subject prefixed "[Test] ", status unchanged.
+SendDart::Campaigns.test(campaign["id"], { to: ["you@yourdomain.com"] }, { idempotency_key: "test-1" })
+
+SendDart::Campaigns.duplicate(campaign["id"])        # new draft copy => { "object" => "campaign", "id", "name" }
+SendDart::Campaigns.save_as_template(campaign["id"]) # new draft template => { "object" => "template", "id", "name" }
+SendDart::Campaigns.continue_sending(campaign["id"]) # resume a `paused` campaign => { "status" => "queued", "remaining" }
+SendDart::Campaigns.batches(campaign["id"])          # batch history (not a paginated list)
+
+# Clean bounced recipients out of the audience.
+bounced = SendDart::Campaigns.bounced_contacts(campaign["id"]) # { "count", "sample", "version" }
+SendDart::Campaigns.remove_bounced_contacts(campaign["id"], { version: bounced["version"] }) # 409 if the list changed
+
+# Follow-ups on a sending/sent campaign (at most 5 active).
+fu = SendDart::Campaigns.create_followup(campaign["id"], {
+  condition: "opened",        # delivered | opened | clicked | replied
+  delay_days: 2, delay_hours: 0,
+  html: "<p>Did you see this?</p>",
+  subject: ""                 # empty or omitted = reuse the campaign subject
+})
+SendDart::Campaigns.get_followup(campaign["id"], fu["id"])["delivery_counts"]
+# update_followup takes the FULL create params again, plus resend_previously_sent:
+SendDart::Campaigns.update_followup(campaign["id"], fu["id"], {
+  condition: "opened", delay_days: 3, delay_hours: 0, html: "<p>Last call</p>", resend_previously_sent: false
+})
+SendDart::Campaigns.delete_followup(campaign["id"], fu["id"]) # cancels it => { "canceled" => true }
 ```
 
 ## Templates
@@ -261,7 +308,8 @@ SendDart::Campaigns.delete(campaign["id"])
 tmpl = SendDart::Templates.create({ name: "Welcome", subject: "Welcome!", html: "<p>Hi {{first_name}}</p>" })
 SendDart::Templates.publish(tmpl["id"])
 SendDart::Templates.duplicate(tmpl["id"], { name: "Welcome v2" })
-SendDart::Templates.get(tmpl["id"])
+SendDart::Templates.get(tmpl["id"])          # carries "folder_id" and "created_by"
+SendDart::Templates.list({ folder_id: "root" }) # or a folder id
 SendDart::Templates.list
 SendDart::Templates.update(tmpl["id"], { subject: "Welcome aboard!" })
 SendDart::Templates.delete(tmpl["id"])
@@ -286,6 +334,7 @@ SendDart::Automations.add_step(automation["id"], { type: "send_email", config: {
 # add_step, ignored here — so delete and re-add a step to re-key it.
 SendDart::Automations.update_step(automation["id"], step_id, { type: "send_email", config: { template_id: tmpl_id, subject: "New subject" } })
 SendDart::Automations.update(automation["id"], { status: "enabled" })
+SendDart::Automations.duplicate(automation["id"]) # a full copy, starting `disabled`
 
 # Or describe the flow and let the server build the steps (automation must be stopped)
 SendDart::Automations.create_with_ai(automation["id"], { prompt: "Wait 2 days, then send the onboarding email" })
@@ -302,15 +351,34 @@ SendDart::Events.send({
 # Event names cannot start with the reserved "senddart:" prefix.
 SendDart::Events.create({ name: "signup.completed", schema: { plan: "string" } })
 SendDart::Events.list
+SendDart::Events.get("signup.completed") # by id or by name
 SendDart::Events.update(event_id, { schema: { plan: "string", seats: "number" } }) # name is immutable
 SendDart::Events.delete(event_id)
 
 # Inspect execution
-runs = SendDart::Automations.runs(automation["id"], { limit: 25, status: ["failed"] })
+runs = SendDart::Automations.runs(automation["id"], { limit: 25, status: %w[running failed],
+                                                      created_after: "2026-11-01T00:00:00Z" })
 SendDart::Automations.get_run(automation["id"], runs["data"].first["id"])
+SendDart::Automations.cancel_run(automation["id"], runs["data"].first["id"])
 SendDart::Automations.delete_step(automation["id"], step_id)
 SendDart::Automations.stop(automation["id"])
 SendDart::Automations.delete(automation["id"])
+```
+
+`Automations.list` rows also carry `"runs"` (the automation's run count), and `"status"` may read `"draining"` while an automation being switched off finishes its in-flight runs.
+
+Re-enabling an automation whose contacts have been waiting more than an hour answers **409 `waiting_enrollments`** (never retried automatically). The error says how many are waiting and since when; repeat the call with `on_waiting:` to choose what happens to them:
+
+```ruby
+begin
+  SendDart::Automations.update(id, { status: "enabled" })
+rescue SendDart::Error => e
+  raise unless e.name == "waiting_enrollments"
+
+  puts "#{e.waiting} contacts waiting since #{e.oldest}" # oldest may be nil
+  # "resume" runs their next step now; "skip_waiting" skips them and enables for new contacts only.
+  SendDart::Automations.update(id, { status: "enabled", on_waiting: "resume" })
+end
 ```
 
 ## Webhooks
@@ -327,9 +395,16 @@ SendDart::Webhooks.update(hook["id"], { status: "disabled" })
 SendDart::Webhooks.rotate(hook["id"]) # new secret returned once
 SendDart::Webhooks.test(hook["id"])
 SendDart::Webhooks.delete(hook["id"])
+
+# What the endpoint was sent, and redelivery
+events = SendDart::Webhooks.list_events(hook["id"], { status: "failed", type: "email.bounced" })
+event_id = events["data"].first["id"]
+SendDart::Webhooks.get_event(hook["id"], event_id)            # with "payload"
+SendDart::Webhooks.list_event_attempts(hook["id"], event_id)
+SendDart::Webhooks.replay_event(hook["id"], event_id)         # one attempt, now
 ```
 
-Endpoints must be `https://` and must not resolve to a private address. Valid event names are `email.sent`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.complained`, `email.opened`, `email.clicked`, `email.failed`, `email.scheduled`, `email.suppressed`, `email.received`, `email.replied`, `email.unsubscribed`, `contact.created`, `contact.updated`, `contact.deleted`, `domain.created`, `domain.updated` and `domain.deleted`. Anything else is a 422.
+Endpoints must be `https://` and must not resolve to a private address. Valid event names are `email.sent`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.complained`, `email.opened`, `email.clicked`, `email.failed`, `email.scheduled`, `email.suppressed`, `email.received`, `email.replied`, `email.unsubscribed`, `contact.created`, `contact.updated`, `contact.deleted`, `contact.topics.updated`, `domain.created`, `domain.updated`, `domain.deleted`, `suppression.added`, `suppression.removed`, `topic.created`, `topic.updated`, `topic.deleted`, `inbox.created`, `inbox.updated`, `inbox.deleted`, `inbox.email.received`, `inbox.email.sent`, `inbox.thread.created`, `inbox.thread.assigned`, `inbox.thread.unassigned`, `inbox.thread.folder.updated`, `inbox.thread.labels.updated`, `inbox.draft.created`, `inbox.draft.updated`, `inbox.draft.deleted` and `inbox.draft.sent`. Anything else is a 422.
 
 `Webhooks.test` returns HTTP 200 even when the delivery failed — it does not raise. The outcome is `result["ok"]`, with `result["status"]` (your endpoint's HTTP status, when it responded) and `result["error"]` (e.g. `"lookup_failed"`):
 
@@ -359,10 +434,65 @@ head :unauthorized unless result[:valid]
 
 Pass `tolerance: 0` to skip the timestamp freshness check (default 300 seconds).
 
-## API keys, Logs & Polls
+## Inboxes
+
+Shared inboxes: conversations (threads), their emails, labels, drafts and the AI agent settings. Path ids come first, in path order, then one params hash.
 
 ```ruby
-SendDart::ApiKeys.list # `token` is the 8-character display prefix, never the secret
+inbox = SendDart::Inboxes.create({ email_address: "support@yourdomain.com", name: "Support" })
+SendDart::Inboxes.list
+SendDart::Inboxes.update(inbox["id"], { from_name: "Acme Support" })
+
+label = SendDart::Inboxes::Labels.create(inbox["id"], { name: "Billing", color: "amber" })
+SendDart::Inboxes::Labels.list(inbox["id"])
+
+threads = SendDart::Inboxes::Threads.list(inbox["id"], { folder: "inbox", unread: true })
+SendDart::Inboxes::Threads.search(inbox["id"], { query: "refund", from: "ada@example.com" })
+thread_id = threads["data"].first["id"]
+SendDart::Inboxes::Threads.update(inbox["id"], thread_id, { read: true, assignee: "me@yourdomain.com" })
+SendDart::Inboxes::Threads.add_labels(inbox["id"], thread_id, { labels: [label["id"]] })
+SendDart::Inboxes::Threads.set_labels(inbox["id"], thread_id, { labels: [] }) # clear
+emails = SendDart::Inboxes::Threads.list_emails(inbox["id"], thread_id)
+email_id = emails["data"].last["id"]
+SendDart::Inboxes::Threads.reply(inbox["id"], thread_id, email_id, { html: "<p>Done!</p>" },
+                                 { idempotency_key: "reply-1" })
+SendDart::Inboxes::Threads.forward(inbox["id"], thread_id, email_id, { to: "billing@yourdomain.com" })
+
+draft = SendDart::Inboxes::Drafts.create(inbox["id"], { mode: "reply", email_id: email_id, html: "<p>Hi</p>" })
+SendDart::Inboxes::Drafts.update(inbox["id"], draft["id"], { subject: "Re: your order" })
+SendDart::Inboxes::Drafts.send(inbox["id"], draft["id"])
+
+SendDart::Inboxes::Agent.get(inbox["id"])
+SendDart::Inboxes::Agent.update(inbox["id"], { instructions: "Be brief.", tone: { length: 30 } })
+```
+
+Replying, forwarding and sending a draft need a full-access key and honour `idempotency_key`. Inbox refusals carry a machine `"code"` in `e.body` (e.g. `"receiving_choice_required"`).
+
+## Suppressions & usage
+
+```ruby
+SendDart::Suppressions.create({ email: "someone@example.com" })
+SendDart::Suppressions.list({ origin: "bounce", search: "example.com" })
+SendDart::Suppressions.get("someone@example.com") # by id or address
+SendDart::Suppressions.delete("someone@example.com")
+SendDart::Suppressions.batch_add({ emails: ["a@example.com", "b@example.com"] }) # => "data" + "skipped"
+SendDart::Suppressions.batch_remove({ ids: ["12"], emails: ["b@example.com"] })
+
+SendDart::Usage.get # meters and limits; a "limit" of nil means unlimited
+```
+
+## Account, API keys, Logs & Polls
+
+```ruby
+SendDart::Account.get # => { "id", "email", "plan" (effective), "stored_plan", "plan_expires_at",
+                      #      "account_status", "timezone_name", "timezone_offset", "created_at" }
+
+SendDart::ApiKeys.list # `token` is the 8-character display prefix, never the secret;
+                       # rows also carry "total_uses" and "created_by" (email or nil)
+key = SendDart::ApiKeys.create({ name: "Production", permission: "sending_access", domain_ids: [domain_id] })
+key["token"] # the secret, shown once
+SendDart::ApiKeys.update(key["id"], { name: "Production (EU)" })
+SendDart::ApiKeys.delete(key["id"])
 
 SendDart::Logs.list({ limit: 100, method: "POST", status: 429 })
 SendDart::Logs.get(log_id)
@@ -371,14 +501,11 @@ SendDart::Polls.list
 SendDart::Polls.get(email_id) # aggregated answer breakdown
 ```
 
-`SendDart::ApiKeys.list` is the whole API-key surface: the SDK deliberately
-exposes no method to create, re-scope or revoke a key. Key lifecycle belongs to
-a signed-in dashboard session, and the API enforces it — `POST /api-keys`,
-`PATCH /api-keys/:id` and `DELETE /api-keys/:id` answer `403 dashboard_only` to
-any API-key caller, whatever its permission. That is the point: a key that leaks
-cannot mint itself a replacement, widen its own access, or revoke the keys you
-would use to shut it off. Create and revoke keys at
-[senddart.com](https://www.senddart.com).
+`ApiKeys.create`, `ApiKeys.update` and `ApiKeys.delete` work with a
+**full-access** key (or in the dashboard). A sending-only key is refused with
+`401 restricted_api_key`, so a leaked sending key cannot mint itself a
+full-access one. A domain restriction (`domain_id` / `domain_ids`) is only valid
+on a `sending_access` key.
 
 ## Pagination
 
@@ -392,6 +519,20 @@ page["data"]     # => [...]
 ```
 
 `limit` is an integer between 1 and 100 (default 20); `after` and `before` are item ids and cannot be combined. An unknown cursor returns an empty page, not an error. There is no `total` and no `next_cursor` — page forward with the last `data` entry's `id` as `after`.
+
+To read every row without writing that loop, `SendDart.paginate` returns a lazy `Enumerator` over the items. It requests the next page only when it gets there, so `.first(n)` stops early:
+
+```ruby
+SendDart.paginate(SendDart::Campaigns.method(:list), { limit: 100 }).each do |campaign|
+  puts campaign["id"]
+end
+
+# Lists that take an id first: pass a block that fetches one page.
+emails = SendDart.paginate({ limit: 100 }) { |page| SendDart::Segments.contacts(segment_id, page) }
+                 .map { |c| c["email"] }
+```
+
+It pages forward with `after` (an `after` you pass is the starting cursor) until `has_more` is `false`. `before` is rejected with an `ArgumentError`. Pass `limit` so each request reads a full page.
 
 Defaults differ per endpoint. `GET /templates`, `/webhooks`, `/audiences`, `/automations`, `/events` and `/automations/:id/runs` cap an unpaginated call at 20 rows. `/domains`, `/api-keys`, `/topics`, `/campaigns`, `/contacts`, `/contact-properties`, `/segments` and `/polls` instead return the collection in one response when you pass neither `limit` nor a cursor — but still bounded, at 1,000 rows. That ceiling is not silent: `has_more` is `true` when it bites, so keep paging with `after` rather than treating the first response as the whole table. Always pass `limit` if you depend on page size.
 
@@ -413,6 +554,31 @@ Reusing a key replays the original response; reusing it with a *different* body 
 ## Rate limits
 
 Only the `/emails` **send** routes are rate-limited: **30 requests per minute per IP**. Reads (`GET /emails`, `GET /emails/:id`, the `receiving` subtree and attachment listings) are NOT subject to that cap, so paging a large list no longer risks a 429. Capped responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers (on successes too) so you can throttle before being rejected. The SDK retries a 429 or 503 automatically — up to `SendDart.max_retries` times (default 2), honouring `Retry-After`.
+
+## Response headers
+
+Methods keep returning the parsed body. The status and headers of the most recent response are on `SendDart.last_response`, a `SendDart::Response`. It is kept **per thread** (and per fiber), so concurrent threads never read each other's; read it right after the call you care about. A raised `SendDart::Error` carries its own copy as `e.response`.
+
+```ruby
+SendDart::Emails.send(params)
+res = SendDart.last_response
+res.status_code               # => 200
+res["RateLimit-Remaining"]    # => "29" (case-insensitive)
+res.headers                   # => { "ratelimit-remaining" => "29", ... } (lower-cased keys)
+
+rl = res.rate_limit           # SendDart::RateLimit; each field nil when the header is absent
+rl.limit; rl.remaining        # => 30, 29   RateLimit-Limit / RateLimit-Remaining
+rl.reset                      # => 41       RateLimit-Reset (seconds until the window resets)
+rl.retry_after                # => nil      Retry-After in seconds (an HTTP-date is converted)
+
+begin
+  SendDart::Emails.send(params)
+rescue SendDart::Error => e
+  sleep(e.rate_limit.retry_after || 1) if e.status_code == 429 # after the built-in retries ran out
+end
+```
+
+`last_response` and `e.response` describe the final attempt when the SDK retried. A call that gets no response at all (`missing_api_key`, or a network error) leaves `last_response` `nil`, and a `missing_api_key` error has `e.response == nil`.
 
 ## Documentation
 

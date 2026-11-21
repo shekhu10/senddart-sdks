@@ -9,16 +9,24 @@ use reqwest::Method;
 use serde_json::json;
 
 use crate::client::{page_query, seg, Config};
+use crate::services::campaign_action_types::{
+    CampaignBatches, CampaignBouncedContacts, CampaignBouncedContactsRemoved,
+    CampaignContinueResult, CampaignFollowupCanceled, CampaignFollowupDetail,
+    CampaignFollowupOptions, CampaignFollowupWriteResult, CampaignTestSend,
+    UpdateCampaignFollowupOptions,
+};
 use crate::services::campaign_types::{
     Campaign, CampaignAbResult, CampaignEngagement, CampaignListItem, CampaignStats,
     CreateCampaignOptions, SendCampaignOptions, UpdateCampaignOptions,
 };
-use crate::types::{IdResponse, ListResponse, PaginationParams, RemovedResponse, Result};
+use crate::types::{
+    IdResponse, ListResponse, ObjectRef, PaginationParams, RemovedResponse, Result,
+};
 
 /// `senddart.campaigns`.
 #[derive(Clone, Debug)]
 pub struct CampaignsSvc {
-    config: Arc<Config>,
+    pub(crate) config: Arc<Config>,
 }
 
 impl CampaignsSvc {
@@ -60,7 +68,10 @@ impl CampaignsSvc {
         self.config.send(req).await
     }
 
-    /// Update a draft campaign. Returns `{ id }`. `PATCH /campaigns/:id`
+    /// Update a campaign. Returns `{ id }`. A rename alone
+    /// (`UpdateCampaignOptions::new().with_name(..)`) is accepted in any
+    /// status; every other change still requires a draft.
+    /// `PATCH /campaigns/:id`
     pub async fn update(
         &self,
         campaign_id: &str,
@@ -155,6 +166,191 @@ impl CampaignsSvc {
     /// Delete a campaign. `DELETE /campaigns/:id`
     pub async fn remove(&self, campaign_id: &str) -> Result<RemovedResponse> {
         let path = format!("/campaigns/{}", seg(campaign_id));
+        self.config
+            .send(self.config.request(Method::DELETE, &path))
+            .await
+    }
+
+    /// Copy a campaign (any status) into a new DRAFT, follow-up rules
+    /// included. Returns `{ object: 'campaign', id, name }` of the copy.
+    /// `POST /campaigns/:id/duplicate`
+    pub async fn duplicate(&self, campaign_id: &str) -> Result<ObjectRef> {
+        let path = format!("/campaigns/{}/duplicate", seg(campaign_id));
+        self.config
+            .send(self.config.request(Method::POST, &path))
+            .await
+    }
+
+    /// Send a test of the campaign to 1–5 addresses (send scope). The subject
+    /// is prefixed `[Test] `, merge tags render sample/fallback values, and
+    /// the campaign's status is unchanged. `POST /campaigns/:id/test`
+    pub async fn test(
+        &self,
+        campaign_id: &str,
+        to: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<CampaignTestSend> {
+        self.test_inner(campaign_id, to, None).await
+    }
+
+    /// Like [`test`](Self::test), with an `Idempotency-Key` header (1–255
+    /// characters after trimming, as on `POST /emails`).
+    pub async fn test_with_idempotency_key(
+        &self,
+        campaign_id: &str,
+        to: impl IntoIterator<Item = impl Into<String>>,
+        idempotency_key: &str,
+    ) -> Result<CampaignTestSend> {
+        self.test_inner(campaign_id, to, Some(idempotency_key))
+            .await
+    }
+
+    async fn test_inner(
+        &self,
+        campaign_id: &str,
+        to: impl IntoIterator<Item = impl Into<String>>,
+        key: Option<&str>,
+    ) -> Result<CampaignTestSend> {
+        let path = format!("/campaigns/{}/test", seg(campaign_id));
+        let to: Vec<String> = to.into_iter().map(Into::into).collect();
+        let mut req = self
+            .config
+            .request(Method::POST, &path)
+            .json(&json!({ "to": to }));
+        if let Some(key) = key {
+            req = req.header("Idempotency-Key", key);
+        }
+        self.config.send(req).await
+    }
+
+    /// Save the campaign's content as a new DRAFT template. Returns
+    /// `{ object: 'template', id, name }`; `422 validation_error` when the
+    /// campaign has no content. `POST /campaigns/:id/template`
+    pub async fn save_as_template(&self, campaign_id: &str) -> Result<ObjectRef> {
+        let path = format!("/campaigns/{}/template", seg(campaign_id));
+        self.config
+            .send(self.config.request(Method::POST, &path))
+            .await
+    }
+
+    /// Resume a campaign that was `paused` by a reputation gate or a plan
+    /// limit, after the server re-checks both (send scope). Fails with
+    /// `409 validation_error` when it is not paused, changed meanwhile, or has
+    /// no one left; with a quota / plan-limit error (e.g.
+    /// `429 daily_quota_exceeded`) or a reputation-gate error when the cause
+    /// still holds. `POST /campaigns/:id/continue`
+    pub async fn continue_sending(&self, campaign_id: &str) -> Result<CampaignContinueResult> {
+        let path = format!("/campaigns/{}/continue", seg(campaign_id));
+        self.config
+            .send(self.config.request(Method::POST, &path))
+            .await
+    }
+
+    /// Bounced contacts still in the campaign's audience: a count, up to 25
+    /// addresses, and a `version` to pass to
+    /// [`remove_bounced_contacts`](Self::remove_bounced_contacts).
+    /// `GET /campaigns/:id/bounced-contacts`
+    pub async fn bounced_contacts(&self, campaign_id: &str) -> Result<CampaignBouncedContacts> {
+        let path = format!("/campaigns/{}/bounced-contacts", seg(campaign_id));
+        self.config
+            .send(self.config.request(Method::GET, &path))
+            .await
+    }
+
+    /// Delete the bounced contacts listed by
+    /// [`bounced_contacts`](Self::bounced_contacts). `version` must be the one
+    /// that call returned: `409 validation_error` if the list changed since
+    /// (fetch again), `422` if it is not 64 hex characters.
+    /// `POST /campaigns/:id/bounced-contacts`
+    pub async fn remove_bounced_contacts(
+        &self,
+        campaign_id: &str,
+        version: &str,
+    ) -> Result<CampaignBouncedContactsRemoved> {
+        let path = format!("/campaigns/{}/bounced-contacts", seg(campaign_id));
+        self.config
+            .send(
+                self.config
+                    .request(Method::POST, &path)
+                    .json(&json!({ "version": version })),
+            )
+            .await
+    }
+
+    /// The campaign's send batches (newest first, at most 100) and whether
+    /// another may be sent. Not paginated. `GET /campaigns/:id/batches`
+    pub async fn batches(&self, campaign_id: &str) -> Result<CampaignBatches> {
+        let path = format!("/campaigns/{}/batches", seg(campaign_id));
+        self.config
+            .send(self.config.request(Method::GET, &path))
+            .await
+    }
+
+    /// Add a managed follow-up to a `sending` / `sent` campaign (write + send
+    /// scope; at most 5 active, else `422`). `POST /campaigns/:id/followups`
+    pub async fn create_followup(
+        &self,
+        campaign_id: &str,
+        options: CampaignFollowupOptions,
+    ) -> Result<CampaignFollowupWriteResult> {
+        let path = format!("/campaigns/{}/followups", seg(campaign_id));
+        self.config
+            .send(self.config.request(Method::POST, &path).json(&options))
+            .await
+    }
+
+    /// Retrieve a managed follow-up with its delivery counts.
+    /// `GET /campaigns/:id/followups/:followup_id`
+    pub async fn get_followup(
+        &self,
+        campaign_id: &str,
+        followup_id: &str,
+    ) -> Result<CampaignFollowupDetail> {
+        let path = format!(
+            "/campaigns/{}/followups/{}",
+            seg(campaign_id),
+            seg(followup_id)
+        );
+        self.config
+            .send(self.config.request(Method::GET, &path))
+            .await
+    }
+
+    /// Replace a managed follow-up. Send the FULL follow-up again — it is
+    /// validated exactly like [`create_followup`](Self::create_followup).
+    /// `PATCH /campaigns/:id/followups/:followup_id`
+    pub async fn update_followup(
+        &self,
+        campaign_id: &str,
+        followup_id: &str,
+        options: impl Into<UpdateCampaignFollowupOptions>,
+    ) -> Result<CampaignFollowupWriteResult> {
+        let path = format!(
+            "/campaigns/{}/followups/{}",
+            seg(campaign_id),
+            seg(followup_id)
+        );
+        self.config
+            .send(
+                self.config
+                    .request(Method::PATCH, &path)
+                    .json(&options.into()),
+            )
+            .await
+    }
+
+    /// Cancel a managed follow-up (not a hard delete, so the answer is
+    /// `{ object, id, canceled: true }`, not `deleted`).
+    /// `DELETE /campaigns/:id/followups/:followup_id`
+    pub async fn remove_followup(
+        &self,
+        campaign_id: &str,
+        followup_id: &str,
+    ) -> Result<CampaignFollowupCanceled> {
+        let path = format!(
+            "/campaigns/{}/followups/{}",
+            seg(campaign_id),
+            seg(followup_id)
+        );
         self.config
             .send(self.config.request(Method::DELETE, &path))
             .await

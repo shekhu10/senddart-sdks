@@ -122,11 +122,15 @@ module SendDart
       # Or a file already uploaded via create_import_upload (no row cap — the
       # overflow past your contact limit comes back as `limit_skipped`):
       #   Contacts.import({ audience_id: "aud_1", storage_key: key })
+      # `mapping` maps CSV headers to fields: { "E-mail" => "email", "Notes" =>
+      # "ignore", "Company" => "company" } — "email", "first_name",
+      # "last_name", "unsubscribed", "ignore" or a property key; one column
+      # must be email and a field is used once.
       def import(params)
         audience_id = Client.opt(params, :audience_id)
         query = Client.filters(params, :on_conflict, :segment_id)
         query[:create_properties] = "false" if Client.opt(params, :create_properties) == false
-        body = Client.filters(params, :csv, :file_name, :storage_key)
+        body = Client.filters(params, :csv, :file_name, :storage_key, :mapping)
         Client.request(
           :post,
           "/audiences/#{Client.path_escape(audience_id)}/contacts/import",
@@ -145,6 +149,25 @@ module SendDart
         Client.request(
           :post,
           "/audiences/#{Client.path_escape(audience_id)}/contacts/import/upload",
+          body: Client.without(params, :audience_id)
+        )
+      end
+
+      # Dry-run an uploaded CSV before importing it: nothing is written.
+      # POST /audiences/:id/contacts/import/preview — params:
+      # { audience_id:, storage_key:, mapping: } (the key from
+      # create_import_upload, after you PUT the file; `mapping` as in
+      # `import`). Returns { "object" => "contact_import_preview", "file_name",
+      # "size_bytes", "has_header", "header_row", "header_is_data", "mapping",
+      # "columns", "property_keys", "source_rows", "valid_rows",
+      # "unique_contacts", "duplicate_rows", "invalid_rows",
+      # "existing_contacts", "new_contacts", "sample" (up to 20 parsed
+      # contacts), "warnings" }.
+      def preview_import(params)
+        audience_id = Client.opt(params, :audience_id)
+        Client.request(
+          :post,
+          "/audiences/#{Client.path_escape(audience_id)}/contacts/import/preview",
           body: Client.without(params, :audience_id)
         )
       end

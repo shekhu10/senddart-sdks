@@ -140,6 +140,37 @@ discovering the cap through rejections. Sustained volume is governed separately
 by your plan's send quota, which arrives as a limit error (see `ex.Limit`) rather
 than a 429 rate-limit rejection.
 
+### Response headers
+
+Every method still returns just its model, so nothing changes for existing
+code. The headers of the response are available two ways:
+
+```csharp
+await senddart.EmailSendAsync(message);
+SendDartResponseInfo? last = senddart.LastResponse;      // status + all headers
+if (last?.RateLimit is { Remaining: 0 } rl)
+{
+    await Task.Delay(TimeSpan.FromSeconds(rl.Reset ?? 1)); // RateLimit-Reset is in seconds
+}
+
+try { await senddart.EmailSendAsync(message); }
+catch (SendDartException ex) when (ex.StatusCode == 429)
+{
+    TimeSpan? wait = ex.RateLimit?.RetryAfter;             // parsed Retry-After
+    string? requestId = ex.Headers.GetValueOrDefault("X-Request-Id");
+}
+```
+
+- `LastResponse` is the final answer of the most recent call on this client
+  (success or error; a retried 429/503 attempt is not recorded), or `null`
+  before the first one. `Headers` is case-insensitive; `RateLimit` parses
+  `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` / `Retry-After`
+  and is `null` when the response had none of them.
+- The client is shared, so with concurrent calls `LastResponse` belongs to
+  whichever finished last. `SendDartException.Headers` / `.RateLimit` always
+  belong to the request that failed. `timeout` / `network_error` have no
+  response, so their `Headers` is empty.
+
 ## Resources
 
 One flat async method per operation, following a consistent
@@ -147,10 +178,12 @@ One flat async method per operation, following a consistent
 `Delete`, plus resource-specific verbs):
 
 emails (incl. batch, attachments and inbound `ReceivedEmail*`), domains
-(incl. claim + one-click DNS), audiences, contacts (domain-first flat +
-nested + batch + CSV/Sheet import + segment membership + topics), contact
-properties, campaigns, segments, topics, templates, automations, webhooks,
-events, api keys, logs, polls.
+(incl. claim), audiences, contacts (domain-first flat + nested + batch +
+CSV/Sheet import + import preview + segment membership + topics), contact
+properties, campaigns (incl. test sends, duplicate, follow-ups, batches),
+segments (incl. move), topics, templates, automations, webhooks (incl. event
+history and replay), events, account, api keys, usage, suppressions, inboxes
+(labels, threads, thread emails, drafts, agent), logs, polls.
 
 ```csharp
 // Emails
@@ -166,6 +199,22 @@ await senddart.EmailListAsync(new EmailListOptions            // mailbox folder:
 {                                                               // EmailFolders constants (Outbox /
     Folder = EmailFolders.Scheduled,                            // Sent / Scheduled / Failed);
 });                                                             // any other value is rejected
+await senddart.EmailListAsync(new EmailListOptions            // engagement / date range
+{
+    Engagement = "opened",                                      // delivered|opened|clicked|replied|bounced|complained
+    CampaignScope = "direct",                                   // one-off sends only, no campaign mail
+    CreatedAfter = "2026-01-01T00:00:00Z", CreatedBefore = "2026-01-31T00:00:00Z",
+});
+await senddart.EmailListAsync(new EmailListOptions            // Resend-style filters
+{
+    Statuses = new[] { "bounced", "complained" }, ApiKeyId = "42", Query = "acme.com",
+});
+await senddart.EmailRetrieveMetricsAsync(new EmailRetrieveMetricsOptions
+{
+    StartDate = "2026-11-01", EndDate = "2026-11-07",           // UTC days (default: last 7)
+    Dimensions = new[] { "period", "domain" },                  // period | domain | campaign
+});
+EmailShare share = await senddart.EmailShareAsync(id);        // public link, 48 h; replaces the last
 await senddart.EmailListSourcesAsync();                       // per-origin send counters
 await senddart.EmailRetrieveAsync(id);
 await senddart.EmailListAttachmentsAsync(id);
@@ -174,8 +223,13 @@ await senddart.EmailCancelAsync(id);
 
 // Inbound email
 await senddart.ReceivedEmailListAsync();
+await senddart.ReceivedEmailListAsync(new ReceivedEmailListOptions
+{
+    Search = "invoice", CreatedAfter = "2026-11-01T00:00:00Z",  // `Query` is an alias of Search
+});
 await senddart.ReceivedEmailListAddressesAsync();             // per-address inbound stats
 await senddart.ReceivedEmailRetrieveAsync(id);
+await senddart.ReceivedEmailUpdateAsync(id, read: true);      // or false; see Read / ReadAt
 byte[] file = await senddart.ReceivedEmailGetAttachmentAsync(id, attachmentId);
 await senddart.ReceivedEmailForwardAsync(id, new ReceivedEmailForwardOptions
 {
@@ -187,11 +241,16 @@ var domain = await senddart.DomainCreateAsync(new DomainCreateOptions { Name = "
 await senddart.DomainVerifyAsync(domain.Id);
 await senddart.DomainClaimAsync(new DomainClaimOptions { Name = "example.com" });
 await senddart.DomainVerifyClaimAsync(domain.Id);
-await senddart.DomainDetectDnsAsync(domain.Id);              // one-click DNS options
-await senddart.DomainApplyCloudflareDnsAsync(domain.Id, cloudflareToken);
 await senddart.DomainMxCheckAsync("example.com");            // MX preflight for inbound
 string csv = await senddart.DomainRetrieveRecordsCsvAsync(domain.Id);
 ```
+
+Automatic DNS setup was retired on 2026-10-15: `DomainDetectDnsAsync`,
+`DomainApplyCloudflareDnsAsync`, `DomainApplyGoDaddyDnsAsync` and
+`DomainApplyNamecheapDnsAsync` are `[Obsolete]` (a compiler warning, not an
+error) because the API now answers them with 410 `dns_setup_disabled`. Add the
+records from `DomainRetrieveAsync` / `DomainRetrieveRecordsCsvAsync` at your DNS
+provider instead. The methods will be removed in 2.0.
 
 Pass `BatchEmailMessage` items to `EmailBatchAsync` — the batch endpoint rejects
 `Attachments` and `ScheduledAt` per item, and that type simply omits them so the
@@ -251,6 +310,17 @@ await senddart.ContactBatchAsync(audienceId, contacts, onConflict: "skip");
 // Domain-first: import straight into a domain's pool, no audience id needed.
 await senddart.ContactBatchInDomainAsync("yourdomain.com", contacts);
 await senddart.ContactImportAsync(audienceId, csvText);
+// Large CSV: upload, dry-run, then import the same storage key.
+var upload = await senddart.ContactImportCreateUploadAsync(audienceId, "leads.csv", sizeBytes);
+// … PUT the file to upload.UploadUrl …
+var preview = await senddart.ContactImportPreviewAsync(audienceId, upload.StorageKey); // writes nothing
+Console.WriteLine($"{preview.NewContacts} new, {preview.ExistingContacts} existing, {preview.InvalidRows} invalid");
+await senddart.ContactImportStorageKeyAsync(audienceId, upload.StorageKey);
+// Say what each CSV header is (email / first_name / last_name / unsubscribed /
+// ignore / a property key); the preview echoes HeaderRow, HeaderIsData, Mapping.
+var mapping = new Dictionary<string, string> { ["E-mail"] = "email", ["Notes"] = "ignore" };
+await senddart.ContactImportPreviewAsync(audienceId, upload.StorageKey, mapping);
+await senddart.ContactImportAsync(audienceId, new ContactImportOptions { StorageKey = upload.StorageKey, Mapping = mapping });
 await senddart.ContactAddToSegmentAsync(contactId, segmentId);
 await senddart.ContactUpdateTopicsAsync(contactId, new ContactTopicsUpdateOptions
 {
@@ -275,6 +345,35 @@ var campaign = await senddart.CampaignCreateAsync(new CampaignCreateOptions
 await senddart.CampaignSendAsync(campaign.Id);                  // or scheduledAt: "2026-08-01T09:00:00Z"
 await senddart.CampaignRetrieveStatsAsync(campaign.Id);
 await senddart.CampaignRetrieveEngagementAsync(campaign.Id);    // who opened/clicked/replied
+await senddart.CampaignTestAsync(campaign.Id, "me@example.com"); // "[Test] " subject, 1–5 recipients
+await senddart.CampaignDuplicateAsync(campaign.Id);             // new draft copy
+await senddart.CampaignSaveAsTemplateAsync(campaign.Id);        // new draft template
+await senddart.CampaignUpdateAsync(campaign.Id, new CampaignUpdateOptions { Name = "Renamed" }); // rename: any status
+await senddart.CampaignContinueSendingAsync(campaign.Id);       // resume a system-paused send
+await senddart.CampaignRetrieveBatchesAsync(campaign.Id);       // batches + remaining recipients
+
+// Remove hard-bounced contacts: review, then confirm with the version you saw
+var bounced = await senddart.CampaignRetrieveBouncedContactsAsync(campaign.Id);
+await senddart.CampaignRemoveBouncedContactsAsync(campaign.Id, bounced.Version); // 409 if the list changed
+
+// Follow-ups (campaign must be sending or sent; at most 5 active)
+var followup = await senddart.CampaignCreateFollowupAsync(campaign.Id, new CampaignFollowupCreateOptions
+{
+    Condition = "opened", DelayDays = 2, DelayHours = 0, HtmlBody = "<p>One more thing…</p>",
+});
+await senddart.CampaignRetrieveFollowupAsync(campaign.Id, followup.Id);   // incl. DeliveryCounts
+await senddart.CampaignUpdateFollowupAsync(campaign.Id, followup.Id, new CampaignFollowupUpdateOptions
+{
+    Condition = "opened", DelayDays = 3, DelayHours = 0, HtmlBody = "<p>v2</p>", // the full definition again
+    ResendPreviouslySent = false,
+});
+await senddart.CampaignDeleteFollowupAsync(campaign.Id, followup.Id);     // cancels: { Canceled = true }
+
+var recipients = await senddart.CampaignListRecipientsAsync(campaign.Id, new CampaignListRecipientsOptions
+{
+    Type = "clicked", Limit = 50,                                // page on with After = last row's Id
+});
+await senddart.CampaignListClickedLinksAsync(campaign.Id);       // [{ Url, Clicks }], most-clicked first
 
 var segment = await senddart.SegmentCreateAsync(new SegmentCreateOptions
 {
@@ -284,6 +383,14 @@ var segment = await senddart.SegmentCreateAsync(new SegmentCreateOptions
 });
 await senddart.SegmentListAsync("example.com");
 await senddart.SegmentListContactsAsync(segment.Id);            // preview who matches
+var move = await senddart.SegmentMoveAsync(segment.Id, new SegmentMoveOptions
+{
+    DestinationId = otherSegmentId, All = true, Preview = true,  // count only
+});
+await senddart.SegmentMoveAsync(segment.Id, new SegmentMoveOptions
+{
+    DestinationId = otherSegmentId, All = true, ExpectedCount = move.Count, // 409 if it changed
+});
 
 await senddart.TopicCreateAsync(new TopicCreateOptions
 {
@@ -311,6 +418,9 @@ await senddart.EmailSendAsync(new EmailMessage
 
 The template only fills fields you leave out: omit `From` / `ReplyTo` / `Subject`
 and its own values apply, but a `Subject` you *do* pass wins over the template's.
+`Template` carries `FolderId` and `CreatedBy`; list one folder with
+`TemplateListAsync(new TemplateListOptions { FolderId = folderId })` (or
+`TemplateListOptions.RootFolder` for templates in none).
 Templates must be published before they can be sent (an unpublished one is a
 422 `validation_error`), and pairing `TemplateId`/`Template` with `HtmlBody` or
 `TextBody` is rejected — pick one.
@@ -346,9 +456,33 @@ await senddart.EventSendAsync(new EventSendOptions
 // Inspect execution (optionally filtered by run status)
 var runs = await senddart.AutomationListRunsAsync(automation.Id, new AutomationRunListOptions
 {
-    Limit = 25, Status = new[] { "failed", "running" },
+    Limit = 25, Status = new[] { "failed", "running" }, CreatedAfter = "2026-11-01",
 });
 await senddart.AutomationRetrieveRunAsync(automation.Id, runs.Data[0].Id);
+await senddart.AutomationCancelRunAsync(automation.Id, runs.Data[0].Id); // Cancelled false if it had finished
+await senddart.EventRetrieveAsync("signup.completed");           // definition by id or name
+await senddart.AutomationDuplicateAsync(automation.Id);          // copy starts disabled
+```
+
+List rows carry `Runs` (total runs), and a row's `Status` may read `draining`
+(disabled, with contacts still mid-flow). Turning an automation back on while
+contacts have waited more than an hour is a 409 `waiting_enrollments` that
+changes nothing; repeat it with `OnWaiting`:
+
+```csharp
+try
+{
+    await senddart.AutomationUpdateAsync(id, new AutomationUpdateOptions { Status = "enabled" });
+}
+catch (SendDartException ex) when (ex.Name == "waiting_enrollments")
+{
+    Console.WriteLine($"{ex.Waiting} waiting since {ex.Oldest}");
+    await senddart.AutomationUpdateAsync(id, new AutomationUpdateOptions
+    {
+        Status = "enabled",
+        OnWaiting = "resume",            // or "skip_waiting": new contacts only
+    });
+}
 ```
 
 ### Webhooks & signature verification
@@ -367,8 +501,23 @@ names come from a fixed vocabulary — `email.sent`, `email.delivered`,
 `email.delivery_delayed`, `email.bounced`, `email.complained`, `email.opened`,
 `email.clicked`, `email.failed`, `email.scheduled`, `email.suppressed`,
 `email.received`, `email.replied`, `email.unsubscribed`, `contact.created`,
-`contact.updated`, `contact.deleted`, `domain.created`, `domain.updated`,
-`domain.deleted` — anything else is a 422.
+`contact.updated`, `contact.deleted`, `contact.topics.updated`,
+`domain.created`, `domain.updated`, `domain.deleted`, `suppression.added`,
+`suppression.removed`, `topic.created`, `topic.updated`, `topic.deleted`,
+`inbox.created`, `inbox.updated`, `inbox.deleted`, `inbox.email.received`,
+`inbox.email.sent`, `inbox.thread.created`, `inbox.thread.assigned`,
+`inbox.thread.unassigned`, `inbox.thread.folder.updated`,
+`inbox.thread.labels.updated`, `inbox.draft.created`, `inbox.draft.updated`,
+`inbox.draft.deleted`, `inbox.draft.sent` — anything else is a 422.
+
+What an endpoint was sent, and replays:
+
+```csharp
+await senddart.WebhookListEventsAsync(hook.Id, new WebhookListEventsOptions { Status = "failed", Type = "email.bounced" });
+await senddart.WebhookRetrieveEventAsync(hook.Id, "msg_…");      // incl. Payload
+await senddart.WebhookListEventAttemptsAsync(hook.Id, "msg_…");  // every attempt
+await senddart.WebhookReplayEventAsync(hook.Id, "msg_…");        // one attempt, now
+```
 
 `WebhookTestAsync` returns HTTP 200 even when the delivery failed — it does not
 throw. The outcome is `result.Ok`, with `result.Status` (your endpoint's HTTP
@@ -398,24 +547,87 @@ if (!result.Valid) return Unauthorized(result.Reason);
 
 (Also available as `senddart.WebhookVerify(...)` on the client.)
 
-### Logs, API keys, polls
+### Suppressions
 
 ```csharp
+await senddart.SuppressionCreateAsync(new SuppressionCreateOptions { Email = "a@b.com" });
+await senddart.SuppressionListAsync(new SuppressionListOptions { Origin = "bounce", Search = "acme.com", Limit = 50 });
+await senddart.SuppressionRetrieveAsync("a@b.com");              // by id or address
+await senddart.SuppressionDeleteAsync("a@b.com");                // by address: every row for it
+var added = await senddart.SuppressionBatchAddAsync(new SuppressionBatchAddOptions { Emails = new[] { "a@b.com", "c@d.com" } });
+// added.Skipped says why any were not (invalid / duplicate / already_listed)
+await senddart.SuppressionBatchRemoveAsync(new SuppressionBatchRemoveOptions { Ids = new[] { "17" }, Emails = new[] { "c@d.com" } });
+```
+
+### Inboxes
+
+Shared inboxes with conversations, labels, drafts and agent settings. Path ids
+come first, in path order. Sends (reply, forward, draft send) need a
+full-access key and accept an `idempotencyKey`:
+
+```csharp
+var inbox = await senddart.InboxCreateAsync(new InboxCreateOptions
+{
+    EmailAddress = "support@yourdomain.com", Name = "Support",
+    Receiving = "domain",                 // when the domain does not receive yet
+});
+await senddart.InboxLabelCreateAsync(inbox.Id, new InboxLabelCreateOptions { Name = "VIP", Color = "red" });
+
+var threads = await senddart.InboxThreadListAsync(inbox.Id, new InboxThreadListOptions { Unread = true, Limit = 25 });
+await senddart.InboxThreadSearchAsync(inbox.Id, new InboxThreadSearchOptions { Query = "invoice has:attachment" });
+await senddart.InboxThreadUpdateAsync(inbox.Id, threadId, new InboxThreadUpdateOptions
+{
+    Folder = "archive", Read = true, Assignee = Patch.Clear<string>(),   // unassign
+});
+await senddart.InboxThreadAddLabelsAsync(inbox.Id, threadId, new InboxThreadAddLabelsOptions { Labels = new[] { labelId } });
+var emails = await senddart.InboxThreadListEmailsAsync(inbox.Id, threadId);
+await senddart.InboxThreadReplyAsync(inbox.Id, threadId, emails.Data[^1].Id,
+    new InboxThreadReplyOptions { TextBody = "Thanks!" }, idempotencyKey: "reply-123");
+await senddart.InboxThreadForwardAsync(inbox.Id, threadId, emails.Data[^1].Id,
+    new InboxThreadForwardOptions { To = "ops@yourdomain.com" });
+
+var draft = await senddart.InboxDraftCreateAsync(inbox.Id, new InboxDraftCreateOptions
+{
+    Mode = "reply", EmailId = emails.Data[^1].Id, TextBody = "Draft",
+});
+await senddart.InboxDraftSendAsync(inbox.Id, draft.Id);
+
+await senddart.InboxAgentUpdateAsync(inbox.Id, new InboxAgentUpdateOptions
+{
+    Instructions = "Be brief.", Actions = new[] { "draft_reply" },
+    Tone = new InboxAgentTone { Length = 20, Register = 40 },     // settings only
+});
+```
+
+Inbox-rule refusals are a 422 `validation_error` (or 404 `not_found`) with a
+machine-readable `code`, e.g. `receiving_choice_required` — read it from
+`ex.Extra["code"]`.
+
+### Account, logs, API keys, usage, polls
+
+```csharp
+Account me = await senddart.AccountRetrieveAsync();             // GET /user: plan, status, timezone
 await senddart.LogListAsync(new LogListOptions { Limit = 100, Method = "POST", Status = 429 });
 await senddart.ApiKeyListAsync();
+ApiKeyCreated key = await senddart.ApiKeyCreateAsync(new ApiKeyCreateOptions
+{
+    Name = "CI", Permission = "sending_access", DomainIds = new[] { domainId },
+});                                                              // key.Token: the secret, shown once
+await senddart.ApiKeyUpdateAsync(key.Id, new ApiKeyUpdateOptions { Name = "CI (old)" });
+await senddart.ApiKeyDeleteAsync(key.Id);
+Usage usage = await senddart.UsageRetrieveAsync();               // meters; a null Limit = unlimited
 await senddart.PollListAsync();
 await senddart.PollRetrieveAsync(emailId);
 ```
 
-**API keys are created, re-scoped and revoked in the dashboard**, at
-[senddart.com/app/api-keys](https://www.senddart.com/app/api-keys). Those
-routes accept a signed-in dashboard session only, so `ApiKeyListAsync` is the
-entire API-key surface of this SDK. That is the point: a key that leaks cannot
-mint itself a replacement, widen its own permission, or revoke the keys around
-it — the blast radius stays whatever the leaked key could already do.
+**Creating, updating and revoking keys needs a full-access key** (or the
+dashboard). A sending-only key gets 401 `restricted_api_key`, so a leaked
+sending key cannot mint itself a wider one.
 
-An API key's `Token` is only ever the 8-character display prefix (e.g.
-`mb_ab12`); the full secret is shown once, in the dashboard, at creation.
+A listed API key's `Token` is only the 8-character display prefix (e.g.
+`mb_ab12`); the full secret is returned once, by `ApiKeyCreateAsync`.
+`TotalUses` counts the requests it has authenticated and `CreatedBy` names who
+created it (null when not recorded).
 
 ### Pagination
 
@@ -436,6 +648,18 @@ events cap at 20. That 1,000 is a ceiling, not a promise: `HasMore` stays
 truthful when it bites, so always page with `After` rather than assuming one
 call drained the collection.
 
+`SendDartPagination.ListAllAsync` does that walk for you as an
+`IAsyncEnumerable<T>`, fetching pages lazily (100 rows per request by default):
+
+```csharp
+await foreach (var contact in SendDartPagination.ListAllAsync(
+    (page, ct) => senddart.ContactListAsync(new ContactListOptions { Domain = "example.com", Limit = page.Limit, After = page.After }, ct),
+    c => c.Id))
+{
+    Console.WriteLine(contact.Email);
+}
+```
+
 ### Idempotency
 
 `EmailSendAsync` and `EmailBatchAsync` accept an idempotency key so a retry
@@ -453,7 +677,9 @@ await senddart.EmailSendAsync(message, idempotencyKey: "order-123");
 - Replaying a completed key returns the original response. Reusing it with a
   different payload is 409 `invalid_idempotent_request`; while the first request
   is still in flight it is 409 `concurrent_idempotent_requests`.
-- **`POST /emails`, `POST /emails/batch`, and received-email reply/forward honour the header.** The
+- **`POST /emails`, `POST /emails/batch`, received-email reply/forward and the
+  inbox sends (`InboxThreadReplyAsync`, `InboxThreadForwardAsync`,
+  `InboxDraftSendAsync`) honour the header.** The
   `idempotencyKey` parameter on `EventSendAsync` / `EventCreateAsync` is sent but
   ignored by the API — retrying those creates a second record. De-duplicate on
   your side instead.

@@ -30,10 +30,12 @@ type ReceivedEmailRaw struct {
 
 // ReceivedEmail is an inbound email as returned by GET /emails/receiving/:id.
 type ReceivedEmail struct {
-	Object string   `json:"object"`
-	Id     string   `json:"id"`
-	From   string   `json:"from"`
-	To     []string `json:"to"`
+	Object string `json:"object"`
+	Id     string `json:"id"`
+	From   string `json:"from"`
+	// FromName is the sender's display name; empty when there is none.
+	FromName string   `json:"from_name,omitempty"`
+	To       []string `json:"to"`
 	// DomainId is the receiving domain the message arrived on.
 	DomainId    string   `json:"domain_id"`
 	Cc          []string `json:"cc,omitempty"`
@@ -57,7 +59,21 @@ type ReceivedEmail struct {
 	RawAvailable   bool                 `json:"raw_available"`
 	Raw            *ReceivedEmailRaw    `json:"raw,omitempty"`
 	RawUrl         string               `json:"raw_url,omitempty"`
-	CreatedAt      string               `json:"created_at"`
+	// Read reports whether the message has been opened (or marked read with
+	// Receiving.Update).
+	Read bool `json:"read"`
+	// ReadAt is when it was first read (ISO 8601); empty while unread.
+	ReadAt string `json:"read_at,omitempty"`
+	// Snippet is the start of the plain-text body (about 180 characters);
+	// empty when there is no text.
+	Snippet   string `json:"snippet,omitempty"`
+	CreatedAt string `json:"created_at"`
+}
+
+// UpdateReceivedEmailRequest is the payload for Receiving.Update.
+type UpdateReceivedEmailRequest struct {
+	// Read marks the message read (true) or unread (false). Always sent.
+	Read bool `json:"read"`
 }
 
 // ForwardReceivedEmailRequest forwards a received email.
@@ -86,6 +102,14 @@ type ListReceivedEmailsRequest struct {
 	// ReceivedFor restricts to messages received for this address (matches
 	// the received_for recipients).
 	ReceivedFor string
+	// Search matches sender, recipients and subject; Query is Resend's name
+	// for it. Set one of them.
+	Search string
+	Query  string
+	// CreatedAfter and CreatedBefore bound the receive time (ISO 8601); a
+	// malformed value is a 422.
+	CreatedAfter  string
+	CreatedBefore string
 }
 
 // ReceivingAddressStats is one row of Receiving.ListAddresses: inbound volume
@@ -142,6 +166,14 @@ func (s *ReceivingService) ListFilteredWithContext(ctx context.Context, params *
 		if params.ReceivedFor != "" {
 			q.Set("received_for", params.ReceivedFor)
 		}
+		for k, v := range map[string]string{
+			"search": params.Search, "query": params.Query,
+			"created_after": params.CreatedAfter, "created_before": params.CreatedBefore,
+		} {
+			if v != "" {
+				q.Set(k, v)
+			}
+		}
 	}
 	path := "/emails/receiving"
 	if enc := q.Encode(); enc != "" {
@@ -170,6 +202,18 @@ func (s *ReceivingService) Get(id string) (*ReceivedEmail, error) {
 // GetWithContext retrieves a received email. GET /emails/receiving/:id
 func (s *ReceivingService) GetWithContext(ctx context.Context, id string) (*ReceivedEmail, error) {
 	return request[ReceivedEmail](ctx, s.client, http.MethodGet, "/emails/receiving/"+esc(id), nil, nil)
+}
+
+// Update marks a received email read or unread (write scope) and returns the
+// updated message. PATCH /emails/receiving/:id
+func (s *ReceivingService) Update(id string, params *UpdateReceivedEmailRequest) (*ReceivedEmail, error) {
+	return s.UpdateWithContext(context.Background(), id, params)
+}
+
+// UpdateWithContext marks a received email read or unread.
+// PATCH /emails/receiving/:id
+func (s *ReceivingService) UpdateWithContext(ctx context.Context, id string, params *UpdateReceivedEmailRequest) (*ReceivedEmail, error) {
+	return request[ReceivedEmail](ctx, s.client, http.MethodPatch, "/emails/receiving/"+esc(id), params, nil)
 }
 
 // ListAttachments lists a received email's attachments. Passing nil params

@@ -18,14 +18,26 @@ import java.util.Map;
  *
  * <p>Non-2xx responses never reach this class — they throw
  * {@link SendDartException} instead.
+ *
+ * <p>{@link #headers()} / {@link #rateLimit()} carry the response headers of
+ * this exact call (safe to read from any thread).
  */
 public final class SendDartResponse {
     private final int statusCode;
     private final String raw;
     private final Object json;
+    private final Map<String, String> headers;
 
     public SendDartResponse(int statusCode, String raw) {
+        this(statusCode, raw, null);
+    }
+
+    /**
+     * @param headers the response headers, or {@code null} for none
+     */
+    public SendDartResponse(int statusCode, String raw, Map<String, String> headers) {
         this.statusCode = statusCode;
+        this.headers = ResponseMeta.normalize(headers);
         this.raw = raw == null ? "" : raw;
         Object parsed = null;
         if (!this.raw.isEmpty()) {
@@ -40,6 +52,15 @@ public final class SendDartResponse {
 
     /** HTTP status code (always 2xx). */
     public int statusCode() { return statusCode; }
+
+    /** Response headers, read-only and case-insensitive; never {@code null}. */
+    public Map<String, String> headers() { return headers; }
+
+    /** One response header, matched case-insensitively, or {@code null}. */
+    public String header(String name) { return name == null ? null : headers.get(name); }
+
+    /** The {@code RateLimit-*} / {@code Retry-After} headers of this response, typed. */
+    public RateLimit rateLimit() { return RateLimit.from(headers); }
 
     /** The exact response body as sent by the server. */
     public String raw() { return raw; }

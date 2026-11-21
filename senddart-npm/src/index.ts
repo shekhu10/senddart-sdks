@@ -18,7 +18,7 @@ import type {
   CampaignStats, CampaignAbResult, CampaignEngagement,
   Segment, SegmentContact, CreateSegmentOptions, UpdateSegmentOptions, ListSegmentsParams,
   Topic, CreateTopicOptions, UpdateTopicOptions, ListTopicsParams,
-  Template, TemplateListItem, CreateTemplateOptions, UpdateTemplateOptions, DuplicateTemplateOptions,
+  Template, TemplateListItem, ListTemplatesParams, CreateTemplateOptions, UpdateTemplateOptions, DuplicateTemplateOptions,
   Automation, CreateAutomationOptions, UpdateAutomationOptions,
   AddAutomationStepOptions, UpdateAutomationStepOptions, AutomationStep, AutomationRun, ListAutomationRunsParams,
   AutomationAiOptions, AutomationAiResult,
@@ -27,55 +27,43 @@ import type {
   LogEntry, SendEventOptions, SendEventResponse, CreateEventOptions, UpdateEventOptions, EventDefinition,
   ApiKey,
   ListResponse, RemovedResponse,
+  ResponseHeaders, RateLimitInfo, SendDartError,
+  NamedObjectRef, CampaignTestOptions, CampaignTestSend, CampaignContinueResult,
+  CampaignBouncedContacts, CampaignBouncedContactsRemoved, CampaignBatches,
+  CreateCampaignFollowupOptions, UpdateCampaignFollowupOptions, CampaignFollowupWriteResult,
+  CampaignFollowupDetail, CampaignFollowupCanceled,
+  MoveSegmentContactsOptions, SegmentMoveResult, ContactImportPreview, Account,
 } from './types';
+import type {
+  EmailShare, EmailMetricsParams, EmailMetrics,
+  ListWebhookEventsParams, WebhookEventRecord, WebhookEventAttempt, WebhookEventReplay,
+  CreateApiKeyOptions, CreatedApiKey, UpdateApiKeyOptions, UpdatedApiKey,
+  ListCampaignRecipientsParams, CampaignRecipient, ListCampaignClickedLinksParams, CampaignClickedLinks,
+  AutomationRunCancelResult,
+} from './types_p2';
+import { p, addPagination, qs, paginate, setAll } from './query';
+import { Inboxes } from './inboxes';
+import { Suppressions, UsageResource } from './resources_p2';
 
 export * from './types';
+export * from './types_p2';
+export * from './inbox_types';
 export { DEFAULT_BASE_URL, VERSION, USER_AGENT, IDEMPOTENCY_KEY_MAX_LENGTH };
-
-/**
- * Tagged template that percent-encodes every interpolated segment, so an id
- * like `../api-keys` or `dom_x/../../admin` can't traverse the URL path and
- * forge a request to a different endpoint. Use for all id-bearing paths; the
- * static string parts (which contain the intended `/`) pass through verbatim.
- */
-function p(strings: TemplateStringsArray, ...values: unknown[]): string {
-  return strings.reduce(
-    (acc, s, i) => acc + s + (i < values.length ? encodeURIComponent(String(values[i])) : ''),
-    '',
-  );
-}
-
-/** Append `limit`/`after`/`before` to a URLSearchParams, skipping absent ones. */
-function addPagination(q: URLSearchParams, params?: PaginationParams): URLSearchParams {
-  if (params?.limit != null) q.set('limit', String(params.limit));
-  if (params?.after != null) q.set('after', params.after);
-  if (params?.before != null) q.set('before', params.before);
-  return q;
-}
-
-/** Render a URLSearchParams as `?a=b`, or `''` when empty. */
-function qs(q: URLSearchParams): string {
-  const s = q.toString();
-  return s ? `?${s}` : '';
-}
-
-/** Build a `?limit=&after=&before=` query string from pagination params. */
-function paginate(params?: PaginationParams): string {
-  return params ? qs(addPagination(new URLSearchParams(), params)) : '';
-}
 
 /** Inbound (received) email — accessed as `mb.emails.receiving`. */
 class ReceivingEmails {
   constructor(private readonly http: HttpClient) {}
   /**
-   * List received emails. GET /emails/receiving — optional `received_for` filter.
+   * List received emails. GET /emails/receiving — optional `received_for`,
+   * `search` (or `query`) and a `created_after` / `created_before` window
+   * (ISO 8601; a malformed value is a 422).
    *
    * Note the divergent default: with no `limit` and no cursor this returns up
    * to 1000 rows in one response. Pass `limit` for normal 1–100 paging.
    */
   list(params?: ListReceivedEmailsParams): Promise<Result<ListResponse<ReceivedEmail>>> {
     const q = addPagination(new URLSearchParams(), params);
-    if (params?.received_for != null) q.set('received_for', params.received_for);
+    setAll(q, params, ['received_for', 'search', 'query', 'created_after', 'created_before']);
     return this.http.request('GET', `/emails/receiving${qs(q)}`);
   }
   /**
@@ -127,6 +115,14 @@ class ReceivingEmails {
   reply(id: string, payload: ReplyReceivedEmailOptions, options?: RequestOptions): Promise<Result<ObjectRef<'email'>>> {
     return this.http.request('POST', p`/emails/receiving/${id}/reply`, payload, options);
   }
+  /**
+   * Mark a received email read (`{ read: true }`) or unread (`{ read: false }`).
+   * Returns the updated email. Marking it read again keeps the original
+   * `read_at`. PATCH /emails/receiving/:id (write scope)
+   */
+  update(id: string, payload: { read: boolean }): Promise<Result<ReceivedEmail>> {
+    return this.http.request('PATCH', p`/emails/receiving/${id}`, payload);
+  }
   /** Delete a received email. DELETE /emails/receiving/:id */
   remove(id: string): Promise<Result<RemovedResponse>> {
     return this.http.request('DELETE', p`/emails/receiving/${id}`);
@@ -167,9 +163,13 @@ class Emails {
    * (no status/html/text/events). Optional filters: `campaign_id`,
    * `automation_id`, `source` (`individual` = all one-off sends, `api` =
    * API-key one-offs, `dashboard` = dashboard-composed one-offs),
-   * `domain_id`, `status` (matched
-   * against `last_event`), `search` (recipients / subject / sender) and
-   * `folder` (`outbox` / `sent` / `scheduled` / `failed`).
+   * `domain_id`, `status` / `statuses` (one or more current statuses, merged;
+   * an unknown one is a 422), `api_key_id` (the key that sent it), `search`
+   * or `query` (recipients / subject / sender),
+   * `folder` (`outbox` / `sent` / `scheduled` / `failed`), `engagement`
+   * (`delivered` / `opened` / `clicked` / `replied` / `bounced` /
+   * `complained`), `campaign_scope: 'direct'` (one-off sends only) and a
+   * `created_after` / `created_before` ISO 8601 window.
    */
   list(params?: ListEmailsParams): Promise<Result<ListResponse<SentEmailListItem>>> {
     const q = addPagination(new URLSearchParams(), params);
@@ -178,8 +178,14 @@ class Emails {
     if (params?.source != null) q.set('source', params.source);
     if (params?.domain_id != null) q.set('domain_id', params.domain_id);
     if (params?.status != null) q.set('status', params.status);
+    setAll(q, params, ['statuses', 'api_key_id']);
     if (params?.search != null) q.set('search', params.search);
+    if (params?.query != null) q.set('query', params.query);
     if (params?.folder != null) q.set('folder', params.folder);
+    if (params?.engagement != null) q.set('engagement', params.engagement);
+    if (params?.campaign_scope != null) q.set('campaign_scope', params.campaign_scope);
+    if (params?.created_after != null) q.set('created_after', params.created_after);
+    if (params?.created_before != null) q.set('created_before', params.created_before);
     return this.http.request('GET', `/emails${qs(q)}`);
   }
   /**
@@ -189,6 +195,23 @@ class Emails {
    */
   sources(): Promise<Result<ListResponse<EmailSource>>> {
     return this.http.request('GET', '/emails/sources');
+  }
+  /**
+   * Counts of what happened to the account's email in a window of UTC days
+   * (default the last 7, at most 92), optionally split by `period`, `domain`
+   * and `campaign`. GET /emails/metrics
+   */
+  metrics(params?: EmailMetricsParams): Promise<Result<EmailMetrics>> {
+    const q = setAll(new URLSearchParams(), params, ['start_date', 'end_date', 'dimensions', 'domain_id', 'campaign_id', 'broadcast_id']);
+    return this.http.request('GET', `/emails/metrics${qs(q)}`);
+  }
+  /**
+   * Create the public, read-only link to one sent email, valid 48 hours. A new
+   * link revokes the previous one; the URL is in this response only. Write
+   * scope. POST /emails/:id/share
+   */
+  share(id: string): Promise<Result<EmailShare>> {
+    return this.http.request('POST', p`/emails/${id}/share`);
   }
   /** Retrieve a sent email and its events. GET /emails/:id */
   get(id: string): Promise<Result<Email>> {
@@ -302,15 +325,31 @@ class Domains {
    * Detect a domain's DNS provider and the one-click apply methods available
    * (Cloudflare token, GoDaddy key/secret, hosted Domain Connect, panel deep-link).
    * GET /domains/:id/dns/detect
+   *
+   * @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+   * answers `410 dns_setup_disabled`. Add the records from `domains.get` /
+   * `domains.recordsCsv` at your DNS provider. This method will be removed in 2.0.
    */
   detectDns(id: string): Promise<Result<{ provider: unknown; nameservers: string[]; methods: Array<Record<string, unknown>> }>> {
     return this.http.request('GET', p`/domains/${id}/dns/detect`);
   }
-  /** Apply this domain's DNS records via the Cloudflare API, then auto-verify. POST /domains/:id/dns/cloudflare */
+  /**
+   * Apply this domain's DNS records via the Cloudflare API, then auto-verify. POST /domains/:id/dns/cloudflare
+   *
+   * @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+   * answers `410 dns_setup_disabled`. Add the records from `domains.get` /
+   * `domains.recordsCsv` at your DNS provider. This method will be removed in 2.0.
+   */
   applyCloudflareDns(id: string, payload: { token: string }): Promise<Result<Record<string, unknown>>> {
     return this.http.request('POST', p`/domains/${id}/dns/cloudflare`, payload);
   }
-  /** Apply this domain's DNS records via the GoDaddy API, then auto-verify. POST /domains/:id/dns/godaddy */
+  /**
+   * Apply this domain's DNS records via the GoDaddy API, then auto-verify. POST /domains/:id/dns/godaddy
+   *
+   * @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+   * answers `410 dns_setup_disabled`. Add the records from `domains.get` /
+   * `domains.recordsCsv` at your DNS provider. This method will be removed in 2.0.
+   */
   applyGoDaddyDns(id: string, payload: { key: string; secret: string }): Promise<Result<Record<string, unknown>>> {
     return this.http.request('POST', p`/domains/${id}/dns/godaddy`, payload);
   }
@@ -318,6 +357,10 @@ class Domains {
    * Apply this domain's DNS records via the Namecheap API (existing records are
    * preserved), then auto-verify. Namecheap must have the calling server's IP
    * whitelisted in the account's API settings. POST /domains/:id/dns/namecheap
+   *
+   * @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+   * answers `410 dns_setup_disabled`. Add the records from `domains.get` /
+   * `domains.recordsCsv` at your DNS provider. This method will be removed in 2.0.
    */
   applyNamecheapDns(id: string, payload: { apiUser: string; apiKey: string; userName?: string }): Promise<Result<Record<string, unknown>>> {
     return this.http.request('POST', p`/domains/${id}/dns/namecheap`, payload);
@@ -436,6 +479,12 @@ class Contacts {
     create_properties?: boolean;
     /** Also add every imported email to this segment (must belong to the audience). */
     segment_id?: string;
+    /**
+     * Column mapping, `{ "<CSV header>": "email" | "first_name" | "last_name" |
+     * "unsubscribed" | "ignore" | "<property key>" }`. One column must map to
+     * `email`; a field can be used once. Unmapped headers keep their automatic meaning.
+     */
+    mapping?: Record<string, string>;
   }): Promise<Result<ImportContactsResponse>> {
     const q = new URLSearchParams();
     if (params.on_conflict) q.set('on_conflict', params.on_conflict);
@@ -445,6 +494,7 @@ class Contacts {
     if (params.csv != null) body.csv = params.csv;
     if (params.storage_key != null) body.storage_key = params.storage_key;
     if (params.file_name != null) body.file_name = params.file_name;
+    if (params.mapping != null) body.mapping = params.mapping;
     return this.http.request('POST', p`/audiences/${params.audienceId}/contacts/import` + qs(q), body);
   }
   /**
@@ -459,6 +509,20 @@ class Contacts {
     return this.http.request('POST', p`/audiences/${params.audienceId}/contacts/import/upload`, {
       filename: params.filename,
       size: params.size,
+    });
+  }
+  /**
+   * Validate an uploaded CSV (the `storage_key` from `createImportUpload`, after
+   * the PUT) and preview what `contacts.import` would do — row counts, columns,
+   * new vs existing contacts, up to 20 parsed rows and warnings. Nothing is
+   * written. Pass `mapping` (as on `contacts.import`) to preview a column
+   * mapping; the result's `mapping` is the one applied (else the automatic one).
+   * POST /audiences/:id/contacts/import/preview (write scope)
+   */
+  previewImport(params: { audienceId: string; storage_key: string; mapping?: Record<string, string> }): Promise<Result<ContactImportPreview>> {
+    return this.http.request('POST', p`/audiences/${params.audienceId}/contacts/import/preview`, {
+      storage_key: params.storage_key,
+      ...(params.mapping != null ? { mapping: params.mapping } : {}),
     });
   }
   /**
@@ -571,6 +635,10 @@ class Campaigns {
   list(params?: PaginationParams): Promise<Result<ListResponse<CampaignListItem>>> {
     return this.http.request('GET', `/campaigns${paginate(params)}`);
   }
+  /**
+   * Edit a campaign. Draft campaigns only — except a `{ name }`-only rename,
+   * which is accepted in any status.
+   */
   update(id: string, payload: UpdateCampaignOptions): Promise<Result<{ id: string }>> {
     return this.http.request('PATCH', p`/campaigns/${id}`, payload);
   }
@@ -616,6 +684,99 @@ class Campaigns {
   ab(id: string): Promise<Result<CampaignAbResult>> {
     return this.http.request('GET', p`/campaigns/${id}/ab`);
   }
+  /**
+   * Copy a campaign (any status, follow-up rules included) into a new draft.
+   * POST /campaigns/:id/duplicate → `{ object: 'campaign', id, name }`.
+   */
+  duplicate(id: string): Promise<Result<NamedObjectRef<'campaign'>>> {
+    return this.http.request('POST', p`/campaigns/${id}/duplicate`);
+  }
+  /**
+   * Send the campaign's saved content as one ordinary email to 1–5 addresses.
+   * The subject is prefixed `[Test] `, merge tags use sample/fallback values,
+   * and the campaign's status does not change. Send scope; honours an
+   * `idempotencyKey`. POST /campaigns/:id/test
+   */
+  test(id: string, payload: CampaignTestOptions, options?: RequestOptions): Promise<Result<CampaignTestSend>> {
+    return this.http.request('POST', p`/campaigns/${id}/test`, payload, options);
+  }
+  /**
+   * Save the campaign's content as a new draft template (the campaign is not
+   * changed). POST /campaigns/:id/template → `{ object: 'template', id, name }`.
+   */
+  saveAsTemplate(id: string): Promise<Result<NamedObjectRef<'template'>>> {
+    return this.http.request('POST', p`/campaigns/${id}/template`);
+  }
+  /**
+   * Resume a `paused` campaign (paused by a reputation or sending-limit check)
+   * once the server's checks pass. Send scope. Fails with `409
+   * validation_error` when the campaign is not paused or nothing is left to
+   * send. POST /campaigns/:id/continue
+   */
+  continueSending(id: string): Promise<Result<CampaignContinueResult>> {
+    return this.http.request('POST', p`/campaigns/${id}/continue`);
+  }
+  /**
+   * Audience contacts whose email bounced on this campaign: a count, up to 25
+   * addresses, and a `version` to pass to `removeBouncedContacts`.
+   * GET /campaigns/:id/bounced-contacts
+   */
+  bouncedContacts(id: string): Promise<Result<CampaignBouncedContacts>> {
+    return this.http.request('GET', p`/campaigns/${id}/bounced-contacts`);
+  }
+  /**
+   * Delete the bounced contacts from the campaign's audience. `version` must
+   * be the one `bouncedContacts` returned; if the list changed since, the API
+   * answers `409 validation_error` — review it again.
+   * POST /campaigns/:id/bounced-contacts
+   */
+  removeBouncedContacts(id: string, payload: { version: string }): Promise<Result<CampaignBouncedContactsRemoved>> {
+    return this.http.request('POST', p`/campaigns/${id}/bounced-contacts`, payload);
+  }
+  /** Daily-batch send progress: remaining recipients and past batches. GET /campaigns/:id/batches */
+  batches(id: string): Promise<Result<CampaignBatches>> {
+    return this.http.request('GET', p`/campaigns/${id}/batches`);
+  }
+  /**
+   * Add a follow-up to a campaign that is sending or sent (at most 5 active).
+   * Write + send scope. POST /campaigns/:id/followups
+   */
+  createFollowup(id: string, payload: CreateCampaignFollowupOptions): Promise<Result<CampaignFollowupWriteResult>> {
+    return this.http.request('POST', p`/campaigns/${id}/followups`, payload);
+  }
+  /** Retrieve a follow-up with its delivery counts. GET /campaigns/:id/followups/:followupId */
+  getFollowup(id: string, followupId: string): Promise<Result<CampaignFollowupDetail>> {
+    return this.http.request('GET', p`/campaigns/${id}/followups/${followupId}`);
+  }
+  /**
+   * Replace a follow-up's settings — send the full body again, plus
+   * `resend_previously_sent` to re-send to recipients who already got it.
+   * Write + send scope. PATCH /campaigns/:id/followups/:followupId
+   */
+  updateFollowup(id: string, followupId: string, payload: UpdateCampaignFollowupOptions): Promise<Result<CampaignFollowupWriteResult>> {
+    return this.http.request('PATCH', p`/campaigns/${id}/followups/${followupId}`, payload);
+  }
+  /**
+   * Cancel a follow-up (pending deliveries stop; sent ones stay).
+   * DELETE /campaigns/:id/followups/:followupId → `{ object, id, canceled: true }`.
+   */
+  removeFollowup(id: string, followupId: string): Promise<Result<CampaignFollowupCanceled>> {
+    return this.http.request('DELETE', p`/campaigns/${id}/followups/${followupId}`);
+  }
+  /**
+   * One page of the people a campaign went to, optionally only one outcome
+   * (`type`). Pages forward with `after` (the last row's `id`).
+   * GET /campaigns/:id/recipients
+   */
+  recipients(id: string, params?: ListCampaignRecipientsParams): Promise<Result<ListResponse<CampaignRecipient>>> {
+    const q = setAll(new URLSearchParams(), params, ['type', 'limit', 'after']);
+    return this.http.request('GET', p`/campaigns/${id}/recipients` + qs(q));
+  }
+  /** Every tracked link with its click total, most-clicked first. GET /campaigns/:id/clicked-links */
+  clickedLinks(id: string, params?: ListCampaignClickedLinksParams): Promise<Result<CampaignClickedLinks>> {
+    const q = setAll(new URLSearchParams(), params, ['limit']);
+    return this.http.request('GET', p`/campaigns/${id}/clicked-links` + qs(q));
+  }
   remove(id: string): Promise<Result<RemovedResponse>> {
     return this.http.request('DELETE', p`/campaigns/${id}`);
   }
@@ -646,6 +807,14 @@ class Segments {
   update(id: string, payload: UpdateSegmentOptions): Promise<Result<Segment>> {
     return this.http.request('PATCH', p`/segments/${id}`, payload);
   }
+  /**
+   * Move one contact (`contact_id`) or all of them (`all: true`) to another
+   * segment of the same audience. `preview: true` counts and checks without
+   * moving. Contacts themselves are not changed. POST /segments/:id/move
+   */
+  move(id: string, payload: MoveSegmentContactsOptions): Promise<Result<SegmentMoveResult>> {
+    return this.http.request('POST', p`/segments/${id}/move`, payload);
+  }
   remove(id: string): Promise<Result<RemovedResponse>> {
     return this.http.request('DELETE', p`/segments/${id}`);
   }
@@ -663,10 +832,12 @@ class Templates {
   }
   /**
    * List templates. Rows are the trimmed {@link TemplateListItem} (no `from`,
-   * `reply_to`, `text` or `variables`). Defaults to 20 per page.
+   * `reply_to`, `text` or `variables`). Defaults to 20 per page. `folder_id`
+   * narrows to one folder, or `'root'` for templates in no folder.
    */
-  list(params?: PaginationParams): Promise<Result<ListResponse<TemplateListItem>>> {
-    return this.http.request('GET', `/templates${paginate(params)}`);
+  list(params?: ListTemplatesParams): Promise<Result<ListResponse<TemplateListItem>>> {
+    const q = setAll(addPagination(new URLSearchParams(), params), params, ['folder_id']);
+    return this.http.request('GET', `/templates${qs(q)}`);
   }
   /** Returns the slim ack { object: 'template', id }. */
   update(id: string, payload: UpdateTemplateOptions): Promise<Result<ObjectRef<'template'>>> {
@@ -723,6 +894,11 @@ class Automations {
   list(params?: PaginationParams): Promise<Result<ListResponse<Automation>>> {
     return this.http.request('GET', `/automations${paginate(params)}`);
   }
+  /**
+   * Update an automation. Enabling one whose contacts have waited over an hour
+   * fails with `409 waiting_enrollments` (`error.waiting`, `error.oldest`) —
+   * repeat with `on_waiting: 'resume'` or `'skip_waiting'`.
+   */
   update(id: string, payload: UpdateAutomationOptions): Promise<Result<Automation>> {
     return this.http.request('PATCH', p`/automations/${id}`, payload);
   }
@@ -744,18 +920,25 @@ class Automations {
   /**
    * List an automation's runs, newest first. GET /automations/:id/runs —
    * optionally filtered to one or more `status` values (`running`,
-   * `completed`, `failed`, `skipped`), applied before paging.
+   * `completed`, `failed`, `skipped`, `cancelled`, `quota_exceeded`) and a
+   * `created_after` / `created_before` window, applied before paging. A bad
+   * status or date is a 422.
    */
   runs(id: string, params?: ListAutomationRunsParams): Promise<Result<ListResponse<AutomationRun>>> {
-    const q = addPagination(new URLSearchParams(), params);
-    if (params?.status != null) {
-      q.set('status', Array.isArray(params.status) ? params.status.join(',') : params.status);
-    }
+    const q = setAll(addPagination(new URLSearchParams(), params), params, ['status', 'created_after', 'created_before']);
     return this.http.request('GET', p`/automations/${id}/runs` + qs(q));
   }
   /** Retrieve a single automation run. GET /automations/:id/runs/:runId */
   getRun(id: string, runId: string): Promise<Result<AutomationRun>> {
     return this.http.request('GET', p`/automations/${id}/runs/${runId}`);
+  }
+  /**
+   * Stop one running run; the contact leaves the flow where it was and the run
+   * ends `cancelled`. A run that already finished comes back unchanged with
+   * `cancelled: false`. Write scope. POST /automations/:id/runs/:runId/cancel
+   */
+  cancelRun(id: string, runId: string): Promise<Result<AutomationRunCancelResult>> {
+    return this.http.request('POST', p`/automations/${id}/runs/${runId}/cancel`);
   }
   /** Stop an automation — prevents new runs; in-progress runs finish. POST /automations/:id/stop */
   stop(id: string): Promise<Result<Automation>> {
@@ -769,6 +952,10 @@ class Automations {
    */
   createWithAi(id: string, payload: AutomationAiOptions): Promise<Result<AutomationAiResult>> {
     return this.http.request('POST', p`/automations/${id}/ai`, payload);
+  }
+  /** Copy an automation (trigger, steps, connections) into a new, disabled one. POST /automations/:id/duplicate */
+  duplicate(id: string): Promise<Result<Automation>> {
+    return this.http.request('POST', p`/automations/${id}/duplicate`);
   }
   remove(id: string): Promise<Result<RemovedResponse>> {
     return this.http.request('DELETE', p`/automations/${id}`);
@@ -807,6 +994,32 @@ class Webhooks {
    */
   test(id: string): Promise<Result<WebhookTestResult>> {
     return this.http.request('POST', p`/webhooks/${id}/test`);
+  }
+  /**
+   * What this endpoint was sent, newest first: one row per event (message id).
+   * Filters `status` and `type`; pages forward with `after` (an event id).
+   * GET /webhooks/:id/events
+   */
+  listEvents(id: string, params?: ListWebhookEventsParams): Promise<Result<ListResponse<WebhookEventRecord>>> {
+    const q = setAll(new URLSearchParams(), params, ['limit', 'after', 'status', 'type']);
+    return this.http.request('GET', p`/webhooks/${id}/events` + qs(q));
+  }
+  /** One event with the payload that was sent. GET /webhooks/:id/events/:eventId */
+  getEvent(id: string, eventId: string): Promise<Result<WebhookEventRecord>> {
+    return this.http.request('GET', p`/webhooks/${id}/events/${eventId}`);
+  }
+  /** Every try at delivering one event, oldest first. GET /webhooks/:id/events/:eventId/attempts */
+  listEventAttempts(id: string, eventId: string): Promise<Result<ListResponse<WebhookEventAttempt>>> {
+    return this.http.request('GET', p`/webhooks/${id}/events/${eventId}/attempts`);
+  }
+  /**
+   * Send one event again, now: same payload and message id, one attempt, no
+   * automatic retries. A disabled endpoint, one no longer listening for the
+   * type, or a test event is a `422 validation_error`. Write scope.
+   * POST /webhooks/:id/events/:eventId/replay
+   */
+  replayEvent(id: string, eventId: string): Promise<Result<WebhookEventReplay>> {
+    return this.http.request('POST', p`/webhooks/${id}/events/${eventId}/replay`);
   }
   remove(id: string): Promise<Result<RemovedResponse>> {
     return this.http.request('DELETE', p`/webhooks/${id}`);
@@ -979,6 +1192,10 @@ class Events {
   create(payload: CreateEventOptions, options?: RequestOptions): Promise<Result<EventDefinition>> {
     return this.http.request('POST', '/events', payload, options);
   }
+  /** One custom-event definition, by its id or its name. GET /events/:id */
+  get(idOrName: string): Promise<Result<EventDefinition>> {
+    return this.http.request('GET', p`/events/${idOrName}`);
+  }
   /** List custom-event definitions. GET /events */
   list(params?: PaginationParams): Promise<Result<ListResponse<EventDefinition>>> {
     return this.http.request('GET', `/events${paginate(params)}`);
@@ -995,17 +1212,20 @@ class Events {
 }
 
 /**
- * Read-only view of your API keys.
- *
- * Keys are created, re-scoped and revoked **in the SendDart dashboard only**,
- * so this resource deliberately exposes nothing but `list()`. That is a
- * security property: a key that leaks cannot mint itself a replacement, widen
- * its own permission or domain scope, or revoke the keys around it. The API
- * enforces it server-side — POST/PATCH/DELETE on `/api-keys` answer
- * `403 dashboard_only` to every API-key caller, whatever its scopes.
+ * Your API keys. Listing needs read access. Creating, editing and revoking
+ * need a **full-access** key (or a signed-in session); a sending-only key gets
+ * `401 restricted_api_key`, so it cannot mint itself a wider key.
  */
 class ApiKeys {
   constructor(private readonly http: HttpClient) {}
+  /**
+   * Create a key. The full secret is in `data.token`, returned only here.
+   * `permission` defaults to `full_access`; a domain restriction (`domain_id`
+   * or `domain_ids`) is only valid on `sending_access` keys. POST /api-keys
+   */
+  create(payload: CreateApiKeyOptions): Promise<Result<CreatedApiKey>> {
+    return this.http.request('POST', '/api-keys', payload);
+  }
   /**
    * List active keys (revoked ones are excluded).
    *
@@ -1014,6 +1234,95 @@ class ApiKeys {
    */
   list(params?: PaginationParams): Promise<Result<ListResponse<ApiKey>>> {
     return this.http.request('GET', `/api-keys${paginate(params)}`);
+  }
+  /**
+   * Rename a key or change its permission or domain restriction (the secret
+   * never changes). Switching to `full_access` clears a restriction.
+   * PATCH /api-keys/:id
+   */
+  update(id: string, payload: UpdateApiKeyOptions): Promise<Result<UpdatedApiKey>> {
+    return this.http.request('PATCH', p`/api-keys/${id}`, payload);
+  }
+  /** Revoke a key; it stops working at once. DELETE /api-keys/:id */
+  remove(id: string): Promise<Result<RemovedResponse>> {
+    return this.http.request('DELETE', p`/api-keys/${id}`);
+  }
+}
+
+/** The account the API key belongs to — accessed as `mb.account`. */
+class AccountResource {
+  constructor(private readonly http: HttpClient) {}
+  /** Plan, status and timezone of the key's account. GET /user (read scope) */
+  get(): Promise<Result<Account>> {
+    return this.http.request('GET', '/user');
+  }
+}
+
+/**
+ * Parse the rate-limit headers of any result: `parseRateLimit(res.headers)`.
+ * Missing or unreadable values are `null`.
+ */
+export function parseRateLimit(headers: ResponseHeaders | null | undefined): RateLimitInfo {
+  const get = (name: string) => {
+    if (!headers) return undefined;
+    const key = Object.keys(headers).find((k) => k.toLowerCase() === name);
+    return key === undefined ? undefined : headers[key];
+  };
+  const num = (v: string | undefined) => {
+    if (v == null || v.trim() === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const retry = get('retry-after');
+  let retryAfter = num(retry);
+  if (retryAfter == null && retry) {
+    const when = Date.parse(retry);
+    if (!Number.isNaN(when)) retryAfter = Math.max(0, Math.ceil((when - Date.now()) / 1000));
+  }
+  return {
+    limit: num(get('ratelimit-limit')),
+    remaining: num(get('ratelimit-remaining')),
+    reset: num(get('ratelimit-reset')),
+    retryAfter,
+  };
+}
+
+/** Thrown by {@link autoPaginate} when a page request fails; `error` is the API error. */
+export class SendDartPaginationError extends Error {
+  constructor(readonly error: SendDartError) {
+    super(error.message);
+    this.name = 'SendDartPaginationError';
+  }
+}
+
+/**
+ * Walk every item of a cursor-paginated list, fetching pages lazily
+ * (`after` = the last item's id, until `has_more` is false):
+ *
+ * ```ts
+ * for await (const c of autoPaginate((page) => mb.contacts.list({ domain: 'acme.com', ...page }))) {
+ *   console.log(c.email);
+ * }
+ * ```
+ *
+ * `listPage` receives `{ limit, after }` (default `limit` 100). A failed page
+ * throws {@link SendDartPaginationError}. Forward-only, so `before` is refused.
+ */
+export async function* autoPaginate<T extends { id: string }>(
+  listPage: (page: PaginationParams) => Promise<Result<ListResponse<T>>>,
+  params: PaginationParams = {},
+): AsyncGenerator<T, void, undefined> {
+  if (params.before != null) throw new RangeError('autoPaginate pages forward only; pass `after`, not `before`.');
+  let after = params.after;
+  const limit = params.limit ?? 100;
+  for (;;) {
+    const res = await listPage(after == null ? { limit } : { limit, after });
+    if (res.error) throw new SendDartPaginationError(res.error);
+    const rows = res.data.data;
+    for (const row of rows) yield row;
+    const last = rows[rows.length - 1]?.id;
+    if (!res.data.has_more || !last || last === after) return;
+    after = last;
   }
 }
 
@@ -1050,6 +1359,10 @@ export class SendDart {
   readonly events: Events;
   readonly apiKeys: ApiKeys;
   readonly polls: Polls;
+  readonly account: AccountResource;
+  readonly inboxes: Inboxes;
+  readonly suppressions: Suppressions;
+  readonly usage: UsageResource;
 
   constructor(apiKey: string, options: SendDartOptions = {}) {
     const http = new HttpClient(apiKey, options);
@@ -1069,6 +1382,10 @@ export class SendDart {
     this.events = new Events(http);
     this.apiKeys = new ApiKeys(http);
     this.polls = new Polls(http);
+    this.account = new AccountResource(http);
+    this.inboxes = new Inboxes(http);
+    this.suppressions = new Suppressions(http);
+    this.usage = new UsageResource(http);
   }
 }
 

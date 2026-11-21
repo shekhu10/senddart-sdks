@@ -22,7 +22,14 @@ import java.util.Map;
  *   <li>{@code sent} + {@code sent_count} — on a partial
  *       {@code POST /emails/batch} failure made with an {@code Idempotency-Key}.
  *       See {@link #getSent()} / {@link #getSentCount()}.</li>
+ *   <li>{@code waiting} + {@code oldest} — on {@code 409 waiting_enrollments}
+ *       when enabling an automation. See {@link #getWaiting()} /
+ *       {@link #getOldest()}.</li>
  * </ul>
+ *
+ * <p>The response headers are on {@link #getHeaders()}; on a 429,
+ * {@link #getRateLimit()} reads {@code Retry-After} and the
+ * {@code RateLimit-*} headers.
  *
  * <p>Always branch on {@link #getName()} together with {@link #getStatusCode()},
  * never on {@link #getMessage()}: message text is scrubbed of provider
@@ -43,17 +50,28 @@ public class SendDartException extends RuntimeException {
      */
     @SuppressWarnings("serial")
     private final Map<String, Object> body;
+    /** Read-only case-insensitive String map (serializable TreeMap underneath). */
+    @SuppressWarnings("serial")
+    private final Map<String, String> headers;
 
     public SendDartException(int statusCode, String name, String message) {
         this(statusCode, name, message, null);
     }
 
+    public SendDartException(int statusCode, String name, String message, Map<String, Object> body) {
+        this(statusCode, name, message, body, null);
+    }
+
     /**
      * @param body the full parsed error body, or {@code null} when the response
      *             was not a JSON object
+     * @param headers the response headers, or {@code null} when there was no
+     *                response (network errors) or none were captured
      */
-    public SendDartException(int statusCode, String name, String message, Map<String, Object> body) {
+    public SendDartException(int statusCode, String name, String message, Map<String, Object> body,
+                             Map<String, String> headers) {
         super(message);
+        this.headers = ResponseMeta.normalize(headers);
         this.statusCode = statusCode;
         this.name = name == null ? "application_error" : name;
         this.body = body == null
@@ -73,6 +91,38 @@ public class SendDartException extends RuntimeException {
      * {@code limit} / {@code reputation} / {@code sent} fields.
      */
     public Map<String, Object> getBody() { return body; }
+
+    /**
+     * Response headers of the failed request, read-only and case-insensitive;
+     * empty (never {@code null}) for network errors.
+     */
+    public Map<String, String> getHeaders() { return headers; }
+
+    /**
+     * The {@code RateLimit-*} / {@code Retry-After} headers, typed — most
+     * useful on a 429 once the transport's automatic retries are spent.
+     */
+    public RateLimit getRateLimit() { return RateLimit.from(headers); }
+
+    /**
+     * On {@code 409 waiting_enrollments}: how many contacts were left waiting
+     * while the automation was off, else {@code null}. Not retryable as is —
+     * repeat the update with
+     * {@code UpdateAutomationRequest.Builder#onWaiting("resume" | "skip_waiting")}.
+     */
+    public Integer getWaiting() {
+        Object v = body.get("waiting");
+        return v instanceof Number ? ((Number) v).intValue() : null;
+    }
+
+    /**
+     * On {@code 409 waiting_enrollments}: the oldest waiting contact's due
+     * time (ISO 8601), else {@code null}.
+     */
+    public String getOldest() {
+        Object v = body.get("oldest");
+        return v instanceof String ? (String) v : null;
+    }
 
     /** Original logical email for a failed/unconfirmed send. Inspect before resending. */
     public String getId() { return body.get("id") instanceof String ? (String) body.get("id") : null; }

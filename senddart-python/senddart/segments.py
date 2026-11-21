@@ -31,12 +31,21 @@ class ListParams(TypedDict, total=False):
     before: str
 
 
+class MoveParams(TypedDict, total=False):
+    destination_id: str  # required: the segment to move contacts into
+    contact_id: str  # move this one contact ... (exactly one of contact_id / all)
+    all: bool  # ... or True to move every contact the segment resolves to
+    preview: bool  # True: count only, move nothing
+    expected_count: int  # >= 0; 409 if the source no longer has this many
+
+
 class Segments:
     """``senddart.Segments`` — the /segments endpoints."""
 
     CreateParams = CreateParams
     UpdateParams = UpdateParams
     ListParams = ListParams
+    MoveParams = MoveParams
 
     @classmethod
     def create(cls, params):
@@ -84,3 +93,15 @@ class Segments:
     def remove(cls, segment_id):
         """Delete a segment. DELETE /segments/:id"""
         return http_client.request("DELETE", f"/segments/{_e(segment_id)}")
+
+    @classmethod
+    def move(cls, segment_id, params):
+        """Move one contact (``contact_id``) or all of them (``all: True``)
+        from this segment to ``destination_id``. ``preview: True`` only counts;
+        pass that count back as ``expected_count`` to refuse (409) a move whose
+        source changed meanwhile. Returns ``{"source_id", "destination_id",
+        "source_name", "destination_name", "count", "preview", "moved"}``.
+        Incompatible rules or bad input are a 422 ``validation_error``; a busy
+        segment is a 503 ``application_error`` (retry the move).
+        POST /segments/:id/move"""
+        return http_client.request("POST", f"/segments/{_e(segment_id)}/move", params)

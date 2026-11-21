@@ -3,7 +3,7 @@
 from typing import Any, Dict, List, TypedDict, Union
 
 from . import http_client
-from .http_client import build_query, paginate, path_escape as _e
+from .http_client import paginate, path_escape as _e, pick_query
 
 
 class Attachment(TypedDict, total=False):
@@ -58,8 +58,18 @@ class ListParams(TypedDict, total=False):
     source: str  # 'individual' restricts to all one-off sends, 'api' to API-key sends, 'dashboard' to dashboard-composed mail
     domain_id: str  # only emails sent from this sending domain (domain id)
     status: str  # match the value reads expose as `last_event`, e.g. 'delivered'
+    # Several statuses (a list or a comma list), merged with `status`: bounced,
+    # canceled, clicked, complained, delivered, delivery_delayed, failed, opened,
+    # queued, replied, scheduled, sent, suppressed. An unknown one is a 422.
+    statuses: Union[str, List[str]]
+    api_key_id: str  # only emails sent with this API key
     search: str  # substring match over recipients, subject and sender
+    query: str  # alias of `search`
     folder: str  # mailbox folder: outbox | sent | scheduled | failed
+    engagement: str  # 'delivered' | 'opened' | 'clicked' | 'replied' | 'bounced' | 'complained'
+    campaign_scope: str  # 'direct': one-off sends only, campaign mail excluded
+    created_after: str  # ISO 8601 date-time, e.g. '2026-01-31T00:00:00Z' (not a cursor)
+    created_before: str  # ISO 8601 date-time; must be later than created_after
 
 
 class ReceivingListParams(TypedDict, total=False):
@@ -67,12 +77,29 @@ class ReceivingListParams(TypedDict, total=False):
     after: str
     before: str
     received_for: str  # only messages received for this address
+    search: str  # text search over the message
+    query: str  # alias of `search`
+    created_after: str  # ISO 8601 (malformed: 422)
+    created_before: str  # ISO 8601
+
+
+class MetricsParams(TypedDict, total=False):
+    start_date: str  # UTC YYYY-MM-DD (default: 6 days before end_date)
+    end_date: str  # UTC YYYY-MM-DD (default: today); a window is at most 92 days
+    dimensions: Union[str, List[str]]  # any of 'period', 'domain', 'campaign' ('broadcast' = campaign)
+    domain_id: Union[str, List[str]]  # comma list
+    campaign_id: Union[str, List[str]]  # comma list
+    broadcast_id: Union[str, List[str]]  # alias of campaign_id
 
 
 class AttachmentListParams(TypedDict, total=False):
     limit: int
     after: str
     before: str
+
+
+class ReceivingUpdateParams(TypedDict):
+    read: bool  # True marks the message read, False unread
 
 ForwardParams = TypedDict(
     "ForwardParams",
@@ -102,6 +129,7 @@ class Emails:
     SendParams = SendParams
     UpdateParams = UpdateParams
     ListParams = ListParams
+    MetricsParams = MetricsParams
     Attachment = Attachment
 
     class Receiving:
@@ -111,22 +139,23 @@ class Emails:
         ReplyParams = ReplyParams
         ListParams = ReceivingListParams
         AttachmentListParams = AttachmentListParams
+        UpdateParams = ReceivingUpdateParams
 
         @classmethod
         def list(cls, params=None):
             """List received emails, optionally filtered by ``received_for``
-            (only messages received for that address). GET /emails/receiving
+            (only messages received for that address), ``search`` (or its
+            alias ``query``) and the ``created_after`` / ``created_before``
+            ISO 8601 window (a malformed date is a 422). GET /emails/receiving
 
             Called with no ``limit`` and no cursor this returns up to 1000
             messages in one response; pass ``limit`` for normal 1-100 paging."""
-            params = params or {}
-            qs = build_query(
-                {
-                    "limit": params.get("limit"),
-                    "after": params.get("after"),
-                    "before": params.get("before"),
-                    "received_for": params.get("received_for"),
-                }
+            qs = pick_query(
+                params,
+                (
+                    "limit", "after", "before", "received_for", "search", "query",
+                    "created_after", "created_before",
+                ),
             )
             return http_client.request("GET", f"/emails/receiving{qs}")
 
@@ -141,6 +170,14 @@ class Emails:
         def get(cls, email_id):
             """Retrieve a received email. GET /emails/receiving/:id"""
             return http_client.request("GET", f"/emails/receiving/{_e(email_id)}")
+
+        @classmethod
+        def update(cls, email_id, params):
+            """Mark a received email read (``{"read": True}``) or unread
+            (``{"read": False}``). Needs the write scope. Returns the full
+            received email, including ``read`` and ``read_at`` (ISO or
+            ``None``). PATCH /emails/receiving/:id"""
+            return http_client.request("PATCH", f"/emails/receiving/{_e(email_id)}", params)
 
         @classmethod
         def list_attachments(cls, email_id, params=None):
@@ -238,24 +275,47 @@ class Emails:
         ``campaign_id`` or ``automation_id`` is supplied), ``domain_id``,
         ``status`` (matched against the
         value reads expose as ``last_event``), ``search`` (recipients,
-        subject, sender) and ``folder`` (``outbox`` / ``sent`` / ``scheduled`` /
-        ``failed``). GET /emails"""
-        params = params or {}
-        qs = build_query(
-            {
-                "limit": params.get("limit"),
-                "after": params.get("after"),
-                "before": params.get("before"),
-                "campaign_id": params.get("campaign_id"),
-                "automation_id": params.get("automation_id"),
-                "source": params.get("source"),
-                "domain_id": params.get("domain_id"),
-                "status": params.get("status"),
-                "search": params.get("search"),
-                "folder": params.get("folder"),
-            }
+        subject, sender), ``folder`` (``outbox`` / ``sent`` / ``scheduled`` /
+        ``failed``), ``engagement`` (``delivered`` / ``opened`` / ``clicked``
+        / ``replied`` / ``bounced`` / ``complained``), ``campaign_scope``
+        (``direct``: one-off sends only) and the ``created_after`` /
+        ``created_before`` ISO 8601 date-time range (named so because
+        ``after`` / ``before`` are the cursors; a malformed value is a 422).
+        ``statuses`` (a list or comma list, merged with ``status``; an unknown
+        value is a 422), ``api_key_id`` (the key that sent it) and ``query``
+        (alias of ``search``) narrow it further. GET /emails"""
+        qs = pick_query(
+            params,
+            (
+                "limit", "after", "before", "campaign_id", "automation_id", "source",
+                "domain_id", "status", "statuses", "api_key_id", "search", "query",
+                "folder", "engagement", "campaign_scope", "created_after", "created_before",
+            ),
         )
         return http_client.request("GET", f"/emails{qs}")
+
+    @classmethod
+    def metrics(cls, params=None):
+        """What happened to the account's email over a window of UTC days,
+        optionally split by ``dimensions`` (``period`` = day, ``domain``,
+        ``campaign``) and narrowed to ``domain_id`` / ``campaign_id`` lists.
+        Returns ``{"object": "list", "start_date", "end_date", "dimensions",
+        "data": [{"period"?, "domain_id"?, "campaign_id"?, "sent",
+        "delivered", "delivery_delayed", "opened", "clicked", "bounced",
+        "complained", "failed"}]}``. GET /emails/metrics"""
+        qs = pick_query(
+            params,
+            ("start_date", "end_date", "dimensions", "domain_id", "campaign_id", "broadcast_id"),
+        )
+        return http_client.request("GET", f"/emails/metrics{qs}")
+
+    @classmethod
+    def share(cls, email_id):
+        """Create a public, read-only link to one sent email, valid 48 hours
+        (a new link revokes the previous one; the URL is only in this
+        answer). Needs write access. Returns ``{"object": "email_share",
+        "email_id", "url", "expires_at"}``. POST /emails/:id/share"""
+        return http_client.request("POST", f"/emails/{_e(email_id)}/share")
 
     @classmethod
     def sources(cls):

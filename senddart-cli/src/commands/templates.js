@@ -45,8 +45,10 @@ function register({ group, leaf, act }) {
     client.templates.get(id),
   );
 
-  act(withPagination(leaf(templates, 'list', 'List templates')), ({ client, opts }) =>
-    client.templates.list(pagination(opts)),
+  act(
+    withPagination(leaf(templates, 'list', 'List templates'))
+      .option('--folder-id <id>', "only templates in this folder, or 'root' for templates in no folder"),
+    ({ client, opts }) => client.templates.list(clean({ ...pagination(opts), folder_id: opts.folderId })),
   );
 
   act(

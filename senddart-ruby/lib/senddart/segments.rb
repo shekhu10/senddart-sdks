@@ -47,6 +47,20 @@ module SendDart
       def delete(segment_id)
         Client.request(:delete, "/segments/#{Client.path_escape(segment_id)}")
       end
+
+      # Move one contact, or every contact, from this segment to another.
+      # POST /segments/:id/move — params: { destination_id:, contact_id: } or
+      # { destination_id:, all: true } (exactly one of the two), plus optional
+      # `preview: true` (count only, nothing moves) and `expected_count:` (the
+      # count you previewed; a mismatch is a 409, as is a source that changed).
+      # Returns { "source_id", "destination_id", "source_name",
+      # "destination_name", "count", "preview", "moved" }. A 422
+      # validation_error covers bad input or incompatible segment rules; a 503
+      # application_error means the segment is busy — try again shortly.
+      #   Segments.move("seg_1", { destination_id: "seg_2", all: true, preview: true })
+      def move(segment_id, params)
+        Client.request(:post, "/segments/#{Client.path_escape(segment_id)}/move", body: params)
+      end
     end
   end
 end

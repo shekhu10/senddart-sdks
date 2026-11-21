@@ -86,7 +86,10 @@ public class Automation
     [JsonPropertyName("domain")]
     public string? Domain { get; set; }
 
-    /// <summary><c>enabled</c> | <c>disabled</c>.</summary>
+    /// <summary>
+    /// <c>enabled</c> | <c>disabled</c>; list rows may also read <c>draining</c>
+    /// (disabled, with contacts still mid-flow).
+    /// </summary>
     [JsonPropertyName("status")]
     public string Status { get; set; } = null!;
 
@@ -117,6 +120,18 @@ public class Automation
     /// <summary>Enrollment counts — included only on retrieve (GET /automations/:id).</summary>
     [JsonPropertyName("enrollments")]
     public AutomationEnrollments? Enrollments { get; set; }
+
+    /// <summary>Total runs — present only on LIST rows (GET /automations); null elsewhere.</summary>
+    [JsonPropertyName("runs")]
+    public int? Runs { get; set; }
+
+    /// <summary>
+    /// How many waiting enrolments were skipped — present only on the answer to
+    /// an update that re-enabled the automation with <c>on_waiting</c>
+    /// <c>skip_waiting</c>; null elsewhere.
+    /// </summary>
+    [JsonPropertyName("skipped_waiting")]
+    public int? SkippedWaiting { get; set; }
 
     [JsonPropertyName("created_at")]
     public string CreatedAt { get; set; } = null!;
@@ -224,6 +239,16 @@ public class AutomationUpdateOptions
 
     [JsonPropertyName("connections")]
     public List<AutomationConnection>? Connections { get; set; }
+
+    /// <summary>
+    /// What to do with contacts left waiting while the automation was off, when
+    /// this update re-enables it: <c>resume</c> runs their next step now,
+    /// <c>skip_waiting</c> skips them and enables it for new contacts only.
+    /// Needed after a 409 <c>waiting_enrollments</c> (see
+    /// <see cref="SendDartException.Waiting"/>); ignored otherwise.
+    /// </summary>
+    [JsonPropertyName("on_waiting")]
+    public string? OnWaiting { get; set; }
 }
 
 /// <summary>
@@ -318,10 +343,16 @@ public class AutomationRunListOptions
 
     /// <summary>
     /// Keep only runs in these statuses (<c>running</c>, <c>completed</c>,
-    /// <c>failed</c>, <c>skipped</c>). Sent as a comma-separated list; filtering
-    /// happens before pagination.
+    /// <c>failed</c>, <c>skipped</c>, <c>cancelled</c>, <c>quota_exceeded</c>).
+    /// Sent as a comma-separated list; an unknown status is a 422.
     /// </summary>
     public IEnumerable<string>? Status { get; set; }
+
+    /// <summary>Only runs created at or after this ISO 8601 date or date-time.</summary>
+    public string? CreatedAfter { get; set; }
+
+    /// <summary>Only runs created before this ISO 8601 date or date-time.</summary>
+    public string? CreatedBefore { get; set; }
 }
 
 /// <summary>

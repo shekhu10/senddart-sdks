@@ -244,6 +244,15 @@ impl EventsSvc {
             .await
     }
 
+    /// Retrieve one custom-event definition by its id or its name.
+    /// `GET /events/:id`
+    pub async fn get(&self, id_or_name: &str) -> Result<EventDefinition> {
+        let path = format!("/events/{}", seg(id_or_name));
+        self.config
+            .send(self.config.request(Method::GET, &path))
+            .await
+    }
+
     /// Delete a custom-event definition. `DELETE /events/:id`
     pub async fn remove(&self, event_id: &str) -> Result<RemovedResponse> {
         let path = format!("/events/{}", seg(event_id));

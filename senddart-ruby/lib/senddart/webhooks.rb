@@ -59,6 +59,46 @@ module SendDart
         Client.request(:delete, "/webhooks/#{Client.path_escape(webhook_id)}")
       end
 
+      # What this endpoint was sent, newest first — one event per message id:
+      # { "object" => "webhook_event", "id" => "msg_…", "webhook_id", "type",
+      # "status" ("delivered" | "failed" | "retrying"), "attempts",
+      # "response_status", "error", "created_at", "last_attempt_at" }.
+      # Filters status:, type:; paging limit: (1-100, 20) and after: (no
+      # `before`). GET /webhooks/:id/events
+      def list_events(webhook_id, params = {})
+        query = Client.filters(params, :limit, :after, :status, :type)
+        Client.request(:get, "/webhooks/#{Client.path_escape(webhook_id)}/events", query: query)
+      end
+
+      # One event, with the "payload" that was sent.
+      # GET /webhooks/:id/events/:event_id
+      def get_event(webhook_id, event_id)
+        Client.request(:get, "/webhooks/#{Client.path_escape(webhook_id)}/events/#{Client.path_escape(event_id)}")
+      end
+
+      # Every try at delivering one event, oldest first: { "object" =>
+      # "webhook_event_attempt", "id", "event_id", "attempt", "status"
+      # ("succeeded" | "failed"), "response_status", "error", "created_at" }.
+      # GET /webhooks/:id/events/:event_id/attempts
+      def list_event_attempts(webhook_id, event_id)
+        Client.request(
+          :get,
+          "/webhooks/#{Client.path_escape(webhook_id)}/events/#{Client.path_escape(event_id)}/attempts"
+        )
+      end
+
+      # Send one event again now (same payload and message id, one attempt,
+      # no automatic retries). Needs write access. Returns { "object" =>
+      # "webhook_event_replay", "id", "attempt", "event" }; a disabled
+      # endpoint, one no longer listening for the type, or a test event is a
+      # 422 validation_error. POST /webhooks/:id/events/:event_id/replay
+      def replay_event(webhook_id, event_id)
+        Client.request(
+          :post,
+          "/webhooks/#{Client.path_escape(webhook_id)}/events/#{Client.path_escape(event_id)}/replay"
+        )
+      end
+
       # Verify a webhook delivery's Svix-style signature against your endpoint's
       # signing secret. Pure local computation (OpenSSL HMAC-SHA256) — no HTTP.
       #

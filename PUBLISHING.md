@@ -1,6 +1,6 @@
 # Publishing SendDart SDKs
 
-All nine SDK/CLI packages are released as **1.0.0**. The public repository is `shekhu10/senddart-sdks`. Publishing credentials are already configured as GitHub Actions secrets. Registry dashboards are not needed for ordinary releases.
+All nine SDK/CLI packages are released as **1.1.0**. The public repository is `shekhu10/senddart-sdks`. Publishing credentials are already configured as GitHub Actions secrets. Registry dashboards are not needed for ordinary releases.
 
 ## Release another version
 
@@ -26,6 +26,6 @@ Example recovery: `gh workflow run release.yml --repo shekhu10/senddart-sdks --r
 
 NuGet and Go do not require a permanent registry token. NuGet's trust is bound to this repository and `release.yml`; moving or renaming the workflow requires updating that trust.
 
-The separate `senddart-mcp@1.0.0` package lives in the application repository under `packages/mailblastr-mcp`. Publish it using the same npm credential after its build and test commands. Its source directory name remains an internal compatibility path.
+The separate `senddart-mcp` package lives in the application repository under `packages/senddart-mcp`. Publish it by hand with the same npm credential after `npm run typecheck && npm test && npm run build` in that directory; bump its `package.json` version and the `VERSION` constant in `src/api.ts` together (it is not covered by `scripts/check-versions.mjs`).
 
 Publishing tokens are different from application email API keys. Existing `mb_` email keys remain valid at `https://www.senddart.com/api`. Never include either type of secret in source control.

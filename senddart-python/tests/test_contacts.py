@@ -160,3 +160,11 @@ class TestContacts(RecordingTestCase):
         payload = {"topics": [{"id": "top_1", "subscription": "opt_in"}]}
         senddart.Contacts.update_topics("con_1", payload)
         self.assertCall("PATCH", "/contacts/con_1/topics", payload)
+
+    def test_preview_import(self):
+        self.response = {"object": "contact_import_preview", "valid_rows": 2, "sample": []}
+        result = senddart.Contacts.preview_import({"audience_id": "aud_1", "storage_key": "imports/x.csv"})
+        self.assertCall(
+            "POST", "/audiences/aud_1/contacts/import/preview", {"storage_key": "imports/x.csv"}
+        )
+        self.assertEqual(result["object"], "contact_import_preview")

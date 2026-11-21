@@ -71,6 +71,10 @@ public class ReceivedEmail
     [JsonPropertyName("from")]
     public string From { get; set; } = null!;
 
+    /// <summary>The sender's display name from the From header; null when it carried none.</summary>
+    [JsonPropertyName("from_name")]
+    public string? FromName { get; set; }
+
     [JsonPropertyName("to")]
     public List<string> To { get; set; } = new();
 
@@ -111,6 +115,18 @@ public class ReceivedEmail
     [JsonPropertyName("reply_to_email_id")]
     public string? ReplyToEmailId { get; set; }
 
+    /// <summary>Whether the message has been opened (see <see cref="ISendDart.ReceivedEmailUpdateAsync"/>).</summary>
+    [JsonPropertyName("read")]
+    public bool Read { get; set; }
+
+    /// <summary>When it was first marked read; null while unread.</summary>
+    [JsonPropertyName("read_at")]
+    public string? ReadAt { get; set; }
+
+    /// <summary>Short body preview — list rows only.</summary>
+    [JsonPropertyName("snippet")]
+    public string? Snippet { get; set; }
+
     [JsonPropertyName("spf")]
     public string? Spf { get; set; }
 
@@ -149,7 +165,8 @@ public class ReceivedEmailForwardOptions
 
 /// <summary>
 /// Options for listing received emails (GET /emails/receiving): cursor
-/// pagination plus an optional <c>received_for</c> filter.
+/// pagination plus optional <c>received_for</c>, <c>search</c> / <c>query</c>
+/// and <c>created_after</c> / <c>created_before</c> filters.
 /// </summary>
 public class ReceivedEmailListOptions
 {
@@ -164,6 +181,18 @@ public class ReceivedEmailListOptions
 
     /// <summary>Only messages received for this address (matches the <c>received_for</c> recipients).</summary>
     public string? ReceivedFor { get; set; }
+
+    /// <summary>Substring search over the received mail.</summary>
+    public string? Search { get; set; }
+
+    /// <summary>Resend's name for <see cref="Search"/>; the server reads <c>search</c> first.</summary>
+    public string? Query { get; set; }
+
+    /// <summary>Only mail received at or after this ISO 8601 date-time (malformed = 422).</summary>
+    public string? CreatedAfter { get; set; }
+
+    /// <summary>Only mail received before this ISO 8601 date-time.</summary>
+    public string? CreatedBefore { get; set; }
 }
 
 /// <summary>

@@ -1,9 +1,12 @@
 //! HTTP core: the [`SendDart`] client, request building, and API-error
 //! mapping shared by every service.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::SystemTime;
 
 use reqwest::header::HeaderMap;
 use reqwest::{Method, RequestBuilder};
@@ -11,7 +14,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{from_value, Value};
 
 use crate::services::*;
-use crate::types::{ApiError, Error, IdResponse, PaginationParams, Result};
+use crate::types::{
+    retry_after_wait, ApiError, Error, IdResponse, PaginationParams, ResponseMeta, Result,
+};
 
 /// The production SendDart API host.
 pub const DEFAULT_BASE_URL: &str = "https://www.senddart.com/api";
@@ -57,6 +62,9 @@ pub(crate) struct Config {
     client: reqwest::Client,
     /// Max automatic retries on 429/503 (see [`Config::execute`]).
     max_retries: u32,
+    /// Status + headers of the last final response (see
+    /// [`SendDart::last_response`]). Shared by every clone of the client.
+    pub(crate) last_response: Mutex<Option<ResponseMeta>>,
 }
 
 impl fmt::Debug for Config {
@@ -87,7 +95,13 @@ impl Config {
     /// Only eligible `429` and `503` responses retry. Partial work stops retries;
     /// writes need a pre-processing rejection or a supported operation key.
     /// Other `5xx`, network errors and timeouts are never retried.
-    async fn execute(&self, req: RequestBuilder) -> Result<(reqwest::StatusCode, Vec<u8>)> {
+    ///
+    /// The final response's status and headers are also recorded for
+    /// [`SendDart::last_response`] (intermediate retried attempts are not).
+    async fn execute(
+        &self,
+        req: RequestBuilder,
+    ) -> Result<(reqwest::StatusCode, HashMap<String, String>, Vec<u8>)> {
         let descriptor = req.try_clone().and_then(|r| r.build().ok());
         // Buffer the request so it can be rebuilt per attempt. `try_clone`
         // yields a fresh builder for the in-memory bodies this SDK sends
@@ -107,6 +121,7 @@ impl Config {
             let code = status.as_u16();
             let retryable = code == 429 || code == 503;
             let wait = parse_retry_after(resp.headers()).unwrap_or_else(|| backoff_delay(attempt));
+            let headers = header_map(resp.headers());
             // Read/drop the response before retrying. Partial or reserved work
             // is a terminal result even when its HTTP status is normally retryable.
             let bytes = resp.bytes().await?.to_vec();
@@ -115,7 +130,8 @@ impl Config {
                 || spare.is_none()
                 || !retry_allowed(code, &bytes, descriptor.as_ref())
             {
-                return Ok((status, bytes));
+                self.record(code, &headers);
+                return Ok((status, headers, bytes));
             }
             tokio::time::sleep(wait).await;
             next = spare; // guaranteed `Some` here (checked above)
@@ -126,9 +142,9 @@ impl Config {
     /// Execute a request and decode the JSON response; non-2xx statuses are
     /// mapped to [`Error::Api`] parsed from the standard error body.
     pub(crate) async fn send<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T> {
-        let (status, bytes) = self.execute(req).await?;
+        let (status, headers, bytes) = self.execute(req).await?;
         if !status.is_success() {
-            return Err(api_error(status.as_u16(), &bytes));
+            return Err(api_error_with_headers(status.as_u16(), &bytes, headers));
         }
         serde_json::from_slice(&bytes).map_err(Error::Json)
     }
@@ -137,12 +153,42 @@ impl Config {
     /// attachment / RFC822 downloads). Errors are still JSON and are mapped
     /// like [`Config::send`].
     pub(crate) async fn send_raw(&self, req: RequestBuilder) -> Result<Vec<u8>> {
-        let (status, bytes) = self.execute(req).await?;
+        let (status, headers, bytes) = self.execute(req).await?;
         if !status.is_success() {
-            return Err(api_error(status.as_u16(), &bytes));
+            return Err(api_error_with_headers(status.as_u16(), &bytes, headers));
         }
         Ok(bytes)
     }
+
+    /// Remember the final response for [`SendDart::last_response`]. A
+    /// poisoned lock (a panic elsewhere while holding it) is recovered: the
+    /// slot only ever holds plain data.
+    fn record(&self, status: u16, headers: &HashMap<String, String>) {
+        let mut slot = self
+            .last_response
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = Some(ResponseMeta {
+            status,
+            headers: headers.clone(),
+        });
+    }
+}
+
+/// Copy response headers into a map keyed by lower-cased name; repeated
+/// headers are joined with `", "` and non-UTF-8 values are skipped.
+fn header_map(headers: &HeaderMap) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    for (name, value) in headers {
+        let Ok(value) = value.to_str() else { continue };
+        out.entry(name.as_str().to_owned())
+            .and_modify(|existing| {
+                existing.push_str(", ");
+                existing.push_str(value);
+            })
+            .or_insert_with(|| value.to_owned());
+    }
+    out
 }
 
 fn retry_allowed(status: u16, raw: &[u8], request: Option<&reqwest::Request>) -> bool {
@@ -185,7 +231,18 @@ fn retry_allowed(status: u16, raw: &[u8], request: Option<&reqwest::Request>) ->
             && matches!(parts[0], "reply" | "forward")
             && !parts[1].is_empty()
             && parts[2] == "receiving"
-            && parts[3] == "emails");
+            && parts[3] == "emails")
+        // Inbox answers and draft sends honour the key too:
+        // /inboxes/:id/threads/:tid/emails/:eid/(reply|forward), /inboxes/:id/drafts/:did/send
+        || (parts.len() >= 7
+            && matches!(parts[0], "reply" | "forward")
+            && parts[2] == "emails"
+            && parts[4] == "threads"
+            && parts[6] == "inboxes")
+        || (parts.len() >= 5
+            && parts[0] == "send"
+            && parts[2] == "drafts"
+            && parts[4] == "inboxes");
     req.method() == Method::POST
         && send_path
         && req
@@ -200,28 +257,9 @@ fn retry_allowed(status: u16, raw: &[u8], request: Option<&reqwest::Request>) ->
 /// (negative treated as `0`) or an HTTP-date; returns `None` when the header
 /// is absent or unparseable.
 fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
-    let raw = headers
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim();
-
-    // Numeric seconds (integer or decimal).
-    if let Ok(secs) = raw.parse::<f64>() {
-        if secs.is_finite() {
-            return Some(Duration::from_secs_f64(secs.clamp(0.0, MAX_BACKOFF_SECS)));
-        }
-    }
-
-    // HTTP-date: wait until that instant (never negative, capped).
-    if let Ok(when) = httpdate::parse_http_date(raw) {
-        let wait = when
-            .duration_since(SystemTime::now())
-            .unwrap_or(Duration::ZERO);
-        return Some(wait.min(Duration::from_secs_f64(MAX_BACKOFF_SECS)));
-    }
-
-    None
+    let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    // Seconds (negative → 0) or an HTTP-date (never negative), then capped.
+    retry_after_wait(raw).map(|wait| wait.min(Duration::from_secs_f64(MAX_BACKOFF_SECS)))
 }
 
 /// Exponential backoff for retry `attempt` (0-based): `min(30s, 0.5s * 2^attempt)`.
@@ -269,7 +307,17 @@ fn api_error(status: u16, body: &[u8]) -> Error {
         sent,
         sent_count,
         body: parsed,
+        headers: HashMap::new(),
     }))
+}
+
+/// [`api_error`] plus the response headers (rate-limit headers on a `429`).
+fn api_error_with_headers(status: u16, body: &[u8], headers: HashMap<String, String>) -> Error {
+    let mut err = api_error(status, body);
+    if let Error::Api(api) = &mut err {
+        api.headers = headers;
+    }
+    err
 }
 
 /// Percent-encode a single URL path segment (RFC 3986 unreserved characters
@@ -320,9 +368,44 @@ pub struct SendDart {
     pub events: EventsSvc,
     pub api_keys: ApiKeysSvc,
     pub polls: PollsSvc,
+    /// The account the API key belongs to (`GET /user`).
+    pub account: AccountSvc,
+    /// Shared inboxes, with `labels`, `threads`, `drafts` and `agent`.
+    pub inboxes: InboxesSvc,
+    /// Addresses the account will not send to.
+    pub suppressions: SuppressionsSvc,
+    /// Usage meters and limits (`GET /usage`).
+    pub usage: UsageSvc,
+    config: Arc<Config>,
 }
 
 impl SendDart {
+    /// Status and headers of the most recent HTTP response this client
+    /// received — success or API error, after any automatic retries — or
+    /// `None` before the first one. Use it to read `RateLimit-*` headers
+    /// after a successful call:
+    ///
+    /// ```no_run
+    /// # async fn run(senddart: senddart::SendDart, email: senddart::SendEmailOptions) -> senddart::Result<()> {
+    /// senddart.emails.send(email).await?;
+    /// if let Some(meta) = senddart.last_response() {
+    ///     println!("{:?} sends left this window", meta.rate_limit().remaining);
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// The slot is shared by every clone of this client, so under concurrent
+    /// calls it holds whichever response finished last — read it right after
+    /// your own `.await`, or use [`ApiError::headers`] on a failed call, which
+    /// always belongs to that call. A transport failure (no response) leaves
+    /// it unchanged.
+    pub fn last_response(&self) -> Option<ResponseMeta> {
+        self.config
+            .last_response
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
     /// Create a client against the production API (`https://www.senddart.com/api`)
     /// with the default 30s timeout and up to 2 retries.
     pub fn new(api_key: impl Into<String>) -> Self {
@@ -448,6 +531,7 @@ impl SendDartBuilder {
             base_url: self.base_url.trim_end_matches('/').to_owned(),
             client,
             max_retries: self.max_retries,
+            last_response: Mutex::new(None),
         });
         SendDart {
             emails: EmailsSvc::new(Arc::clone(&config)),
@@ -465,7 +549,12 @@ impl SendDartBuilder {
             logs: LogsSvc::new(Arc::clone(&config)),
             events: EventsSvc::new(Arc::clone(&config)),
             api_keys: ApiKeysSvc::new(Arc::clone(&config)),
-            polls: PollsSvc::new(config),
+            polls: PollsSvc::new(Arc::clone(&config)),
+            account: AccountSvc::new(Arc::clone(&config)),
+            inboxes: InboxesSvc::new(Arc::clone(&config)),
+            suppressions: SuppressionsSvc::new(Arc::clone(&config)),
+            usage: UsageSvc::new(Arc::clone(&config)),
+            config,
         }
     }
 }
@@ -477,6 +566,33 @@ mod recovery_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inbox_sends_retry_a_503_only_with_an_idempotency_key() {
+        let client = reqwest::Client::new();
+        let body = br#"{"statusCode":503,"name":"application_error","message":"busy"}"#;
+        for path in [
+            "/api/inboxes/inb_1/drafts/drf_1/send",
+            "/api/inboxes/inb_1/threads/thr_1/emails/msg_1/reply",
+            "/api/inboxes/inb_1/threads/thr_1/emails/msg_1/forward",
+        ] {
+            let url = format!("http://127.0.0.1{path}");
+            let keyed = client
+                .post(&url)
+                .header("Idempotency-Key", "k1")
+                .build()
+                .unwrap();
+            assert!(retry_allowed(503, body, Some(&keyed)), "{path}");
+            let bare = client.post(&url).build().unwrap();
+            assert!(!retry_allowed(503, body, Some(&bare)), "{path}");
+        }
+        let create = client
+            .post("http://127.0.0.1/api/inboxes/inb_1/drafts")
+            .header("Idempotency-Key", "k1")
+            .build()
+            .unwrap();
+        assert!(!retry_allowed(503, body, Some(&create)));
+    }
 
     #[test]
     fn seg_passes_unreserved_and_encodes_the_rest() {

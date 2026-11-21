@@ -41,8 +41,17 @@ public final class CreateWebhookRequest implements JsonPayload {
          * {@code email.suppressed}, {@code email.received},
          * {@code email.replied}, {@code email.unsubscribed},
          * {@code contact.created}, {@code contact.updated},
-         * {@code contact.deleted}, {@code domain.created},
-         * {@code domain.updated}, {@code domain.deleted}.
+         * {@code contact.deleted}, {@code contact.topics.updated},
+         * {@code domain.created}, {@code domain.updated}, {@code domain.deleted},
+         * {@code suppression.added}, {@code suppression.removed},
+         * {@code topic.created}, {@code topic.updated}, {@code topic.deleted},
+         * {@code inbox.created}, {@code inbox.updated}, {@code inbox.deleted},
+         * {@code inbox.email.received}, {@code inbox.email.sent},
+         * {@code inbox.thread.created}, {@code inbox.thread.assigned},
+         * {@code inbox.thread.unassigned}, {@code inbox.thread.folder.updated},
+         * {@code inbox.thread.labels.updated}, {@code inbox.draft.created},
+         * {@code inbox.draft.updated}, {@code inbox.draft.deleted},
+         * {@code inbox.draft.sent}.
          *
          * <p>Short aliases such as {@code opened} / {@code clicked} /
          * {@code bounced} / {@code unsubscribed} are accepted and stored in

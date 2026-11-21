@@ -1,5 +1,7 @@
 """Exceptions raised by the SendDart SDK."""
 
+from .response import RateLimit, _normalize_headers
+
 
 class SendDartError(Exception):
     """An API (or transport) error.
@@ -25,6 +27,12 @@ class SendDartError(Exception):
     * :attr:`sent` / :attr:`sent_count` — a ``POST /emails/batch`` that failed
       part way through, naming the emails that DID go out.
     * :attr:`retry_after` — the ``Retry-After`` header in seconds, when set.
+    * :attr:`waiting` / :attr:`oldest` — 409 ``waiting_enrollments`` from
+      enabling an automation whose contacts have waited over an hour; repeat
+      the update with ``on_waiting`` (``"resume"`` or ``"skip_waiting"``).
+    * :attr:`headers` / :attr:`rate_limit` — the response headers (lower-cased
+      names) and the parsed ``RateLimit-*`` / ``Retry-After`` window; empty /
+      all-``None`` when there was no HTTP response.
     """
 
     def __init__(
@@ -34,6 +42,7 @@ class SendDartError(Exception):
         message="",
         body=None,
         retry_after=None,
+        headers=None,
     ):
         super().__init__(message or name)
         self.status_code = status_code
@@ -41,6 +50,28 @@ class SendDartError(Exception):
         self.message = message
         self.body = body if isinstance(body, dict) else {}
         self.retry_after = retry_after
+        self.headers = _normalize_headers(headers)
+
+    @property
+    def rate_limit(self):
+        """The parsed rate-limit headers of the failed response, as a
+        :class:`senddart.RateLimit` (fields ``None`` when absent)."""
+        return RateLimit.from_headers(self.headers)
+
+    @property
+    def waiting(self):
+        """How many contacts are waiting, on a 409 ``waiting_enrollments``
+        (enabling an automation that was off); else ``None``. Not retryable —
+        repeat the update with ``on_waiting``."""
+        value = self.body.get("waiting")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    @property
+    def oldest(self):
+        """The oldest waiting contact's due time (ISO 8601) on a 409
+        ``waiting_enrollments``; else ``None``."""
+        value = self.body.get("oldest")
+        return value if isinstance(value, str) else None
 
     @property
     def statusCode(self):  # noqa: N802 — mirrors the API error body key

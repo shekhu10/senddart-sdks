@@ -2,6 +2,11 @@
 
 module SendDart
   module Domains
+    # The deprecation message every retired DNS auto-setup method prints.
+    DNS_SETUP_DEPRECATION = "Automatic DNS setup was retired on 2026-10-15; the API now answers 410 " \
+                            "dns_setup_disabled. Add the records from Domains.get / Domains.records_csv at your " \
+                            "DNS provider. This method will be removed in 2.0."
+
     class << self
       # HTTPS readiness; an unavailable host schedules server-side repair.
       def tracking_health(domain_id)
@@ -67,19 +72,34 @@ module SendDart
 
       # Detect the DNS provider and available one-click apply methods.
       # GET /domains/:id/dns/detect
+      #
+      # @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+      #   answers 410 dns_setup_disabled. Add the records from Domains.get /
+      #   Domains.records_csv at your DNS provider. Removed in 2.0.
       def detect_dns(domain_id)
+        warn_dns_deprecated(:detect_dns)
         Client.request(:get, "/domains/#{Client.path_escape(domain_id)}/dns/detect")
       end
 
       # Apply DNS records via the Cloudflare API, then auto-verify.
       # POST /domains/:id/dns/cloudflare — params: { token: "..." }
+      #
+      # @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+      #   answers 410 dns_setup_disabled. Add the records from Domains.get /
+      #   Domains.records_csv at your DNS provider. Removed in 2.0.
       def apply_cloudflare_dns(domain_id, params)
+        warn_dns_deprecated(:apply_cloudflare_dns)
         Client.request(:post, "/domains/#{Client.path_escape(domain_id)}/dns/cloudflare", body: params)
       end
 
       # Apply DNS records via the GoDaddy API, then auto-verify.
       # POST /domains/:id/dns/godaddy — params: { key: "...", secret: "..." }
+      #
+      # @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+      #   answers 410 dns_setup_disabled. Add the records from Domains.get /
+      #   Domains.records_csv at your DNS provider. Removed in 2.0.
       def apply_godaddy_dns(domain_id, params)
+        warn_dns_deprecated(:apply_godaddy_dns)
         Client.request(:post, "/domains/#{Client.path_escape(domain_id)}/dns/godaddy", body: params)
       end
 
@@ -90,13 +110,26 @@ module SendDart
       # are accepted aliases, and the optional username may also be spelled
       # `username`, but there is NO `user_name` alias: the API ignores that key,
       # so a username sent under it is silently dropped.
+      #
+      # @deprecated Automatic DNS setup was retired on 2026-10-15; the API now
+      #   answers 410 dns_setup_disabled. Add the records from Domains.get /
+      #   Domains.records_csv at your DNS provider. Removed in 2.0.
       def apply_namecheap_dns(domain_id, params)
+        warn_dns_deprecated(:apply_namecheap_dns)
         Client.request(:post, "/domains/#{Client.path_escape(domain_id)}/dns/namecheap", body: params)
       end
 
       # DELETE /domains/:id
       def delete(domain_id)
         Client.request(:delete, "/domains/#{Client.path_escape(domain_id)}")
+      end
+
+      private
+
+      # Kernel#warn goes to $stderr and is silenced by `ruby -W0` ($VERBOSE nil).
+      # The request still goes out, so existing callers keep working until 2.0.
+      def warn_dns_deprecated(method_name)
+        warn "[DEPRECATION] SendDart::Domains.#{method_name} is deprecated. #{DNS_SETUP_DEPRECATION}"
       end
     end
   end

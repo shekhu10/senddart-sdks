@@ -38,6 +38,27 @@ const (
 	EventDomainCreated        = "domain.created"
 	EventDomainUpdated        = "domain.updated"
 	EventDomainDeleted        = "domain.deleted"
+
+	EventContactTopicsUpdated     = "contact.topics.updated"
+	EventSuppressionAdded         = "suppression.added"
+	EventSuppressionRemoved       = "suppression.removed"
+	EventTopicCreated             = "topic.created"
+	EventTopicUpdated             = "topic.updated"
+	EventTopicDeleted             = "topic.deleted"
+	EventInboxCreated             = "inbox.created"
+	EventInboxUpdated             = "inbox.updated"
+	EventInboxDeleted             = "inbox.deleted"
+	EventInboxEmailReceived       = "inbox.email.received"
+	EventInboxEmailSent           = "inbox.email.sent"
+	EventInboxThreadCreated       = "inbox.thread.created"
+	EventInboxThreadAssigned      = "inbox.thread.assigned"
+	EventInboxThreadUnassigned    = "inbox.thread.unassigned"
+	EventInboxThreadFolderUpdated = "inbox.thread.folder.updated"
+	EventInboxThreadLabelsUpdated = "inbox.thread.labels.updated"
+	EventInboxDraftCreated        = "inbox.draft.created"
+	EventInboxDraftUpdated        = "inbox.draft.updated"
+	EventInboxDraftDeleted        = "inbox.draft.deleted"
+	EventInboxDraftSent           = "inbox.draft.sent"
 )
 
 // WebhookEvents lists every canonical webhook event name.
@@ -48,7 +69,14 @@ var WebhookEvents = []string{
 	EventEmailSuppressed, EventEmailReceived, EventEmailReplied,
 	EventEmailUnsubscribed, EventContactCreated, EventContactUpdated,
 	EventContactDeleted, EventDomainCreated, EventDomainUpdated,
-	EventDomainDeleted,
+	EventDomainDeleted, EventContactTopicsUpdated, EventSuppressionAdded,
+	EventSuppressionRemoved, EventTopicCreated, EventTopicUpdated,
+	EventTopicDeleted, EventInboxCreated, EventInboxUpdated, EventInboxDeleted,
+	EventInboxEmailReceived, EventInboxEmailSent, EventInboxThreadCreated,
+	EventInboxThreadAssigned, EventInboxThreadUnassigned,
+	EventInboxThreadFolderUpdated, EventInboxThreadLabelsUpdated,
+	EventInboxDraftCreated, EventInboxDraftUpdated, EventInboxDraftDeleted,
+	EventInboxDraftSent,
 }
 
 // Webhook is a delivery endpoint subscribed to events.

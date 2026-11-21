@@ -50,7 +50,9 @@ public partial class SendDartClient
             ("limit", options.Limit?.ToString(CultureInfo.InvariantCulture)),
             ("after", options.After),
             ("before", options.Before),
-            ("status", string.IsNullOrEmpty(statuses) ? null : statuses));
+            ("status", string.IsNullOrEmpty(statuses) ? null : statuses),
+            ("created_after", options.CreatedAfter),
+            ("created_before", options.CreatedBefore));
         return RequestAsync<ListResponse<AutomationRun>>(HttpMethod.Get, $"/automations/{E(automationId)}/runs" + query, null, null, cancellationToken);
     }
 
@@ -62,6 +64,12 @@ public partial class SendDartClient
 
     public Task<AutomationRun> AutomationRetrieveRunAsync(string automationId, string runId, CancellationToken cancellationToken = default)
         => RequestAsync<AutomationRun>(HttpMethod.Get, $"/automations/{E(automationId)}/runs/{E(runId)}", null, null, cancellationToken);
+
+    public Task<AutomationRunCancelled> AutomationCancelRunAsync(string automationId, string runId, CancellationToken cancellationToken = default)
+        => RequestAsync<AutomationRunCancelled>(HttpMethod.Post, $"/automations/{E(automationId)}/runs/{E(runId)}/cancel", null, null, cancellationToken);
+
+    public Task<Automation> AutomationDuplicateAsync(string automationId, CancellationToken cancellationToken = default)
+        => RequestAsync<Automation>(HttpMethod.Post, $"/automations/{E(automationId)}/duplicate", null, null, cancellationToken);
 
     public Task<Automation> AutomationStopAsync(string automationId, CancellationToken cancellationToken = default)
         => RequestAsync<Automation>(HttpMethod.Post, $"/automations/{E(automationId)}/stop", null, null, cancellationToken);
@@ -85,6 +93,9 @@ public partial class SendDartClient
 
     public Task<ListResponse<EventDefinition>> EventListAsync(PaginationOptions? pagination = null, CancellationToken cancellationToken = default)
         => RequestAsync<ListResponse<EventDefinition>>(HttpMethod.Get, "/events" + Paginate(pagination), null, null, cancellationToken);
+
+    public Task<EventDefinition> EventRetrieveAsync(string eventIdOrName, CancellationToken cancellationToken = default)
+        => RequestAsync<EventDefinition>(HttpMethod.Get, $"/events/{E(eventIdOrName)}", null, null, cancellationToken);
 
     public Task<EventDefinition> EventUpdateAsync(string eventId, IDictionary<string, string>? schema, CancellationToken cancellationToken = default)
     {
@@ -124,6 +135,25 @@ public partial class SendDartClient
 
     public Task<RemovedResponse> WebhookDeleteAsync(string webhookId, CancellationToken cancellationToken = default)
         => RequestAsync<RemovedResponse>(HttpMethod.Delete, $"/webhooks/{E(webhookId)}", null, null, cancellationToken);
+
+    public Task<ListResponse<WebhookEvent>> WebhookListEventsAsync(string webhookId, WebhookListEventsOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var query = Query(
+            ("limit", options?.Limit?.ToString(CultureInfo.InvariantCulture)),
+            ("after", options?.After),
+            ("status", options?.Status),
+            ("type", options?.Type));
+        return RequestAsync<ListResponse<WebhookEvent>>(HttpMethod.Get, $"/webhooks/{E(webhookId)}/events" + query, null, null, cancellationToken);
+    }
+
+    public Task<WebhookEvent> WebhookRetrieveEventAsync(string webhookId, string eventId, CancellationToken cancellationToken = default)
+        => RequestAsync<WebhookEvent>(HttpMethod.Get, $"/webhooks/{E(webhookId)}/events/{E(eventId)}", null, null, cancellationToken);
+
+    public Task<ListResponse<WebhookEventAttempt>> WebhookListEventAttemptsAsync(string webhookId, string eventId, CancellationToken cancellationToken = default)
+        => RequestAsync<ListResponse<WebhookEventAttempt>>(HttpMethod.Get, $"/webhooks/{E(webhookId)}/events/{E(eventId)}/attempts", null, null, cancellationToken);
+
+    public Task<WebhookEventReplay> WebhookReplayEventAsync(string webhookId, string eventId, CancellationToken cancellationToken = default)
+        => RequestAsync<WebhookEventReplay>(HttpMethod.Post, $"/webhooks/{E(webhookId)}/events/{E(eventId)}/replay", null, null, cancellationToken);
 
     public VerifyWebhookResult WebhookVerify(string payload, IReadOnlyDictionary<string, string> headers, string secret, int toleranceSeconds = 300)
         => WebhookSignature.Verify(payload, headers, secret, toleranceSeconds);

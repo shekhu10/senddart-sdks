@@ -76,6 +76,30 @@ class Segments extends Resource
         return $this->client->request('PATCH', '/segments/' . Client::e($id), $payload);
     }
 
+    /**
+     * Move contacts from this segment to another one on the same domain.
+     * POST /segments/:id/move
+     *
+     * Pass exactly one of 'contact_id' (one contact) or 'all' => true (every
+     * member). 'preview' => true reports the count without moving anything;
+     * send that count back as 'expected_count' to have the move refused
+     * (409) if the segment changed in between.
+     *
+     * Errors: 422 validation_error (bad input or incompatible segment rules),
+     * 404, 409 (source changed / expected_count mismatch), 503
+     * application_error while the segment is busy — retry.
+     *
+     * @param array $payload ['destination_id' => REQUIRED, 'contact_id' => … | 'all' => true,
+     *                       'preview' => bool, 'expected_count' => int >= 0]
+     *
+     * @return array{source_id: string, destination_id: string, source_name: string,
+     *               destination_name: string, count: int, preview: bool, moved: int}
+     */
+    public function move(string $id, array $payload): array
+    {
+        return $this->client->request('POST', '/segments/' . Client::e($id) . '/move', $payload);
+    }
+
     /** Delete a segment. DELETE /segments/:id */
     public function remove(string $id): array
     {
