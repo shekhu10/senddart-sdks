@@ -16,14 +16,15 @@ from .exceptions import SendDartError
 DEFAULT_BASE_URL = "https://www.senddart.com/api"
 
 # Keep in sync with pyproject.toml "version".
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 USER_AGENT = f"senddart-python/{VERSION}"
 
 # The API accepts an Idempotency-Key of 1-255 characters (measured after the
 # server trims the value -- the storage column is VARCHAR(255), so 255, not
 # 256) and rejects anything else with `invalid_idempotency_key` (400). Only
-# POST /emails, POST /emails/batch, and received-email reply/forward read the header at all; every other
-# endpoint ignores it, so a retry there creates a second resource.
+# POST /emails, POST /emails/batch, received-email reply/forward, campaign test sends, and inbox
+# reply/forward/draft send read the header at all; every other endpoint ignores it, so a retry there
+# creates a second resource.
 #
 # Exported for discoverability only -- the SDK sends the key as given and lets
 # the server be the authority.
@@ -36,6 +37,14 @@ DEFAULT_MAX_RETRIES = 2
 # Only 429/503 are candidates. _retry_allowed also checks progress and whether
 # a write was rejected before processing or protected by an operation key.
 _RETRYABLE_STATUS = (429, 503)
+# Sends the server deduplicates by Idempotency-Key (one send per key for 24h):
+# POST /emails, /emails/batch, received-email reply/forward, inbox
+# reply/forward and inbox draft send. A generic 503 on a write is retried only
+# for these, and only when a non-blank key was sent.
+_KEYED_SEND_PATH = re.compile(
+    r"/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
+    r"|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$"
+)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -59,7 +68,7 @@ def _retry_allowed(req, status, body):
                             "sending_configuration_unavailable", "contacts_busy", "contacts_timeout"):
         return True
     return bool(req.get_method() == "POST" and (req.get_header("Idempotency-key") or "").strip()
-                and re.search(r"/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?$", req.full_url))
+                and _KEYED_SEND_PATH.search(req.full_url))
 
 
 def path_escape(value):

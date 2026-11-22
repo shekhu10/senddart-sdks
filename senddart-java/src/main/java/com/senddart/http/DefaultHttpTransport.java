@@ -30,6 +30,15 @@ public final class DefaultHttpTransport implements HttpTransport {
     public static final int DEFAULT_MAX_RETRIES = 2;
     /** Upper bound on any single wait between retries. */
     private static final long MAX_BACKOFF_MS = 30_000L;
+    /**
+     * Sends the server deduplicates by {@code Idempotency-Key} (one send per key for 24h):
+     * POST /emails, /emails/batch, received-email reply/forward, inbox reply/forward and
+     * inbox draft send. A generic 503 on a write is retried only for these, and only when
+     * a non-blank key was sent. Matched against the whole raw path.
+     */
+    private static final java.util.regex.Pattern KEYED_SEND_PATH = java.util.regex.Pattern.compile(
+            ".*/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
+            + "|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))");
 
     private final HttpClient client;
     private final Duration requestTimeout;
@@ -126,7 +135,7 @@ public final class DefaultHttpTransport implements HttpTransport {
                 "contacts_busy", "contacts_timeout").contains(body.get("name"))) return true;
         String key = headers.entrySet().stream().filter(e -> "Idempotency-Key".equalsIgnoreCase(e.getKey()))
                 .map(Map.Entry::getValue).findFirst().orElse("");
-        return "POST".equals(method) && !key.trim().isEmpty() && URI.create(url).getRawPath().matches(".*/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?$");
+        return "POST".equals(method) && !key.trim().isEmpty() && KEYED_SEND_PATH.matcher(URI.create(url).getRawPath()).matches();
     }
 
     /** Only 429 (Too Many Requests) and 503 (Service Unavailable) are retried. */

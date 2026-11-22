@@ -3,7 +3,7 @@ import type { SendDartError, Result, RequestOptions, ResponseHeaders } from './t
 export const DEFAULT_BASE_URL = 'https://www.senddart.com/api';
 
 /** Keep in sync with package.json "version". */
-export const VERSION = '1.1.0';
+export const VERSION = '1.1.1';
 export const USER_AGENT = `senddart-node/${VERSION}`;
 
 /**
@@ -34,6 +34,14 @@ const RETRYABLE_STATUS = new Set([429, 503]);
 const PRE_APPLICATION_ERRORS = new Set(['service_unavailable', 'sending_service_unavailable',
   'sending_configuration_unavailable', 'contacts_busy', 'contacts_timeout']);
 
+/**
+ * Writes the server deduplicates by Idempotency-Key (one send per key for 24h):
+ * POST /emails, /emails/batch, received-email reply/forward, inbox
+ * reply/forward and inbox draft send. A generic 503 on a write is retried only
+ * for these, and only when a non-blank Idempotency-Key was sent.
+ */
+const KEYED_SEND_PATH = /^\/(?:emails(?:\/batch|\/receiving\/[^/]+\/(?:reply|forward))?|inboxes\/[^/]+\/(?:drafts\/[^/]+\/send|threads\/[^/]+\/emails\/[^/]+\/(?:reply|forward)))$/;
+
 function retryAllowed(status: number, body: unknown, method: string, path: string, key?: string): boolean {
   const error = body && typeof body === 'object' ? body as Record<string, unknown> : {};
   if ((typeof error.id === 'string' && error.id.length > 0)
@@ -43,7 +51,7 @@ function retryAllowed(status: number, body: unknown, method: string, path: strin
     || error.name === 'batch_incomplete') return false;
   if (status !== 503 || method === 'GET' || method === 'HEAD') return true;
   return PRE_APPLICATION_ERRORS.has(String(error.name)) || (method === 'POST' && !!key?.trim()
-    && /^\/emails(?:\/batch|\/receiving\/[^/]+\/(?:reply|forward))?$/.test(path));
+    && KEYED_SEND_PATH.test(path));
 }
 
 function sleep(ms: number): Promise<void> {

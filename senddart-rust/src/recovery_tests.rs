@@ -18,6 +18,17 @@ struct Server {
 
 impl Server {
     fn new(status: u16, body: String, extra_headers: String) -> Self {
+        Self::with_retry_body(status, body, extra_headers, "{\"id\":\"em_retry\"}".into())
+    }
+
+    /// Like [`Server::new`], answering every request after the first with
+    /// `retry_body` (status 200).
+    fn with_retry_body(
+        status: u16,
+        body: String,
+        extra_headers: String,
+        retry_body: String,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -73,7 +84,7 @@ impl Server {
                 let (code, payload) = if first {
                     (status, body.as_str())
                 } else {
-                    (200, "{\"id\":\"em_retry\"}")
+                    (200, retry_body.as_str())
                 };
                 let response = format!("HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nRetry-After: 0\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
                 let _ = stream.write_all(response.as_bytes());
@@ -237,5 +248,131 @@ fn recovery_metadata_uses_transport_status() {
             assert_eq!(e.unsent_count(), Some(0));
         }
         other => panic!("{other:?}"),
+    }
+}
+
+// Inbox reply, forward and draft send honour Idempotency-Key (one send per key
+// for 24h), so a generic 503 on them is retried exactly like POST /emails: only
+// when a non-blank key was sent.
+const INBOX_SENT: &str =
+    "{\"object\":\"email\",\"id\":\"em_1\",\"inbox_id\":\"inb_1\",\"thread_id\":\"thr_1\"}";
+
+fn inbox_outage() -> Server {
+    Server::with_retry_body(
+        503,
+        "proxy unavailable".into(),
+        String::new(),
+        INBOX_SENT.into(),
+    )
+}
+
+/// Run one inbox send (`which`: 0 reply, 1 forward, 2 draft send) with an
+/// optional key against `server`, returning the call's outcome.
+async fn inbox_send(server: &Server, which: usize, key: Option<&str>) -> Result<InboxSendResult> {
+    let mb = SendDart::with_base_url("mb_test", server.url.clone());
+    let reply = || crate::ReplyInboxThreadEmailOptions::new().with_text("a  b\n\n c");
+    let forward = || crate::ForwardInboxThreadEmailOptions::new(["c@x.com"]);
+    let threads = &mb.inboxes.threads;
+    match (which, key) {
+        (0, Some(k)) => {
+            threads
+                .reply_with_idempotency_key("inb_1", "thr_1", "msg_1", reply(), k)
+                .await
+        }
+        (0, None) => threads.reply("inb_1", "thr_1", "msg_1", reply()).await,
+        (1, Some(k)) => {
+            threads
+                .forward_with_idempotency_key("inb_1", "thr_1", "msg_1", forward(), k)
+                .await
+        }
+        (1, None) => threads.forward("inb_1", "thr_1", "msg_1", forward()).await,
+        (_, Some(k)) => {
+            mb.inboxes
+                .drafts
+                .send_with_idempotency_key("inb_1", "drf_1", k)
+                .await
+        }
+        (_, None) => mb.inboxes.drafts.send("inb_1", "drf_1").await,
+    }
+}
+
+const INBOX_SEND_LINES: [&str; 3] = [
+    "POST /inboxes/inb_1/threads/thr_1/emails/msg_1/reply ",
+    "POST /inboxes/inb_1/threads/thr_1/emails/msg_1/forward ",
+    "POST /inboxes/inb_1/drafts/drf_1/send ",
+];
+
+#[tokio::test]
+async fn keyed_inbox_sends_retry_once_after_a_503_and_succeed() {
+    for (which, line) in INBOX_SEND_LINES.iter().enumerate() {
+        let server = inbox_outage();
+        let key = format!("send-{which}");
+        let sent = inbox_send(&server, which, Some(&key)).await.unwrap();
+        assert_eq!(sent.id, "em_1", "{line}");
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "{line}");
+        let body = |req: &str| req.split_once("\r\n\r\n").unwrap().1.to_owned();
+        for req in requests.iter() {
+            assert!(req.starts_with(line), "{req}");
+            assert!(
+                req.contains(&format!("idempotency-key: {key}\r\n")),
+                "{req}"
+            );
+            assert_eq!(body(req), body(&requests[0]), "{line}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn unkeyed_inbox_sends_are_not_retried_after_a_503() {
+    for (which, line) in INBOX_SEND_LINES.iter().enumerate() {
+        for key in [None, Some("   ")] {
+            let server = inbox_outage();
+            match inbox_send(&server, which, key).await {
+                Err(Error::Api(e)) => assert_eq!(e.status_code, 503, "{line}"),
+                other => panic!("{line}: {other:?}"),
+            }
+            assert_eq!(server.requests.lock().unwrap().len(), 1, "{line} {key:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn inbox_send_paths_treat_trailing_slash_and_query_like_emails() {
+    async fn attempts(path: &str) -> usize {
+        let server = Server::new(503, "proxy unavailable".into(), String::new());
+        let config = Config {
+            api_key: "mb_test".into(),
+            base_url: server.url.clone(),
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap(),
+            max_retries: 2,
+            last_response: Default::default(),
+        };
+        let req = config
+            .request(Method::POST, path)
+            .header("Idempotency-Key", "operation-1")
+            .json(&serde_json::json!({}));
+        let _: Result<Value> = config.send(req).await;
+        let n = server.requests.lock().unwrap().len();
+        n
+    }
+    assert_eq!(attempts("/emails").await, 2);
+    for suffix in ["", "/", "?trace=1"] {
+        let expected = attempts(&format!("/emails{suffix}")).await;
+        for path in [
+            "/inboxes/inb_1/threads/thr_1/emails/msg_1/reply",
+            "/inboxes/inb_1/threads/thr_1/emails/msg_1/forward",
+            "/inboxes/inb_1/drafts/idr_1/send",
+            "/inboxes/inb%2F1/drafts/idr%201/send",
+        ] {
+            assert_eq!(
+                attempts(&format!("{path}{suffix}")).await,
+                expected,
+                "{path}{suffix}"
+            );
+        }
     }
 }

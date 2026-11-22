@@ -1,5 +1,32 @@
 # SendDart SDKs
 
+## 1.1.1 (2026-11-22)
+
+Fix release. All packages (npm, Python, Ruby, Go, Rust, Java, .NET, PHP, CLI)
+move in lock-step; no method was added, removed or re-signed.
+
+### Fixed
+- Automatic retries for inbox sends: `POST /inboxes/:id/threads/:thread_id/emails/:email_id/reply`,
+  `…/forward` and `POST /inboxes/:id/drafts/:draft_id/send` made with an
+  Idempotency-Key are now retried on a generic 503, exactly like keyed
+  `POST /emails` calls, in the npm, Python, Ruby, PHP, Java and .NET SDKs (and
+  the CLI, through the npm SDK). Before, one temporary 503 failed the call.
+  The same statuses and stop rules apply as for `/emails`: only 429 and 503
+  are candidates, a response that names an email or reports progress is never
+  retried, and network errors, timeouts, 409, 422 and other 5xx are never
+  retried. Without a key (or with a blank one) a generic 503 on these calls is
+  still not retried.
+- Rust: an inbox send path with an empty id segment (for example
+  `/inboxes/inb_1/drafts//send`) no longer counts as a keyed send, matching
+  the received-email reply/forward rule and Go.
+- Tests: the shared HTTP recovery corpus that every SDK runs now covers the
+  three inbox sends, keyed and unkeyed.
+
+### Notes
+- Keyed inbox reply, forward and draft send previously failed on the server
+  side. That fix ships separately on the SendDart website and needs no SDK
+  user action.
+
 ## 1.1.0 (2026-11-21)
 
 Additive release — no method was removed or changed its signature. All
@@ -108,10 +135,6 @@ packages (npm, Python, Ruby, Go, Rust, Java, .NET, PHP, CLI) move in lock-step.
   `CampaignListItem`, `Template`, `TemplateListItem` and
   `ContactImportPreview`; build them with `::new()` / `Default` and the
   `with_*` setters to stay unaffected.
-- Automatic retries: inbox reply, forward and draft send honour an
-  Idempotency-Key, but in the npm, Python, Ruby, PHP, Java and .NET SDKs only
-  `/emails…` POSTs are retried on a 503, so these calls are not retried
-  automatically yet (Go and Rust retry them when a key is set).
 
 ## 1.0.0
 

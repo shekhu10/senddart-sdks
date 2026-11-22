@@ -103,3 +103,75 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(json.loads(seen[0].data)["text"], "a  b\n\n c")
         error = http_client._error_from(422, b'{"statusCode":503,"id":"em_one","reserved":[{"id":"em_one"}],"unsent_count":0}')
         self.assertEqual((error.status_code, error.id, error.reserved, error.unsent_count), (422, "em_one", [{"id":"em_one"}], 0))
+
+
+# Inbox reply, forward and draft send honour Idempotency-Key (one send per key
+# for 24h), so a generic 503 on them is retried exactly like POST /emails: only
+# when a non-blank key was sent.
+_INBOX_SENDS = (
+    ("reply", "/inboxes/inb_1/threads/thr_1/emails/msg_1/reply",
+     lambda options: senddart.Inboxes.Threads.reply("inb_1", "thr_1", "msg_1", {"text": "a  b\n\n c"}, options)),
+    ("forward", "/inboxes/inb_1/threads/thr_1/emails/msg_1/forward",
+     lambda options: senddart.Inboxes.Threads.forward("inb_1", "thr_1", "msg_1", {"to": ["c@x.com"]}, options)),
+    ("draft send", "/inboxes/inb_1/drafts/drf_1/send",
+     lambda options: senddart.Inboxes.Drafts.send("inb_1", "drf_1", options)),
+)
+
+
+class InboxSendRetryTests(unittest.TestCase):
+    def setUp(self):
+        senddart.api_key = "mb_test"
+        senddart.base_url = "http://127.0.0.1"
+        senddart.max_retries = 2
+        self.addCleanup(setattr, senddart, "api_key", None)
+        self.addCleanup(setattr, senddart, "base_url", None)
+        self.addCleanup(setattr, senddart, "max_retries", None)
+
+    def _outage_then_sent(self, call):
+        """First answer is a proxy 503 (Retry-After: 0), later ones the send result."""
+        calls = []
+        def respond(req, **kwargs):
+            calls.append(req)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(req.full_url, 503, "failure", {"Retry-After": "0"}, io.BytesIO(b"proxy unavailable"))
+            return FakeResponse(b'{"object":"email","id":"em_1","inbox_id":"inb_1","thread_id":"thr_1"}')
+        with mock.patch.object(http_client._opener, "open", side_effect=respond), mock.patch("time.sleep"):
+            try:
+                return call(), calls
+            except SendDartError as error:
+                return error, calls
+
+    def test_keyed_inbox_sends_retry_once_after_a_503_and_succeed(self):
+        for name, path, send in _INBOX_SENDS:
+            with self.subTest(send=name):
+                out, calls = self._outage_then_sent(lambda: send({"idempotency_key": f"{name}-1"}))
+                self.assertEqual(out["id"], "em_1")
+                self.assertEqual(len(calls), 2)
+                for req in calls:
+                    self.assertEqual(req.get_method(), "POST")
+                    self.assertEqual(req.full_url, "http://127.0.0.1" + path)
+                    self.assertEqual(req.get_header("Idempotency-key"), f"{name}-1")
+                    self.assertEqual(req.data, calls[0].data)
+
+    def test_unkeyed_inbox_sends_are_not_retried_after_a_503(self):
+        for name, _path, send in _INBOX_SENDS:
+            for options in (None, {}, {"idempotency_key": None}, {"idempotency_key": "   "}):
+                with self.subTest(send=name, options=options):
+                    out, calls = self._outage_then_sent(lambda: send(options))
+                    self.assertIsInstance(out, SendDartError)
+                    self.assertEqual(out.status_code, 503)
+                    self.assertEqual(len(calls), 1)
+
+    def test_inbox_send_paths_treat_trailing_slash_and_query_like_emails(self):
+        def attempts(path):
+            _out, calls = self._outage_then_sent(
+                lambda: http_client.request("POST", path, {}, {"idempotency_key": "operation-1"}))
+            return len(calls)
+        self.assertEqual(attempts("/emails"), 2)
+        for suffix in ("", "/", "?trace=1"):
+            expected = attempts("/emails" + suffix)
+            for path in ("/inboxes/inb_1/threads/thr_1/emails/msg_1/reply",
+                         "/inboxes/inb_1/threads/thr_1/emails/msg_1/forward",
+                         "/inboxes/inb_1/drafts/idr_1/send", "/inboxes/inb%2F1/drafts/idr%201/send"):
+                with self.subTest(path=path + suffix):
+                    self.assertEqual(attempts(path + suffix), expected)

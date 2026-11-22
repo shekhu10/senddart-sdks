@@ -199,3 +199,54 @@ test('inbox errors surface the code alongside the SendDart error triple', async 
   assert.equal(res.error?.name, 'validation_error');
   assert.equal(res.error?.code, 'receiving_choice_required');
 });
+
+// Inbox reply, forward and draft send honour Idempotency-Key (one send per key
+// for 24h), so a generic 503 on them is retried exactly like POST /emails:
+// only when a non-blank key was sent.
+const INBOX_SENDS: Array<[string, string, (mb: SendDart, key?: string) => Promise<{ data: InboxSendResult | null; error: any }>]> = [
+  ['reply', '/inboxes/inb_1/threads/thr_1/emails/msg_1/reply',
+    (mb, key) => mb.inboxes.threads.reply('inb_1', 'thr_1', 'msg_1', { text: 'a  b\n\n c' }, key === undefined ? undefined : { idempotencyKey: key })],
+  ['forward', '/inboxes/inb_1/threads/thr_1/emails/msg_1/forward',
+    (mb, key) => mb.inboxes.threads.forward('inb_1', 'thr_1', 'msg_1', { to: ['c@x.com'], text: 'a  b\n\n c' }, key === undefined ? undefined : { idempotencyKey: key })],
+  ['draft send', '/inboxes/inb_1/drafts/drf_1/send',
+    (mb, key) => mb.inboxes.drafts.send('inb_1', 'drf_1', key === undefined ? undefined : { idempotencyKey: key })],
+];
+
+/** First answer is a proxy 503 (Retry-After: 0), every later one the send result. */
+function outageThenSent() {
+  const calls: Captured[] = [];
+  const fn = (async (url: string, init: any) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: init.body });
+    return calls.length === 1
+      ? new Response('proxy unavailable', { status: 503, headers: { 'Retry-After': '0' } })
+      : Response.json({ object: 'email', id: 'em_1', inbox_id: 'inb_1', thread_id: 'thr_1' });
+  }) as unknown as typeof fetch;
+  return { calls, mb: new SendDart('mb_test', { baseUrl: 'https://api.test', fetch: fn }) };
+}
+
+test('keyed inbox reply, forward and draft send are retried once after a 503 and succeed', async () => {
+  for (const [name, path, send] of INBOX_SENDS) {
+    const { mb, calls } = outageThenSent();
+    const res = await send(mb, `${name}-1`);
+    assert.equal(res.error, null, name);
+    assert.equal(res.data?.id, 'em_1', name);
+    assert.equal(calls.length, 2, name);
+    for (const c of calls) {
+      assert.equal(line(c), `POST ${path}`, name);
+      assert.equal(c.headers['Idempotency-Key'], `${name}-1`, name);
+      assert.equal(c.body, calls[0].body, name); // the retry resends the same payload
+    }
+  }
+});
+
+test('unkeyed (or blank-keyed) inbox sends are not retried after a 503', async () => {
+  for (const [name, , send] of INBOX_SENDS) {
+    for (const key of [undefined, '   ']) {
+      const { mb, calls } = outageThenSent();
+      const res = await send(mb, key);
+      assert.equal(calls.length, 1, `${name} key=${JSON.stringify(key)}`);
+      assert.equal(res.error?.statusCode, 503, name);
+      assert.equal(res.data, null, name);
+    }
+  }
+});

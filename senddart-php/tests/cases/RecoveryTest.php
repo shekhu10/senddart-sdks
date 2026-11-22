@@ -47,3 +47,72 @@ check_same('recovery: HTTP status wins', 422, $error->getStatusCode());
 check_same('recovery: original ID', 'em_one', $error->getId());
 check_same('recovery: reserved prefix', [['id'=>'em_one']], $error->getReserved());
 check_same('recovery: zero unattempted preserved', 0, $error->getUnsentCount());
+
+// Inbox reply, forward and draft send honour Idempotency-Key (one send per key
+// for 24h), so a generic 503 on them is retried exactly like POST /emails: only
+// when a non-blank key was sent.
+class InboxOutageTransport extends \SendDart\Transport\CurlTransport
+{
+    public array $requests = [];
+    public function __construct() { parent::__construct(30, 2); }
+    protected function perform(string $method, string $url, array $headers, ?string $body): array
+    {
+        $this->requests[] = compact('method', 'url', 'headers', 'body');
+        return count($this->requests) === 1
+            ? ['status' => 503, 'body' => 'proxy unavailable', 'retryAfter' => '0']
+            : ['status' => 200, 'body' => '{"object":"email","id":"em_1","inbox_id":"inb_1","thread_id":"thr_1"}', 'retryAfter' => null];
+    }
+    protected function sleepSeconds(float $seconds): void { }
+}
+
+$inboxSends = [
+    'reply' => ['/inboxes/inb_1/threads/thr_1/emails/msg_1/reply',
+        fn ($mb, array $o) => $mb->inboxes->threads->reply('inb_1', 'thr_1', 'msg_1', ['text' => "a  b\n\n c"], $o)],
+    'forward' => ['/inboxes/inb_1/threads/thr_1/emails/msg_1/forward',
+        fn ($mb, array $o) => $mb->inboxes->threads->forward('inb_1', 'thr_1', 'msg_1', ['to' => ['c@x.com']], $o)],
+    'draft send' => ['/inboxes/inb_1/drafts/drf_1/send',
+        fn ($mb, array $o) => $mb->inboxes->drafts->send('inb_1', 'drf_1', $o)],
+];
+foreach ($inboxSends as $name => [$path, $send]) {
+    $t = new InboxOutageTransport();
+    try {
+        $out = $send(\SendDart\SendDart::client('mb_test_key', ['transport' => $t]), ['idempotencyKey' => "{$name}-1"]);
+    } catch (\SendDart\Exceptions\SendDartException $e) {
+        $out = ['id' => 'raised ' . $e->getStatusCode()];
+    }
+    check_same("recovery: keyed inbox {$name} succeeds after a 503", 'em_1', $out['id']);
+    check_same("recovery: keyed inbox {$name} retried once", 2, count($t->requests));
+    foreach ($t->requests as $request) {
+        check_same("recovery: keyed inbox {$name} method", 'POST', $request['method']);
+        check(
+            "recovery: keyed inbox {$name} path",
+            str_ends_with((string) parse_url($request['url'], PHP_URL_PATH), $path)
+        );
+        check("recovery: keyed inbox {$name} key", in_array("Idempotency-Key: {$name}-1", $request['headers'], true));
+        check_same("recovery: keyed inbox {$name} same payload", $t->requests[0]['body'], $request['body']);
+    }
+    foreach ([[], ['idempotencyKey' => null], ['idempotencyKey' => '   ']] as $options) {
+        $t = new InboxOutageTransport();
+        try {
+            $send(\SendDart\SendDart::client('mb_test_key', ['transport' => $t]), $options);
+            check("recovery: unkeyed inbox {$name} raises the 503", false);
+        } catch (\SendDart\Exceptions\SendDartException $e) {
+            check_same("recovery: unkeyed inbox {$name} raises the 503", 503, $e->getStatusCode());
+        }
+        check_same("recovery: unkeyed inbox {$name} not retried " . json_encode($options), 1, count($t->requests));
+    }
+}
+
+$attempts = static function (string $path): int {
+    $t = new InboxOutageTransport();
+    $t->request('POST', 'http://127.0.0.1' . $path, ['Idempotency-Key: operation-1'], '{}');
+    return count($t->requests);
+};
+check_same('recovery: keyed /emails retried', 2, $attempts('/emails'));
+foreach (['', '/', '?trace=1'] as $suffix) {
+    $expected = $attempts('/emails' . $suffix);
+    foreach (['/inboxes/inb_1/threads/thr_1/emails/msg_1/reply', '/inboxes/inb_1/threads/thr_1/emails/msg_1/forward',
+        '/inboxes/inb_1/drafts/idr_1/send', '/inboxes/inb%2F1/drafts/idr%201/send'] as $path) {
+        check_same("recovery: {$path}{$suffix} retried like /emails{$suffix}", $expected, $attempts($path . $suffix));
+    }
+}

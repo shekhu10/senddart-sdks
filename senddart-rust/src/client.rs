@@ -234,14 +234,20 @@ fn retry_allowed(status: u16, raw: &[u8], request: Option<&reqwest::Request>) ->
             && parts[3] == "emails")
         // Inbox answers and draft sends honour the key too:
         // /inboxes/:id/threads/:tid/emails/:eid/(reply|forward), /inboxes/:id/drafts/:did/send
+        // Every id segment must be non-empty, as for received-email answers.
         || (parts.len() >= 7
             && matches!(parts[0], "reply" | "forward")
+            && !parts[1].is_empty()
             && parts[2] == "emails"
+            && !parts[3].is_empty()
             && parts[4] == "threads"
+            && !parts[5].is_empty()
             && parts[6] == "inboxes")
         || (parts.len() >= 5
             && parts[0] == "send"
+            && !parts[1].is_empty()
             && parts[2] == "drafts"
+            && !parts[3].is_empty()
             && parts[4] == "inboxes");
     req.method() == Method::POST
         && send_path

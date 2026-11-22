@@ -52,7 +52,7 @@ import java.time.Duration;
  */
 public class SendDart {
     public static final String DEFAULT_BASE_URL = "https://www.senddart.com/api";
-    public static final String VERSION = "1.1.0";
+    public static final String VERSION = "1.1.1";
     public static final String USER_AGENT = "senddart-java/" + VERSION;
 
     /**

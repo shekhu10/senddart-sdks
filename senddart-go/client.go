@@ -37,7 +37,7 @@ import (
 
 const (
 	// Version is the SDK version, sent in the User-Agent header.
-	Version = "1.1.0"
+	Version = "1.1.1"
 	// DefaultBaseURL is the production SendDart API host.
 	DefaultBaseURL = "https://www.senddart.com/api"
 

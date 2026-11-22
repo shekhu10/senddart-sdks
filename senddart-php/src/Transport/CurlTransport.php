@@ -21,6 +21,15 @@ class CurlTransport implements TransportInterface
     /** Candidate statuses; retryAllowed also checks the response and operation. */
     private const RETRYABLE = [429, 503];
 
+    /**
+     * Sends the server deduplicates by Idempotency-Key (one send per key for 24h):
+     * POST /emails, /emails/batch, received-email reply/forward, inbox
+     * reply/forward and inbox draft send. A generic 503 on a write is retried only
+     * for these, and only when a non-blank key was sent.
+     */
+    private const KEYED_SEND_PATH = '~/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?'
+        . '|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$~';
+
     /** Hard cap on any single backoff wait, in seconds. */
     private const MAX_BACKOFF_SECONDS = 30.0;
 
@@ -66,7 +75,7 @@ class CurlTransport implements TransportInterface
             'sending_configuration_unavailable', 'contacts_busy', 'contacts_timeout'], true)) return true;
         foreach ($headers as $header) {
             if (strncasecmp($header, 'Idempotency-Key:', 16) === 0 && trim(substr($header, 16)) !== '') {
-                return $method === 'POST' && (bool) preg_match('~/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?$~', (string) parse_url($url, PHP_URL_PATH));
+                return $method === 'POST' && (bool) preg_match(self::KEYED_SEND_PATH, (string) parse_url($url, PHP_URL_PATH));
             }
         }
         return false;

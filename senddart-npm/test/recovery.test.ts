@@ -110,3 +110,23 @@ test('invalid infinite retry/timeout settings fail before any request', () => {
     assert.throws(() => new HttpClient('mb_test', {timeoutMs: value}), RangeError);
   }
 });
+
+test('inbox send paths treat a trailing slash and a query string exactly like /emails', async () => {
+  const attempts = async (path: string) => {
+    let calls = 0;
+    const client = new HttpClient('mb_test', { fetch: async () => {
+      calls++;
+      return calls === 1 ? new Response('proxy unavailable', { status: 503, headers: { 'Retry-After': '0' } }) : Response.json({ id: 'em_retry' });
+    }});
+    await client.request('POST', path, {}, { idempotencyKey: 'operation-1' });
+    return calls;
+  };
+  assert.equal(await attempts('/emails'), 2);
+  for (const suffix of ['', '/', '?trace=1']) {
+    const expected = await attempts(`/emails${suffix}`);
+    for (const path of ['/inboxes/inb_1/threads/thr_1/emails/msg_1/reply', '/inboxes/inb_1/threads/thr_1/emails/msg_1/forward',
+      '/inboxes/inb_1/drafts/idr_1/send', '/inboxes/inb%2F1/drafts/idr%201/send']) {
+      assert.equal(await attempts(`${path}${suffix}`), expected, `${path}${suffix}`);
+    }
+  }
+});

@@ -15,5 +15,20 @@
   {"name":"unknown service error never retries","method":"POST","path":"/emails","key":"operation-1","status":500,"body":{"name":"application_error"},"attempts":1},
   {"name":"unknown reserved item shape still stops retries","method":"POST","path":"/emails/batch","status":503,"body":{"name":"service_unavailable","reserved":[{"id":7}]},"attempts":1},
   {"name":"positive noninteger progress still stops retries","method":"POST","path":"/emails/batch","status":503,"body":{"name":"service_unavailable","sent_count":0.5},"attempts":1},
-  {"name":"malformed embedded status preserves recovery details","method":"POST","path":"/emails/batch","key":"operation-1","status":503,"body":{"statusCode":"bad","name":"service_unavailable","reserved":[{"id":"em_uncertain"}]},"attempts":1}
+  {"name":"malformed embedded status preserves recovery details","method":"POST","path":"/emails/batch","key":"operation-1","status":503,"body":{"statusCode":"bad","name":"service_unavailable","reserved":[{"id":"em_uncertain"}]},"attempts":1},
+  {"name":"keyed inbox reply proxy outage","method":"POST","path":"/inboxes/inb_1/threads/thr_1/emails/msg_1/reply","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
+  {"name":"keyed inbox forward proxy outage","method":"POST","path":"/inboxes/inb_1/threads/thr_1/emails/msg_1/forward","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
+  {"name":"keyed draft send proxy outage","method":"POST","path":"/inboxes/inb_1/drafts/idr_1/send","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
+  {"name":"unkeyed inbox reply proxy outage","method":"POST","path":"/inboxes/inb_1/threads/thr_1/emails/msg_1/reply","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"unkeyed inbox forward proxy outage","method":"POST","path":"/inboxes/inb_1/threads/thr_1/emails/msg_1/forward","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"unkeyed draft send proxy outage","method":"POST","path":"/inboxes/inb_1/drafts/idr_1/send","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"unkeyed inbox reply rate limit","method":"POST","path":"/inboxes/inb_1/threads/thr_1/emails/msg_1/reply","status":429,"body":{"name":"rate_limit_exceeded"},"attempts":2},
+  {"name":"keyed inbox send naming an email stops retries","method":"POST","path":"/inboxes/inb_1/threads/thr_1/emails/msg_1/reply","key":"operation-1","status":503,"body":{"name":"service_unavailable","id":"em_uncertain"},"attempts":1},
+  {"name":"keyed draft send still in flight","method":"POST","path":"/inboxes/inb_1/drafts/idr_1/send","key":"operation-1","status":409,"body":{"name":"concurrent_idempotent_requests"},"attempts":1},
+  {"name":"keyed inbox forward with different content","method":"POST","path":"/inboxes/inb_1/threads/thr_1/emails/msg_1/forward","key":"operation-1","status":409,"body":{"name":"invalid_idempotent_request"},"attempts":1},
+  {"name":"unknown inbox send error never retries","method":"POST","path":"/inboxes/inb_1/drafts/idr_1/send","key":"operation-1","status":500,"body":{"name":"application_error"},"attempts":1},
+  {"name":"unsupported key cannot protect draft creation","method":"POST","path":"/inboxes/inb_1/drafts","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"keyed draft send with an empty draft id","method":"POST","path":"/inboxes/inb_1/drafts//send","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"keyed send with a trailing slash","method":"POST","path":"/emails/","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"keyed draft send with a trailing slash","method":"POST","path":"/inboxes/inb_1/drafts/idr_1/send/","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1}
 ]

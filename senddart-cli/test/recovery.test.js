@@ -45,3 +45,47 @@ test('CLI uses the installed local SDK for keys, tracking health and recovery er
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+// Inbox reply, forward and draft send honour Idempotency-Key, so the SDK the
+// CLI runs on retries a generic 503 on them exactly like `emails send`: only
+// when --idempotency-key was given.
+test('inbox reply, forward and drafts send retry a 503 only with --idempotency-key', async () => {
+  const calls = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const part of req) raw += part;
+    calls.push({ method: req.method, path: req.url, key: req.headers['idempotency-key'], body: raw });
+    res.setHeader('Content-Type', 'application/json');
+    // Odd-numbered requests (each command's first attempt) hit a proxy outage.
+    if (calls.length % 2 === 1) { res.writeHead(503, { 'Retry-After': '0' }); return res.end('proxy unavailable'); }
+    res.end('{"object":"email","id":"em_1","inbox_id":"inb_1","thread_id":"thr_1"}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let out = '', err = '';
+  const context = () => createContext({
+    env: { SENDDART_API_KEY: 'mb_test', SENDDART_BASE_URL: `http://127.0.0.1:${server.address().port}` },
+    stdout: s => { out += s; }, stderr: s => { err += s; },
+  });
+  const commands = [
+    ['/inboxes/inb_1/threads/thr_1/emails/msg_1/reply', ['inboxes', 'threads', 'reply', 'inb_1', 'thr_1', 'msg_1', '--text', 'a  b']],
+    ['/inboxes/inb_1/threads/thr_1/emails/msg_1/forward', ['inboxes', 'threads', 'forward', 'inb_1', 'thr_1', 'msg_1', '--to', 'c@x.com']],
+    ['/inboxes/inb_1/drafts/drf_1/send', ['inboxes', 'drafts', 'send', 'inb_1', 'drf_1']],
+  ];
+  try {
+    for (const [path, argv] of commands) {
+      calls.length = 0; out = ''; err = '';
+      assert.equal(await run(context(), [...argv, '--idempotency-key', 'op-1']), 0, err);
+      assert.equal(JSON.parse(out).id, 'em_1');
+      assert.deepEqual(calls.map(c => `${c.method} ${c.path} ${c.key}`), [`POST ${path} op-1`, `POST ${path} op-1`]);
+      assert.equal(calls[1].body, calls[0].body);
+
+      calls.length = 0; out = ''; err = '';
+      assert.equal(await run(context(), argv), 1);
+      assert.equal(calls.length, 1, `${path} without a key must not be retried`);
+      assert.equal(calls[0].key, undefined);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

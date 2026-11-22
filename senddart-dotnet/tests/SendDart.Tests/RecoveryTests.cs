@@ -156,4 +156,94 @@ public class RecoveryTests
         Assert.Null(error.Id); Assert.Null(error.Reserved); Assert.Null(error.UnsentCount);
         Assert.True(error.Extra.ContainsKey("reserved"));
     }
+
+    // Inbox reply, forward and draft send honour Idempotency-Key (one send per
+    // key for 24h), so a generic 503 on them is retried exactly like POST
+    // /emails: only when a non-blank key was sent.
+    private static readonly (string Name, string Path, Func<SendDartClient, string?, Task<InboxSendResult>> Send)[] InboxSends =
+    {
+        ("reply", "/api/inboxes/inb_1/threads/thr_1/emails/msg_1/reply",
+            (c, key) => c.InboxThreadReplyAsync("inb_1", "thr_1", "msg_1", new InboxThreadReplyOptions { TextBody = "a  b\n\n c" }, key)),
+        ("forward", "/api/inboxes/inb_1/threads/thr_1/emails/msg_1/forward",
+            (c, key) => c.InboxThreadForwardAsync("inb_1", "thr_1", "msg_1", new InboxThreadForwardOptions { To = "c@x.com" }, key)),
+        ("draft send", "/api/inboxes/inb_1/drafts/drf_1/send",
+            (c, key) => c.InboxDraftSendAsync("inb_1", "drf_1", key)),
+    };
+
+    /// <summary>First answer is a proxy 503 (Retry-After: 0), later ones the send result.</summary>
+    private static (SendDartClient Client, StubHttpMessageHandler Stub) OutageThenSent()
+    {
+        var stub = new StubHttpMessageHandler { ResponseBody = "{\"object\":\"email\",\"id\":\"em_1\",\"inbox_id\":\"inb_1\",\"thread_id\":\"thr_1\"}" };
+        stub.ScriptedResponses.Enqueue((HttpStatusCode.ServiceUnavailable, "proxy unavailable", "0"));
+        return (new SendDartClient("mb_test", new SendDartClientOptions { HttpMessageHandler = stub }), stub);
+    }
+
+    [Fact]
+    public async Task KeyedInboxSendsRetryOnceAfterA503AndSucceed()
+    {
+        foreach (var (name, path, send) in InboxSends)
+        {
+            var (client, stub) = OutageThenSent();
+            using (client)
+            {
+                var sent = await send(client, name + "-1");
+                Assert.Equal("em_1", sent.Id);
+            }
+            Assert.True(stub.Requests.Count == 2, name);
+            for (var i = 0; i < stub.Requests.Count; i++)
+            {
+                Assert.Equal(HttpMethod.Post, stub.Requests[i].Method);
+                Assert.Equal(path, stub.Requests[i].RequestUri!.AbsolutePath);
+                Assert.Equal(name + "-1", stub.Requests[i].Headers.GetValues("Idempotency-Key").Single());
+                Assert.Equal(stub.RequestBodies[0], stub.RequestBodies[i]);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task UnkeyedInboxSendsAreNotRetriedAfterA503()
+    {
+        foreach (var (name, _, send) in InboxSends)
+        {
+            foreach (var key in new[] { null, "", "   " })
+            {
+                var (client, stub) = OutageThenSent();
+                using (client)
+                {
+                    var error = await Assert.ThrowsAsync<SendDartException>(() => send(client, key));
+                    Assert.Equal(503, error.StatusCode);
+                }
+                Assert.True(stub.Requests.Count == 1, $"{name} key='{key}'");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task InboxSendPathsTreatTrailingSlashAndQueryLikeEmails()
+    {
+        var request = typeof(SendDartClient).GetMethod("RequestAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.MakeGenericMethod(typeof(JsonElement));
+        async Task<int> Attempts(string path)
+        {
+            var (client, stub) = OutageThenSent();
+            using (client)
+            {
+                try
+                {
+                    await (Task<JsonElement>)request.Invoke(client, new object?[] { HttpMethod.Post, path, new { }, "operation-1", CancellationToken.None })!;
+                }
+                catch (SendDartException) { }
+            }
+            return stub.Requests.Count;
+        }
+        Assert.Equal(2, await Attempts("/emails"));
+        foreach (var suffix in new[] { "", "/", "?trace=1" })
+        {
+            var expected = await Attempts("/emails" + suffix);
+            foreach (var path in new[] { "/inboxes/inb_1/threads/thr_1/emails/msg_1/reply", "/inboxes/inb_1/threads/thr_1/emails/msg_1/forward",
+                "/inboxes/inb_1/drafts/idr_1/send", "/inboxes/inb%2F1/drafts/idr%201/send" })
+            {
+                Assert.True(expected == await Attempts(path + suffix), path + suffix);
+            }
+        }
+    }
 }

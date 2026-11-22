@@ -24,14 +24,21 @@ module SendDart
     # whether a write was rejected before processing or protected by a key.
     RETRYABLE_STATUSES = [429, 503].freeze
 
+    # Sends the server deduplicates by Idempotency-Key (one send per key for
+    # 24h): POST /emails, /emails/batch, received-email reply/forward, inbox
+    # reply/forward and inbox draft send. A generic 503 on a write is retried
+    # only for these, and only when a non-blank key was sent.
+    KEYED_SEND_PATH = %r{/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))\z}
+
     # Upper bound (seconds) on any single backoff wait.
     MAX_BACKOFF_SECONDS = 30.0
 
     # `Idempotency-Key` is stored in a VARCHAR(255) column, so the API accepts
     # 1-255 characters measured after it trims the value — 255, not 256 — and
     # answers anything else with 400 invalid_idempotency_key. Only
-    # POST /emails, POST /emails/batch, and received-email reply/forward read the header; every other endpoint
-    # ignores it, so a retry there creates a second resource.
+    # POST /emails, POST /emails/batch, received-email reply/forward, campaign test sends, and inbox
+    # reply/forward/draft send read the header; every other endpoint ignores it, so a retry there
+    # creates a second resource.
     #
     # Exposed for discoverability only: the SDK sends the key as given and lets
     # the server be the authority.
@@ -109,7 +116,7 @@ module SendDart
       return true if %w[service_unavailable sending_service_unavailable sending_configuration_unavailable contacts_busy contacts_timeout].include?(body["name"])
 
       req.method == "POST" && !req["Idempotency-Key"].to_s.strip.empty? &&
-        %r{/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?\z}.match?(uri.path)
+        KEYED_SEND_PATH.match?(uri.path)
     end
 
     # Wraps Kernel#sleep so tests can stub out the wait. Extracted so the

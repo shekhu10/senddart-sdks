@@ -8,7 +8,7 @@
     <RootNamespace>SendDart</RootNamespace>
 
     <PackageId>SendDart</PackageId>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Authors>SendDart</Authors>
     <Company>SendDart</Company>
     <Description>Official SendDart .NET SDK — send transactional and marketing email from your own verified domain. Emails, batch sends, inbound email, domains, contacts, segments, topics, campaigns, templates, automations, webhooks and more.</Description>

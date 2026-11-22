@@ -18,7 +18,7 @@ public partial class SendDartClient : ISendDart, IDisposable
     public const string DefaultBaseUrl = "https://www.senddart.com/api";
 
     /// <summary>SDK version. Keep in sync with the csproj &lt;Version&gt;.</summary>
-    public const string Version = "1.1.0";
+    public const string Version = "1.1.1";
 
     /// <summary>
     /// Sent as <c>User-Agent</c> on every request. The API rejects a request with
@@ -47,6 +47,17 @@ public partial class SendDartClient : ISendDart, IDisposable
 
     /// <summary>Maximum wait between eligible retries (see RetryAllowed).</summary>
     private static readonly TimeSpan MaxRetryWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Sends the server deduplicates by <c>Idempotency-Key</c> (one send per key
+    /// for 24h): POST /emails, /emails/batch, received-email reply/forward, inbox
+    /// reply/forward and inbox draft send. A generic 503 on a write is retried
+    /// only for these, and only when a non-blank key was sent.
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex KeyedSendPath = new(
+        @"/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
+        + @"|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttpClient;
@@ -200,7 +211,7 @@ public partial class SendDartClient : ISendDart, IDisposable
             {
                 isRead = request.Method == HttpMethod.Get || request.Method == HttpMethod.Head;
                 protectedSend = request.Method == HttpMethod.Post
-                    && System.Text.RegularExpressions.Regex.IsMatch(request.RequestUri!.AbsolutePath, @"/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?$")
+                    && KeyedSendPath.IsMatch(request.RequestUri!.AbsolutePath)
                     && request.Headers.TryGetValues("Idempotency-Key", out var keys) && keys.Any(key => !string.IsNullOrWhiteSpace(key));
                 if (_timeout > TimeSpan.Zero)
                 {

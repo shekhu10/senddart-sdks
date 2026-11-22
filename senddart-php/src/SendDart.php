@@ -20,7 +20,7 @@ namespace SendDart;
  */
 final class SendDart
 {
-    public const VERSION = '1.1.0';
+    public const VERSION = '1.1.1';
 
     /**
      * Create a SendDart API client.

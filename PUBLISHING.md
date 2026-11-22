@@ -1,6 +1,6 @@
 # Publishing SendDart SDKs
 
-All nine SDK/CLI packages are released as **1.1.0**. The public repository is `shekhu10/senddart-sdks`. Publishing credentials are already configured as GitHub Actions secrets. Registry dashboards are not needed for ordinary releases.
+All nine SDK/CLI packages are released as **1.1.1**. The public repository is `shekhu10/senddart-sdks`. Publishing credentials are already configured as GitHub Actions secrets. Registry dashboards are not needed for ordinary releases.
 
 ## Release another version
 

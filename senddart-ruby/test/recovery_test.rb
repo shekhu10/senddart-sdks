@@ -36,4 +36,66 @@ class RetryTest
     assert_equal [{"id"=>"em_one"}],error.reserved
     assert_equal 0,error.unsent_count
   end
+
+  # Inbox reply, forward and draft send honour Idempotency-Key (one send per
+  # key for 24h), so a generic 503 on them is retried exactly like POST
+  # /emails: only when a non-blank key was sent.
+  INBOX_SENDS = {
+    "reply" => ["/api/inboxes/inb_1/threads/thr_1/emails/msg_1/reply",
+                ->(o) { SendDart::Inboxes::Threads.reply("inb_1", "thr_1", "msg_1", { text: "a  b\n\n c" }, o) }],
+    "forward" => ["/api/inboxes/inb_1/threads/thr_1/emails/msg_1/forward",
+                  ->(o) { SendDart::Inboxes::Threads.forward("inb_1", "thr_1", "msg_1", { to: ["c@x.com"] }, o) }],
+    "draft send" => ["/api/inboxes/inb_1/drafts/drf_1/send",
+                     ->(o) { SendDart::Inboxes::Drafts.send("inb_1", "drf_1", o) }]
+  }.freeze
+
+  def outage_then_sent!
+    stub_sequence!([FakeResp.new(503, body: "proxy unavailable", headers: { "Retry-After" => "0" }),
+                    FakeResp.new(200, body: '{"object":"email","id":"em_1","inbox_id":"inb_1","thread_id":"thr_1"}')])
+  end
+
+  def test_keyed_inbox_sends_retry_once_after_a_503_and_succeed
+    INBOX_SENDS.each do |name, (path, send)|
+      outage_then_sent!
+      assert_equal "em_1", send.call({ idempotency_key: "#{name}-1" })["id"], name
+      assert_equal 2, @calls.length, name
+      @calls.each do |req, uri|
+        assert_equal "POST", req.method, name
+        assert_equal path, uri.path, name
+        assert_equal "#{name}-1", req["Idempotency-Key"], name
+        assert @calls[0][0].body == req.body, "#{name}: the retry resends the same payload"
+      end
+    end
+  end
+
+  def test_unkeyed_inbox_sends_are_not_retried_after_a_503
+    INBOX_SENDS.each do |name, (_path, send)|
+      [{}, { idempotency_key: nil }, { idempotency_key: "   " }].each do |options|
+        outage_then_sent!
+        error = assert_raises(SendDart::Error, name) { send.call(options) }
+        assert_equal 503, error.status_code, name
+        assert_equal 1, @calls.length, "#{name} #{options.inspect}"
+      end
+    end
+  end
+
+  def test_inbox_send_paths_treat_trailing_slash_and_query_like_emails
+    attempts = lambda do |path|
+      outage_then_sent!
+      begin
+        SendDart::Client.request(:post, path, body: {}, options: { idempotency_key: "operation-1" })
+      rescue SendDart::Error
+        nil
+      end
+      @calls.length
+    end
+    assert_equal 2, attempts.call("/emails")
+    ["", "/", "?trace=1"].each do |suffix|
+      expected = attempts.call("/emails#{suffix}")
+      ["/inboxes/inb_1/threads/thr_1/emails/msg_1/reply", "/inboxes/inb_1/threads/thr_1/emails/msg_1/forward",
+       "/inboxes/inb_1/drafts/idr_1/send", "/inboxes/inb%2F1/drafts/idr%201/send"].each do |path|
+        assert_equal expected, attempts.call("#{path}#{suffix}"), "#{path}#{suffix}"
+      end
+    end
+  end
 end
