@@ -26,7 +26,7 @@ Requests time out after 30 seconds. Change it with `--timeout <ms>` on any comma
 
 ## Output
 
-Every command prints the API response as pretty-printed JSON. Pass `--json` for raw compact JSON (handy for piping to `jq`). On failure a JSON error object is printed to **stderr** and the command exits `1`; stdout stays JSON-only either way, so `senddart … | jq` never has to strip a diagnostic.
+Every command prints the API response as pretty-printed JSON. Pass `--json` for raw compact JSON (handy for piping to `jq`). On failure a JSON error object is printed to **stderr** and the command exits `1`; stdout stays JSON-only either way, so `senddart … | jq` never has to strip a diagnostic. The one exception is a command group run on its own with no command (for example `senddart emails`): it prints that group's usage help to stderr instead, still exits `1`, and prints nothing on stdout.
 
 The error object is always `{ statusCode, name, message }` — branch on `name`, never on `message`:
 
