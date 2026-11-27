@@ -659,8 +659,10 @@ impl SendCampaignOptions {
     /// not been sent this campaign yet, instead of the whole audience. It is
     /// accepted on a draft and again once the previous batch has finished;
     /// `campaigns.batches` shows what remains. One-time campaigns without
-    /// A/B testing only. There is no `Idempotency-Key` on this route: after a
-    /// timeout, read `campaigns.batches` before calling again, because a
+    /// A/B testing only. Send it with
+    /// [`send_with_idempotency_key`](crate::CampaignsSvc::send_with_idempotency_key)
+    /// so a retry replays the first answer; without a key, read
+    /// `campaigns.batches` after a timeout before calling again, because a
     /// repeat once the batch has finished sends the NEXT batch.
     pub fn with_recipient_limit(mut self, limit: u32) -> Self {
         self.recipient_limit = Some(limit);

@@ -84,6 +84,19 @@ class InboxesTest < Minitest::Test
     assert_request :delete, "/inboxes/7/threads/t_1/labels/l_1"
   end
 
+  def test_thread_emails_page_with_limit_and_after
+    stub_response!(200, { "object" => "list", "has_more" => true,
+                          "data" => [{ "object" => "inbox_email", "id" => "m_2" }] })
+    page = SendDart::Inboxes::Threads.list_emails("7", "t_1", { limit: 1, after: "m_1" })
+    assert_request :get, "/inboxes/7/threads/t_1/emails?limit=1&after=m_1"
+    assert_equal true, page["has_more"]
+    assert_equal "m_2", page["data"][0]["id"]
+    SendDart::Inboxes::Threads.list_emails("7", "t_1", { "limit" => 50 })
+    assert_request :get, "/inboxes/7/threads/t_1/emails?limit=50"
+    SendDart::Inboxes::Threads.list_emails("7", "t_1", {})
+    assert_request :get, "/inboxes/7/threads/t_1/emails"
+  end
+
   def test_thread_emails_reply_forward
     SendDart::Inboxes::Threads.list_emails("7", "t_1")
     assert_request :get, "/inboxes/7/threads/t_1/emails"

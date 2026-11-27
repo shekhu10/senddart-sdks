@@ -1,5 +1,5 @@
-//! `campaigns.recipients` / `campaigns.clicked_links` and
-//! `automations.cancel_run`.
+//! `campaigns.recipients` / `campaigns.clicked_links`,
+//! `campaigns.retry_followup` and `automations.cancel_run`.
 
 use reqwest::Method;
 use serde::Deserialize;
@@ -139,6 +139,39 @@ impl CampaignsSvc {
         }
         self.config.send(req).await
     }
+
+    /// Send a `failed` follow-up again, once the cause of its failure is
+    /// fixed, to the recipients it has not reached (nobody gets it twice).
+    /// Works for inline and managed follow-ups; write + send scope. A `409
+    /// validation_error` when it is not failed, nothing is left, or the
+    /// campaign can no longer send follow-ups; `422` when the From domain is
+    /// not verified or it needs opens with open tracking off. It takes no
+    /// idempotency key: after a timeout, check `get` before calling again.
+    /// `POST /campaigns/:id/followups/:followup_id/retry`
+    pub async fn retry_followup(
+        &self,
+        campaign_id: &str,
+        followup_id: &str,
+    ) -> Result<CampaignFollowupRetried> {
+        let path = format!(
+            "/campaigns/{}/followups/{}/retry",
+            seg(campaign_id),
+            seg(followup_id)
+        );
+        self.config
+            .send(self.config.request(Method::POST, &path))
+            .await
+    }
+}
+
+/// `{ object: 'campaign_followup', id, status }` returned by
+/// `campaigns.retry_followup`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CampaignFollowupRetried {
+    pub object: String,
+    pub id: String,
+    /// The follow-up's new status: `scheduled`, or `active` for an automatic one.
+    pub status: String,
 }
 
 impl AutomationsSvc {

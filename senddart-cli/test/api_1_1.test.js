@@ -73,6 +73,8 @@ test('campaigns followup-create / -get / -update / -cancel', async () => {
   assert.deepEqual(update.args, ['c1', 'f1', { condition: 'clicked', delay_days: 0, delay_hours: 6, html: '<p>y</p>', subject: 'Again', resend_previously_sent: true }]);
 
   assert.deepEqual(await one(['campaigns', 'followup-cancel', 'c1', 'f1']), { resource: 'campaigns', method: 'removeFollowup', args: ['c1', 'f1'] });
+  assert.deepEqual(await one(['campaigns', 'followup-retry', 'c1', 'f1']), { resource: 'campaigns', method: 'retryFollowup', args: ['c1', 'f1'] });
+  assert.doesNotMatch((await cli(['campaigns', 'followup-retry', '--help'])).out, /--idempotency-key/);
 
   const bad = await cli(['campaigns', 'followup-create', 'c1', '--condition', 'opened', '--delay-days', 'x', '--delay-hours', '0', '--html', 'h']);
   assert.equal(bad.exitCode, 1);

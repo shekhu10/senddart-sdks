@@ -47,6 +47,15 @@ class Audiences:
         become contact properties (usable as ``{{merge_tags}}``); rows land in
         a fresh segment. Waits at least 120s (the route's own budget),
         whatever ``senddart.timeout`` says.
+
+        The answer carries ``bad_rows`` (the first skipped rows, at most 20,
+        as ``{"row", "reason"}`` by spreadsheet row number) and
+        ``duplicate_rows`` (rows whose email already appeared on an earlier
+        row), as the CSV import (``Contacts.import_csv``) does. When the
+        plan's segment limit is reached the contacts are still imported but
+        no segment is made: ``segment_id`` and ``segment_name`` are ``None``
+        and ``segment_skipped`` is ``{"reason": "segment_limit_reached",
+        "message": ...}``.
         POST /audiences/:id/contacts/import-sheet"""
         return http_client.request(
             "POST", f"/audiences/{_e(audience_id)}/contacts/import-sheet", params

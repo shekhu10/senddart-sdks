@@ -26,13 +26,26 @@ class CurlTransport implements TransportInterface
     private const RETRYABLE = [429, 503];
 
     /**
-     * Sends the server deduplicates by Idempotency-Key (one send per key for 24h):
-     * POST /emails, /emails/batch, received-email reply/forward, inbox
-     * reply/forward and inbox draft send. A generic 503 on a write is retried only
-     * for these, and only when a non-blank key was sent.
+     * Writes the server deduplicates by Idempotency-Key (one answer per key for
+     * 24h): POST /emails, /emails/batch, received-email reply/forward,
+     * /campaigns, campaign test, follow-up create, send and continue,
+     * /events/send, inbox reply/forward and inbox draft send. A generic 503 on a
+     * write is retried only for these, and only when a non-blank key was sent.
+     * Matched on the whole API path (the base URL's own path removed), so POST
+     * /events (an event definition) and any longer path that merely ends the
+     * same way are not retried.
      */
-    private const KEYED_SEND_PATH = '~/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?'
+    private const KEYED_SEND_PATH = '~^/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?'
+        . '|campaigns(?:/[^/]+/(?:test|followups|send|continue))?'
+        . '|events/send'
         . '|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$~';
+
+    /**
+     * The base URL's own path, removed before matching KEYED_SEND_PATH. Starts
+     * as the default base URL's ('/api'), so a subclass that skips the parent
+     * constructor still has one.
+     */
+    private string $basePath = '/api';
 
     /** Hard cap on any single backoff wait, in seconds. */
     private const MAX_BACKOFF_SECONDS = 30.0;
@@ -59,11 +72,18 @@ class CurlTransport implements TransportInterface
      *                            ({@see self::TIMEOUT_FLOORS}).
      * @param int $maxRetries     Max automatic retries of a rate-limit 429 or a 503
      *                            (0 disables; default 2 → up to 3 attempts).
+     * @param string|null $basePath The path of the base URL requests are sent
+     *                            under (null: the default base URL's, '/api').
+     *                            Only used to tell which API route a URL is.
      */
     public function __construct(
         private readonly int $timeoutSeconds = 30,
         private readonly int $maxRetries = 2,
+        ?string $basePath = null,
     ) {
+        if ($basePath !== null) {
+            $this->basePath = rtrim($basePath, '/');
+        }
     }
 
     public function request(string $method, string $url, array $headers, ?string $body): array
@@ -73,7 +93,7 @@ class CurlTransport implements TransportInterface
             $response = $this->perform($method, $url, $headers, $body);
 
             if (!in_array($response['status'], self::RETRYABLE, true) || $attempt >= $maxRetries
-                || !self::retryAllowed($method, $url, $headers, $response['status'], $response['body'])) {
+                || !self::retryAllowed($method, $this->apiPath($url), $headers, $response['status'], $response['body'])) {
                 return [
                     'status' => $response['status'],
                     'body' => $response['body'],
@@ -120,7 +140,15 @@ class CurlTransport implements TransportInterface
         return $this->timeoutSeconds;
     }
 
-    private static function retryAllowed(string $method, string $url, array $headers, int $status, string $raw): bool
+    /** A URL's path without the base URL's own path ('/api/campaigns' → '/campaigns'). */
+    private function apiPath(string $url): string
+    {
+        $path = (string) parse_url($url, PHP_URL_PATH);
+        return $this->basePath !== '' && str_starts_with($path, $this->basePath . '/')
+            ? substr($path, strlen($this->basePath)) : $path;
+    }
+
+    private static function retryAllowed(string $method, string $path, array $headers, int $status, string $raw): bool
     {
         $body = json_decode($raw, true);
         $body = is_array($body) ? $body : [];
@@ -144,7 +172,7 @@ class CurlTransport implements TransportInterface
             'sending_configuration_unavailable', 'contacts_busy', 'contacts_timeout'], true)) return true;
         foreach ($headers as $header) {
             if (strncasecmp($header, 'Idempotency-Key:', 16) === 0 && trim(substr($header, 16)) !== '') {
-                return $method === 'POST' && (bool) preg_match(self::KEYED_SEND_PATH, (string) parse_url($url, PHP_URL_PATH));
+                return $method === 'POST' && (bool) preg_match(self::KEYED_SEND_PATH, $path);
             }
         }
         return false;

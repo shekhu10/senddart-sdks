@@ -175,6 +175,41 @@ test('campaigns create and followup-create forward --idempotency-key', async () 
   assert.doesNotMatch((await cli(['campaigns', 'followup-update', '--help'])).out, /--idempotency-key/);
 });
 
+test('--idempotency-key on campaigns send, campaigns continue and events send', async () => {
+  let c = await one(['campaigns', 'send', 'c1', '--recipient-limit', '500', '--idempotency-key', 'c1-batch-3']);
+  assert.deepEqual([c.method, c.args], ['send', ['c1', { recipient_limit: 500 }, { idempotencyKey: 'c1-batch-3' }]]);
+  // A key with no other flag keeps the empty payload where it was.
+  c = await one(['campaigns', 'send', 'c1', '--idempotency-key', 'c1-send']);
+  assert.deepEqual(c.args, ['c1', undefined, { idempotencyKey: 'c1-send' }]);
+  c = await one(['campaigns', 'continue', 'c1', '--idempotency-key', 'c1-continue-1']);
+  assert.deepEqual([c.method, c.args], ['continueSending', ['c1', { idempotencyKey: 'c1-continue-1' }]]);
+  const event = ['events', 'send', '--domain', 'acme.com', '--name', 'signup.completed', '--email', 'a@acme.com'];
+  c = await one([...event, '--idempotency-key', 'evt-1']);
+  assert.deepEqual([c.resource, c.method, c.args],
+    ['events', 'send', [{ name: 'signup.completed', domain: 'acme.com', email: 'a@acme.com' }, { idempotencyKey: 'evt-1' }]]);
+
+  // Without the flag each call is exactly what it was before.
+  assert.deepEqual((await one(['campaigns', 'send', 'c1'])).args, ['c1', undefined]);
+  assert.deepEqual((await one(['campaigns', 'continue', 'c1'])).args, ['c1']);
+  assert.equal((await one(event)).args.length, 1);
+
+  for (const argv of [['campaigns', 'send'], ['campaigns', 'continue'], ['events', 'send']]) {
+    assert.match((await cli([...argv, '--help'])).out, /--idempotency-key <key>\s+idempotency\s+key\s+for\s+safe\s+retries\s+\(1-255\s+characters\)/,
+      argv.join(' '));
+  }
+  // Recording an event definition is not de-duplicated by the API: no such flag there.
+  assert.doesNotMatch((await cli(['events', 'create', '--help'])).out, /--idempotency-key/);
+});
+
+test('inboxes threads emails pages with --limit / --after', async () => {
+  let c = await one(['inboxes', 'threads', 'emails', 'inb_1', 'thr_1', '--limit', '50', '--after', 'msg_9']);
+  assert.deepEqual([c.resource, c.method, c.args], ['inboxes.threads', 'listEmails', ['inb_1', 'thr_1', { limit: 50, after: 'msg_9' }]]);
+  c = await one(['inboxes', 'threads', 'emails', 'inb_1', 'thr_1', '--after', 'msg_9']);
+  assert.deepEqual(c.args, ['inb_1', 'thr_1', { after: 'msg_9' }]);
+  assert.deepEqual((await one(['inboxes', 'threads', 'emails', 'inb_1', 'thr_1'])).args, ['inb_1', 'thr_1']);
+  failure(await cli(['inboxes', 'threads', 'emails', 'inb_1', 'thr_1', '--limit', 'many']), 'cli_error');
+});
+
 // ---- SD18 ----
 
 test('domains add maps --custom-tracking / --no-custom-tracking', async () => {
@@ -238,11 +273,30 @@ test('the installed binary exits 1 with a JSON error on stderr for a missing fla
   assert.deepEqual(JSON.parse(r.stderr), { statusCode: null, name: 'cli_error', message: "required option '--to <address>' not specified" });
 });
 
-test('a command group run on its own still prints its help', async () => {
-  const r = await cli(['emails']);
-  assert.equal(r.exitCode, 1);
-  assert.equal(r.out, '');
-  assert.match(r.err, /^Usage: senddart emails/);
+test('a command group run on its own is a cli_error naming its commands; --help still prints help', async () => {
+  let error = failure(await cli(['emails']), 'cli_error');
+  assert.equal(error.statusCode, null);
+  assert.equal(error.message, 'Missing command. Available: send, batch, get, list, update, cancel, sources, metrics, share, '
+    + 'attachments, attachment, receiving. Run `senddart emails --help` for details.');
+
+  error = failure(await cli([]), 'cli_error');
+  assert.match(error.message, /^Missing command\. Available: emails, domains, contacts, .*, inboxes, suppressions, usage\. Run `senddart --help` for details\.$/);
+
+  // A nested group names its own commands and its own help.
+  error = failure(await cli(['inboxes', 'threads']), 'cli_error');
+  assert.match(error.message, /^Missing command\. Available: list, search, get, .*\. Run `senddart inboxes threads --help` for details\.$/);
+
+  // Nothing is resolved or sent, even with no API key.
+  const bare = await cli(['campaigns'], { env: {} });
+  failure(bare, 'cli_error');
+  assert.equal(bare.created.length, 0);
+
+  for (const argv of [['emails', '--help'], ['--help'], ['inboxes', 'threads', '--help']]) {
+    const r = await cli(argv);
+    assert.equal(r.exitCode, 0, argv.join(' '));
+    assert.match(r.out, /^Usage: senddart/, argv.join(' '));
+    assert.equal(r.err, '', argv.join(' '));
+  }
 });
 
 // ---- SD19: destructive commands need --yes ----

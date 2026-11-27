@@ -145,6 +145,16 @@ public final class InboxesTest {
         SendDartResponse emails = mb.inboxes().threads().listEmails("inb_1", "thr_1");
         Check.eq("thread emails", "GET " + B + "/inb_1/threads/thr_1/emails", t.lastMethod + " " + t.lastUrl);
         Check.eq("thread email direction", "in", emails.getString("data.0.direction"));
+        t.respond(200, "{\"object\":\"list\",\"has_more\":true,\"data\":[{\"object\":\"inbox_email\",\"id\":\"msg_2\"}]}");
+        SendDartResponse page = mb.inboxes().threads().listEmails("inb_1", "thr_1",
+                ListParams.builder().limit(1).after("msg_1").build());
+        Check.eq("thread emails page url", B + "/inb_1/threads/thr_1/emails?limit=1&after=msg_1", t.lastUrl);
+        Check.eq("thread emails has_more", Boolean.TRUE, page.getBoolean("has_more"));
+        Check.eq("thread emails page row", "msg_2", page.getString("data.0.id"));
+        mb.inboxes().threads().listEmails("inb_1", "thr_1", ListParams.builder().limit(50).build());
+        Check.eq("thread emails limit only", B + "/inb_1/threads/thr_1/emails?limit=50", t.lastUrl);
+        mb.inboxes().threads().listEmails("inb_1", "thr_1", null);
+        Check.eq("thread emails null params", B + "/inb_1/threads/thr_1/emails", t.lastUrl);
         mb.inboxes().threads().getEmail("inb_1", "thr_1", "msg_1");
         Check.eq("thread email get", "GET " + B + "/inb_1/threads/thr_1/emails/msg_1", t.lastMethod + " " + t.lastUrl);
         String sent = "{\"object\":\"email\",\"id\":\"em_9\",\"inbox_id\":\"inb_1\",\"thread_id\":\"thr_1\"}";

@@ -296,9 +296,10 @@ type SendCampaignRequest struct {
 	// the call to send the next batch — it is accepted on a draft and on a
 	// campaign whose earlier batch has finished; see Campaigns.Batches for
 	// what remains. Not available on A/B or recurring campaigns. 0 (omitted)
-	// sends to the whole audience. Send takes no Idempotency-Key: after a
-	// timeout, read Campaigns.Batches before calling again, since a repeat
-	// once the batch has finished sends the NEXT batch.
+	// sends to the whole audience. Pass an IdempotencyKey (SendWithOptions /
+	// SendDetailedWithOptions) so a retry replays the first answer: without
+	// one, read Campaigns.Batches after a timeout before calling again, since
+	// a repeat once the batch has finished sends the NEXT batch.
 	RecipientLimit int `json:"recipient_limit,omitempty"`
 }
 
@@ -516,11 +517,19 @@ func (s *CampaignsService) Send(id string, params *SendCampaignRequest) (*IdResp
 
 // SendWithContext sends a campaign. POST /campaigns/:id/send
 func (s *CampaignsService) SendWithContext(ctx context.Context, id string, params *SendCampaignRequest) (*IdResponse, error) {
+	return s.SendWithOptions(ctx, id, params, nil)
+}
+
+// SendWithOptions sends a campaign with per-request options: an
+// IdempotencyKey (1-255 characters) makes a repeat with the same key and body
+// return the first answer instead of sending again — or, with
+// RecipientLimit, sending the NEXT batch. POST /campaigns/:id/send
+func (s *CampaignsService) SendWithOptions(ctx context.Context, id string, params *SendCampaignRequest, opts *RequestOptions) (*IdResponse, error) {
 	body := params
 	if body == nil {
 		body = &SendCampaignRequest{}
 	}
-	return request[IdResponse](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/send", body, nil)
+	return request[IdResponse](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/send", body, opts)
 }
 
 // SendDetailed is Send returning the whole answer — the campaign's status,
@@ -534,11 +543,18 @@ func (s *CampaignsService) SendDetailed(id string, params *SendCampaignRequest) 
 // SendDetailedWithContext sends a campaign and returns the whole answer.
 // POST /campaigns/:id/send
 func (s *CampaignsService) SendDetailedWithContext(ctx context.Context, id string, params *SendCampaignRequest) (*CampaignSendResult, error) {
+	return s.SendDetailedWithOptions(ctx, id, params, nil)
+}
+
+// SendDetailedWithOptions is SendWithOptions returning the whole answer: an
+// IdempotencyKey (1-255 characters) makes a repeat with the same key and body
+// return the first answer instead of sending again. POST /campaigns/:id/send
+func (s *CampaignsService) SendDetailedWithOptions(ctx context.Context, id string, params *SendCampaignRequest, opts *RequestOptions) (*CampaignSendResult, error) {
 	body := params
 	if body == nil {
 		body = &SendCampaignRequest{}
 	}
-	return request[CampaignSendResult](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/send", body, nil)
+	return request[CampaignSendResult](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/send", body, opts)
 }
 
 // Cancel stops a campaign's remaining work. Accepted only on scheduled,

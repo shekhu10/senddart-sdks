@@ -287,6 +287,24 @@ func TestCampaignsRemoveFollowupCancels(t *testing.T) {
 	}
 }
 
+func TestCampaignsRetryFollowup(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		expectCall(t, r, http.MethodPost, "/campaigns/cmp_1/followups/fu%2F1/retry")
+		if r.Header.Get("Idempotency-Key") != "" {
+			t.Errorf("retry sent an Idempotency-Key")
+		}
+		w.Write([]byte(`{"object":"campaign_followup","id":"fu/1","status":"scheduled"}`))
+	})
+
+	res, err := client.Campaigns.RetryFollowup("cmp_1", "fu/1")
+	if err != nil {
+		t.Fatalf("RetryFollowup: %v", err)
+	}
+	if res.Object != "campaign_followup" || res.Id != "fu/1" || res.Status != "scheduled" {
+		t.Errorf("result = %+v", res)
+	}
+}
+
 // Campaign create and follow-up create carry an optional Idempotency-Key, the
 // way email send does; without options no header is sent.
 func TestCampaignCreateAndFollowupCreateWithIdempotencyKey(t *testing.T) {
@@ -323,5 +341,115 @@ func TestCampaignCreateAndFollowupCreateWithIdempotencyKey(t *testing.T) {
 	}
 	if present[2] || present[3] {
 		t.Error("Idempotency-Key sent without RequestOptions")
+	}
+}
+
+// Campaign send, campaign continue and event send carry an optional
+// Idempotency-Key, the way campaign create does; without options no header is
+// sent.
+func TestCampaignSendContinueAndEventSendWithIdempotencyKey(t *testing.T) {
+	type call struct {
+		path, key string
+		present   bool
+	}
+	var calls []call
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, ok := r.Header["Idempotency-Key"]
+		calls = append(calls, call{r.URL.Path, r.Header.Get("Idempotency-Key"), ok})
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s", r.Method)
+		}
+		w.Write([]byte(`{"id":"cmp_1","object":"campaign","status":"queued"}`))
+	})
+	ctx := context.Background()
+	key := func(k string) *RequestOptions { return &RequestOptions{IdempotencyKey: k} }
+	batch := &SendCampaignRequest{RecipientLimit: 500}
+	if _, err := client.Campaigns.SendWithOptions(ctx, "cmp_1", batch, key("send-1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Campaigns.SendDetailedWithOptions(ctx, "cmp_1", nil, key("send-2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Campaigns.ContinueSendingWithOptions(ctx, "cmp_1", key("continue-1")); err != nil {
+		t.Fatal(err)
+	}
+	event := &SendEventRequest{Event: "signup.completed", Domain: "yourdomain.com", Email: "a@yourdomain.com"}
+	if _, err := client.Events.SendWithOptions(ctx, event, key("event-1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Campaigns.Send("cmp_1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Campaigns.SendDetailed("cmp_1", batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Campaigns.ContinueSending("cmp_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Events.Send(event); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{
+		{"/campaigns/cmp_1/send", "send-1", true},
+		{"/campaigns/cmp_1/send", "send-2", true},
+		{"/campaigns/cmp_1/continue", "continue-1", true},
+		{"/events/send", "event-1", true},
+		{"/campaigns/cmp_1/send", "", false},
+		{"/campaigns/cmp_1/send", "", false},
+		{"/campaigns/cmp_1/continue", "", false},
+		{"/events/send", "", false},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Errorf("call %d = %+v, want %+v", i, calls[i], want[i])
+		}
+	}
+}
+
+// With a key, a 503 on campaign send, continue or event send is retried like
+// a keyed email send; without one it is not, and POST /events (an event
+// definition) is never retried on a 503 even with a key.
+func TestKeyedCampaignAndEventSendsRetryA503(t *testing.T) {
+	attempts := func(run func(*Client) error) int {
+		calls := 0
+		client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				w.Write([]byte(`proxy unavailable`))
+				return
+			}
+			w.Write([]byte(`{"id":"cmp_1","object":"event"}`))
+		})
+		_ = run(client)
+		return calls
+	}
+	ctx := context.Background()
+	key := &RequestOptions{IdempotencyKey: "k1"}
+	event := &SendEventRequest{Event: "signup.completed", Domain: "yourdomain.com", Email: "a@yourdomain.com"}
+	cases := []struct {
+		name string
+		want int
+		run  func(*Client) error
+	}{
+		{"keyed send", 2, func(c *Client) error { _, err := c.Campaigns.SendWithOptions(ctx, "cmp_1", nil, key); return err }},
+		{"keyed continue", 2, func(c *Client) error { _, err := c.Campaigns.ContinueSendingWithOptions(ctx, "cmp_1", key); return err }},
+		{"keyed event send", 2, func(c *Client) error { _, err := c.Events.SendWithOptions(ctx, event, key); return err }},
+		{"unkeyed send", 1, func(c *Client) error { _, err := c.Campaigns.Send("cmp_1", nil); return err }},
+		{"unkeyed continue", 1, func(c *Client) error { _, err := c.Campaigns.ContinueSending("cmp_1"); return err }},
+		{"unkeyed event send", 1, func(c *Client) error { _, err := c.Events.Send(event); return err }},
+		{"keyed event definition", 1, func(c *Client) error {
+			_, err := request[IdResponse](ctx, c, http.MethodPost, "/events", map[string]string{"name": "x"}, key)
+			return err
+		}},
+	}
+	for _, c := range cases {
+		if got := attempts(c.run); got != c.want {
+			t.Errorf("%s: attempts = %d, want %d", c.name, got, c.want)
+		}
 	}
 }

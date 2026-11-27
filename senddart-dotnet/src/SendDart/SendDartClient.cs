@@ -35,10 +35,10 @@ public partial class SendDartClient : ISendDart, IDisposable
     /// <para>
     /// The header is honoured by <c>POST /emails</c>, <c>POST /emails/batch</c>,
     /// received-email reply/forward, campaign test sends, the inbox sends
-    /// (thread reply/forward, draft send), campaign create and campaign
-    /// follow-up create. Do not rely on it elsewhere: an endpoint that ignores
-    /// it (<c>POST /events/send</c>, for one) creates a second resource on a
-    /// retry.
+    /// (thread reply/forward, draft send), campaign create, campaign follow-up
+    /// create, campaign send and continue, and <c>POST /events/send</c>. Do not
+    /// rely on it elsewhere: an endpoint that ignores it (<c>POST /events</c>,
+    /// for one) creates a second resource on a retry.
     /// </para>
     /// <para>
     /// This client does not check the length itself — the server is the
@@ -51,13 +51,16 @@ public partial class SendDartClient : ISendDart, IDisposable
     private static readonly TimeSpan MaxRetryWait = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// Sends the server deduplicates by <c>Idempotency-Key</c> (one send per key
-    /// for 24h): POST /emails, /emails/batch, received-email reply/forward, inbox
-    /// reply/forward and inbox draft send. A generic 503 on a write is retried
-    /// only for these, and only when a non-blank key was sent.
+    /// Writes the server deduplicates by <c>Idempotency-Key</c> (one answer per
+    /// key for 24h): POST /emails, /emails/batch, received-email reply/forward,
+    /// /campaigns, campaign test, follow-up create, send and continue,
+    /// /events/send, inbox reply/forward and inbox draft send. A generic 503 on
+    /// a write is retried only for these, and only when a non-blank key was
+    /// sent. POST /events (an event definition) is not one of them.
     /// </summary>
     private static readonly System.Text.RegularExpressions.Regex KeyedSendPath = new(
         @"/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
+        + @"|campaigns(?:/[^/]+/(?:test|followups|send|continue))?|events/send"
         + @"|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 

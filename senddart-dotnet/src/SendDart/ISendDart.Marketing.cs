@@ -69,6 +69,17 @@ public partial interface ISendDart
     Task<CampaignSendResult> CampaignSendDetailedAsync(string campaignId, CampaignSendOptions options, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// <see cref="CampaignSendDetailedAsync"/> with a stable operation key, sent
+    /// as <c>Idempotency-Key</c> (1–255 characters; null or empty sends none): a
+    /// retried send with the same key and body gets the first answer back, so it
+    /// cannot send twice — or, for a manual batch, send the NEXT batch. With a
+    /// key, a generic 503 is retried automatically. A separate method so the
+    /// existing cancellation-token overloads are preserved.
+    /// POST /campaigns/:id/send
+    /// </summary>
+    Task<CampaignSendResult> CampaignSendWithIdempotencyKeyAsync(string campaignId, CampaignSendOptions options, string? idempotencyKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Stop a campaign before it finishes fanning out. Accepted only on
     /// <c>scheduled</c>, <c>recurring</c>, <c>paused</c> and <c>queued</c>; any
     /// other status is a 422. POST /campaigns/:id/cancel
@@ -158,6 +169,14 @@ public partial interface ISendDart
     Task<CampaignContinueResult> CampaignContinueSendingAsync(string campaignId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// <see cref="CampaignContinueSendingAsync"/> with a stable operation key,
+    /// sent as <c>Idempotency-Key</c> (1–255 characters; null or empty sends
+    /// none): a retry with the same key gets the first answer back instead of
+    /// resuming twice. POST /campaigns/:id/continue
+    /// </summary>
+    Task<CampaignContinueResult> CampaignContinueSendingWithIdempotencyKeyAsync(string campaignId, string? idempotencyKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// How many of the campaign's audience contacts have hard-bounced, a sample
     /// of up to 25 addresses, and a <c>Version</c> token to pass to
     /// <see cref="CampaignRemoveBouncedContactsAsync"/>.
@@ -217,6 +236,17 @@ public partial interface ISendDart
     /// DELETE /campaigns/:id/followups/:followupId
     /// </summary>
     Task<CampaignFollowupCanceled> CampaignDeleteFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Send a <c>failed</c> follow-up again, once the cause of its failure is fixed, to the
+    /// recipients it has not reached (nobody gets it twice). Works for inline and managed
+    /// follow-ups; write + send scope. A 409 <c>validation_error</c> when it is not failed,
+    /// nothing is left, or the campaign can no longer send follow-ups; 422 when the From domain
+    /// is not verified or it needs opens with open tracking off. It takes no idempotency key:
+    /// after a timeout, check <c>CampaignRetrieveAsync</c> before calling again.
+    /// POST /campaigns/:id/followups/:followupId/retry
+    /// </summary>
+    Task<CampaignFollowupRetried> CampaignRetryFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default);
 
     // ---- Segments (domain-first) ----
 

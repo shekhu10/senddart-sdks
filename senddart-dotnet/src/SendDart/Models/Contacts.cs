@@ -44,17 +44,42 @@ public class SheetImportResult
     [JsonPropertyName("total")]
     public int Total { get; set; }
 
+    /// <summary><c>null</c> when no segment was made (see <see cref="SegmentSkipped"/>).</summary>
     [JsonPropertyName("segment_id")]
-    public string SegmentId { get; set; } = null!;
+    public string? SegmentId { get; set; }
 
+    /// <summary><c>null</c> when no segment was made (see <see cref="SegmentSkipped"/>).</summary>
     [JsonPropertyName("segment_name")]
-    public string SegmentName { get; set; } = null!;
+    public string? SegmentName { get; set; }
 
     [JsonPropertyName("segment_added")]
     public int SegmentAdded { get; set; }
 
     [JsonPropertyName("variables")]
     public List<string> Variables { get; set; } = new();
+
+    /// <summary>Set only when the plan's segment limit was reached: the contacts are still imported, but no segment is made.</summary>
+    [JsonPropertyName("segment_skipped")]
+    public SheetImportSegmentSkipped? SegmentSkipped { get; set; }
+
+    /// <summary>The first rows the import skipped (at most 20), by spreadsheet row number, with the reason — as on a CSV contact import.</summary>
+    [JsonPropertyName("bad_rows")]
+    public List<ContactImportBadRow>? BadRows { get; set; }
+
+    /// <summary>Rows that repeated an email from an earlier row.</summary>
+    [JsonPropertyName("duplicate_rows")]
+    public int? DuplicateRows { get; set; }
+}
+
+/// <summary>Why a sheet import made no segment (<see cref="SheetImportResult.SegmentSkipped"/>).</summary>
+public class SheetImportSegmentSkipped
+{
+    /// <summary>The refusal's error name, e.g. <c>segment_limit_reached</c>.</summary>
+    [JsonPropertyName("reason")]
+    public string Reason { get; set; } = null!;
+
+    [JsonPropertyName("message")]
+    public string Message { get; set; } = null!;
 }
 
 /// <summary>A contact.</summary>

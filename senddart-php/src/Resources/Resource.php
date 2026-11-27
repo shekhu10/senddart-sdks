@@ -68,6 +68,28 @@ abstract class Resource
     }
 
     /**
+     * An email payload with its map fields sent as JSON objects when empty:
+     * 'headers', 'variables' and 'template' => ['variables' => …]. The API
+     * refuses headers that are not an object ("`headers` must be an object of
+     * header names and values."), and template values are a map too.
+     */
+    protected static function emailObjects(array $payload): array
+    {
+        $payload = self::emptyAsObject($payload, 'headers', 'variables');
+        if (is_array($payload['template'] ?? null)) {
+            $payload['template'] = self::emptyAsObject($payload['template'], 'variables');
+        }
+
+        return $payload;
+    }
+
+    /** {@see emailObjects()} for each payload of a batch. */
+    protected static function batchObjects(array $payloads): array
+    {
+        return array_map(static fn ($item) => is_array($item) ? self::emailObjects($item) : $item, $payloads);
+    }
+
+    /**
      * Like {@see paginationQuery()} — only the whitelisted $keys, in the
      * caller's order — but a list value is sent comma-separated ('statuses',
      * 'dimensions', 'from' …) rather than as `key[0]=`; booleans become

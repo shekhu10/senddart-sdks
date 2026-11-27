@@ -214,7 +214,7 @@ await mb.campaigns.create({ domain: 'example.com', from, subject, html, segment_
 await mb.campaigns.create({ domain: 'example.com', from, subject, html, send: true },
   { idempotencyKey: 'launch-2026-12' }); // a retry cannot create (and send) it twice
 await mb.campaigns.send(id, { scheduled_at }); // in the future; a past time is a 422
-await mb.campaigns.send(id, { recipient_limit: 500 }); // manual batch → { id, batch_id, selected_count, status, scheduled_at, recipients }
+await mb.campaigns.send(id, { recipient_limit: 500 }, { idempotencyKey: `${id}-batch-3` }); // manual batch → { id, batch_id, selected_count, status, scheduled_at, recipients }; a retry cannot send the next batch
 await mb.campaigns.stats(id);       // counts, rates, top links
 await mb.campaigns.engagement(id);  // who opened / clicked / replied
 await mb.campaigns.recipients(id, { type: 'clicked', limit: 50 }); // page with `after` = last row id
@@ -224,7 +224,7 @@ await mb.campaigns.test(id, { to: ['delivered@test.senddart.com'] }); // [Test] 
 await mb.campaigns.duplicate(id);       // new draft copy
 await mb.campaigns.saveAsTemplate(id);  // new draft template
 await mb.campaigns.batches(id);         // daily-batch progress
-await mb.campaigns.continueSending(id); // resume a paused send after checks
+await mb.campaigns.continueSending(id, { idempotencyKey: `${id}-continue-1` }); // resume a paused send after checks
 const { data: bounced } = await mb.campaigns.bouncedContacts(id); // count, sample, version
 await mb.campaigns.removeBouncedContacts(id, { version: bounced!.version });
 // Follow-ups (campaign must be sending or sent; at most 5 active). Inline
@@ -236,6 +236,7 @@ const { data: fu } = await mb.campaigns.createFollowup(id, {
 await mb.campaigns.getFollowup(id, fu!.id);
 await mb.campaigns.updateFollowup(id, fu!.id, { condition: 'opened', delay_days: 2, delay_hours: 0, html: '<p>…</p>' });
 await mb.campaigns.removeFollowup(id, fu!.id); // cancels it
+await mb.campaigns.retryFollowup(id, followupId); // a failed one (inline or added), once fixed: sends to those it has not reached
 await mb.segments.create({ domain: 'example.com', name, filter: { status: 'subscribed' } });
 await mb.segments.list({ domain: 'example.com' });
 await mb.segments.contacts(id);   // preview who matches
@@ -300,7 +301,7 @@ await mb.inboxes.threads.setLabels(inboxId, threadId, { labels: [] });   // clea
 await mb.inboxes.threads.removeLabel(inboxId, threadId, label!.id);
 await mb.inboxes.threads.remove(inboxId, threadId);                      // to Trash; again = for good
 
-const { data: emails } = await mb.inboxes.threads.listEmails(inboxId, threadId);
+const { data: emails } = await mb.inboxes.threads.listEmails(inboxId, threadId, { limit: 100 }); // oldest first; while has_more, pass after: the last email id
 const emailId = emails!.data.at(-1)!.id;
 await mb.inboxes.threads.reply(inboxId, threadId, emailId, { text: 'Refund issued.' }, { idempotencyKey: 'refund-1041' });
 await mb.inboxes.threads.forward(inboxId, threadId, emailId, { to: ['colleague@example.org'] });
@@ -425,7 +426,8 @@ await mb.automations.duplicate(automation!.id); // disabled copy
 await mb.automations.createWithAi(automation!.id, { prompt: 'Wait 2 days, then send the welcome email' });
 
 // Fire a custom event — only yourdomain.com's automations are triggered
-await mb.events.send({ name: 'signup.completed', domain: 'yourdomain.com', email: 'delivered@test.senddart.com', data: { plan: 'pro' } });
+await mb.events.send({ name: 'signup.completed', domain: 'yourdomain.com', email: 'delivered@test.senddart.com', data: { plan: 'pro' } },
+  { idempotencyKey: 'signup-ada-2026-11' }); // a retry cannot record (and enroll) it twice
 // Always recorded; `run_limit_reached: true` when the plan's automation-run limit kept the contact out of an automation.
 
 // Inspect execution
@@ -521,9 +523,11 @@ await mb.batch.send(payloads, { idempotencyKey: 'nightly-digest-2026-08-08' });
   255, not 256. The exported `IDEMPOTENCY_KEY_MAX_LENGTH` carries that number.
   The SDK sends the key verbatim and lets the **server** be the authority: an
   out-of-range key comes back as `400 invalid_idempotency_key`.
-- **`emails.send`, `batch.send`, received-email reply/forward, `campaigns.create`, `campaigns.createFollowup`, `campaigns.test`, and inbox thread reply/forward and draft send honour the header.** Everywhere else —
-  including `events.send` — it is accepted and forwarded but ignored, so a retry
+- **`emails.send`, `batch.send`, received-email reply/forward, `campaigns.create`, `campaigns.createFollowup`, `campaigns.test`, `campaigns.send`, `campaigns.continueSending`, `events.send`, and inbox thread reply/forward and draft send honour the header.** Everywhere else —
+  including `events.create` — it is accepted and forwarded but ignored, so a retry
   there creates a second resource. De-duplicate on your side instead.
+- With a key, these calls are also retried automatically after a generic
+  `503` (see Options); without one they are not.
 - Reusing a key with a different payload is a `409 invalid_idempotent_request`;
   reusing it while the first call is still in flight is
   `409 concurrent_idempotent_requests`; reusing it after the first call
@@ -548,9 +552,10 @@ MIT
 ## Recovery and tracking contracts
 
 Use a stable, unique operation key for each intended send, batch, reply, or
-forward. Keep the same key and payload when recovering that operation. These
-are the supported idempotent send endpoints; events do not implement this
-header. Existing calls without options still work.
+forward. Keep the same key and payload when recovering that operation. The
+calls listed under **Idempotency** are the supported idempotent endpoints;
+`events.send` is one of them, `events.create` is not. Existing calls without
+options still work.
 
 ```ts
 await mb.emails.receiving.reply(id, reply, { idempotencyKey: 'reply-operation-1' });

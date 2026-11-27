@@ -122,6 +122,14 @@ test('campaign follow-ups: create, get, update (full body + resend flag), cancel
   assert.equal(del.calls[0].method, 'DELETE');
   assert.equal(del.calls[0].url, 'https://api.test/campaigns/c1/followups/cfu%201');
   assert.equal(canceled.data?.canceled, true);
+
+  const retry = stub(200, { object: 'campaign_followup', id: 'cfu_1', status: 'scheduled' });
+  const retried = await retry.mb.campaigns.retryFollowup('c1', 'cfu 1');
+  assert.deepEqual([retry.calls[0].method, retry.calls[0].url, retry.calls[0].body],
+    ['POST', 'https://api.test/campaigns/c1/followups/cfu%201/retry', undefined]);
+  assert.equal(retry.calls[0].headers['Idempotency-Key'], undefined);
+  const status: string | undefined = retried.data?.status;
+  assert.equal(status, 'scheduled');
 });
 
 test('automations.duplicate POSTs /duplicate and returns the disabled copy', async () => {

@@ -2,6 +2,9 @@
 
 const { CliError, parseJson, clean, withPagination, pagination } = require('../helpers');
 
+/** Same rule and help text as `emails send --idempotency-key` (1-255 characters, server-validated). */
+const IDEMPOTENCY_KEY_HELP = 'idempotency key for safe retries (1-255 characters)';
+
 function register({ group, leaf, act }) {
   const events = group('events', 'Send custom events and manage event definitions');
 
@@ -11,7 +14,8 @@ function register({ group, leaf, act }) {
       .requiredOption('--name <name>', "event name, e.g. 'signup.completed'")
       .option('--email <email>', 'identify the contact by email')
       .option('--contact-id <id>', 'identify the contact by id')
-      .option('--data <json>', "event payload as JSON, e.g. '{\"plan\":\"pro\"}'"),
+      .option('--data <json>', "event payload as JSON, e.g. '{\"plan\":\"pro\"}'")
+      .option('--idempotency-key <key>', IDEMPOTENCY_KEY_HELP),
     ({ client, opts }) =>
       client.events.send(
         clean({
@@ -21,6 +25,8 @@ function register({ group, leaf, act }) {
           contact_id: opts.contactId,
           data: parseJson(opts.data, '--data'),
         }),
+        // No options at all without the flag, so the call is what it was before.
+        ...(opts.idempotencyKey ? [{ idempotencyKey: opts.idempotencyKey }] : []),
       ),
   );
 

@@ -26,7 +26,7 @@ Requests time out after 30 seconds. Change it with `--timeout <ms>` on any comma
 
 ## Output
 
-Every command prints the API response as pretty-printed JSON. Pass `--json` for raw compact JSON (handy for piping to `jq`). On failure a JSON error object is printed to **stderr** and the command exits `1`; stdout stays JSON-only either way, so `senddart … | jq` never has to strip a diagnostic. The one exception is a command group run on its own with no command (for example `senddart emails`): it prints that group's usage help to stderr instead, still exits `1`, and prints nothing on stdout.
+Every command prints the API response as pretty-printed JSON. Pass `--json` for raw compact JSON (handy for piping to `jq`). On failure a JSON error object is printed to **stderr** and the command exits `1`; stdout stays JSON-only either way, so `senddart … | jq` never has to strip a diagnostic.
 
 The error object is always `{ statusCode, name, message }` — branch on `name`, never on `message`:
 
@@ -101,7 +101,7 @@ senddart emails send --to delivered@test.senddart.com \
   --template-alias welcome --variables '{"first_name":"Ada"}'
 ```
 
-`--idempotency-key` accepts **1–255 characters**, measured after the server trims the value — 255, not 256 — and is honoured by `emails send`, `emails batch`, `emails receiving reply`, `emails receiving forward`, `campaigns create`, `campaigns followup-create`, `campaigns test`, `inboxes threads reply`, `inboxes threads forward` and `inboxes drafts send`. The CLI sends the key verbatim and lets the server be the authority: an out-of-range key comes back as `400 invalid_idempotency_key`. Reusing a key with a different body is rejected (`409 invalid_idempotent_request`); replaying it with the same body returns the original response instead of sending twice. Every other command ignores the header, so a retry there creates a second resource.
+`--idempotency-key` accepts **1–255 characters**, measured after the server trims the value — 255, not 256 — and is honoured by `emails send`, `emails batch`, `emails receiving reply`, `emails receiving forward`, `campaigns create`, `campaigns followup-create`, `campaigns test`, `campaigns send`, `campaigns continue`, `events send`, `inboxes threads reply`, `inboxes threads forward` and `inboxes drafts send`. The CLI sends the key verbatim and lets the server be the authority: an out-of-range key comes back as `400 invalid_idempotency_key`. Reusing a key with a different body is rejected (`409 invalid_idempotent_request`); replaying it with the same body returns the original response instead of sending twice. Every other command ignores the header, so a retry there creates a second resource. With a key, these commands are also retried automatically after a generic `503`.
 
 Batch-send up to 100 emails in one request from a JSON file (an array of send payloads) or inline JSON:
 
@@ -247,7 +247,7 @@ senddart campaigns create --domain yourdomain.com --from 'Acme <hi@yourdomain.co
 senddart campaigns send camp_123
 senddart campaigns send camp_123 --scheduled-at 2026-08-01T09:00:00Z
 senddart campaigns send camp_123 --scheduled-at 'in 1 min'        # must be in the future
-senddart campaigns send camp_123 --recipient-limit 500             # a manual batch: the next 500 not yet attempted
+senddart campaigns send camp_123 --recipient-limit 500 --idempotency-key camp_123-batch-3   # a manual batch: the next 500 not yet attempted; a retry cannot send the batch after it
 senddart campaigns create --domain yourdomain.com --from 'Acme <hi@yourdomain.com>' \
   --subject 'Launch' --html '<p>…</p>' --send --idempotency-key launch-2026-12   # a retry cannot send it twice
 senddart campaigns stats camp_123
@@ -261,7 +261,7 @@ senddart campaigns test camp_123 --to delivered@test.senddart.com   # [Test] cop
 senddart campaigns duplicate camp_123          # new draft copy
 senddart campaigns save-template camp_123      # new draft template from its content
 senddart campaigns batches camp_123            # daily-batch progress
-senddart campaigns continue camp_123           # resume a paused send once the checks pass
+senddart campaigns continue camp_123 --idempotency-key camp_123-continue-1   # resume a paused send once the checks pass
 senddart campaigns bounced-contacts camp_123   # count, sample and a version…
 senddart campaigns remove-bounced-contacts camp_123 <version> --yes   # …that proves you reviewed the list
 
@@ -272,6 +272,7 @@ senddart campaigns followup-create camp_123 --condition opened --delay-days 1 --
 senddart campaigns followup-get camp_123 cfu_123
 senddart campaigns followup-update camp_123 cfu_123 --condition opened --delay-days 2 --delay-hours 0 --html '<p>…</p>' --resend-previously-sent
 senddart campaigns followup-cancel camp_123 cfu_123
+senddart campaigns followup-retry camp_123 cfu_123   # a failed follow-up (inline or added), once its failure_reason is fixed; nobody gets it twice
 ```
 
 ### Templates
@@ -320,7 +321,8 @@ senddart automations ai auto_123 --prompt 'Welcome new signups, then nudge anyon
 senddart automations ai auto_123 --prompt 'Send the upgrade nudge' --attach-from step_3 --attach-type condition_met
 
 # Fire a custom event — only yourdomain.com's automations are triggered
-senddart events send --domain yourdomain.com --name signup.completed --email ada@yourdomain.com --data '{"plan":"pro"}'   # run_limit_reached: true when the run limit kept the contact out
+senddart events send --domain yourdomain.com --name signup.completed --email ada@yourdomain.com --data '{"plan":"pro"}' \
+  --idempotency-key signup-ada-2026-11   # run_limit_reached: true when the run limit kept the contact out; a retry cannot record it twice
 senddart events list
 senddart events get signup.completed          # by id or name
 senddart events create --name signup.completed --schema '{"plan":"string"}'
@@ -391,7 +393,7 @@ senddart inboxes threads add-labels inb_123 thr_123 --labels lbl_1,lbl_2
 senddart inboxes threads set-labels inb_123 thr_123 --clear
 senddart inboxes threads remove-label inb_123 thr_123 lbl_1
 senddart inboxes threads delete inb_123 thr_123      # to Trash; again = for good
-senddart inboxes threads emails inb_123 thr_123
+senddart inboxes threads emails inb_123 thr_123 --limit 100   # oldest first; while has_more, add --after <last email id>
 senddart inboxes threads reply inb_123 thr_123 msg_123 --text 'Refund issued.' --idempotency-key refund-1041
 senddart inboxes threads forward inb_123 thr_123 msg_123 --to colleague@example.org --attachment-url https://cdn.example.com/report.pdf
 # Local --attachment files on reply, forward and drafts create: up to 3 MB in all (host larger ones)
@@ -450,9 +452,10 @@ MIT
 ## Recovery and tracking contracts
 
 Use a stable, unique operation key for each intended send, batch, reply, or
-forward. Keep the same key and payload when recovering that operation. These
-are the supported idempotent send endpoints; events do not implement this
-header. Existing calls without options still work.
+forward. Keep the same key and payload when recovering that operation. The
+commands listed with `--idempotency-key` above are the supported idempotent
+endpoints; `events send` is one of them, `events create` is not. Existing
+calls without options still work.
 
 ```sh
 senddart emails receiving reply rem_123 --from me@yourdomain.com --text "Thanks" --idempotency-key reply-operation-1

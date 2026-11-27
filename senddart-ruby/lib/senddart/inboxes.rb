@@ -151,10 +151,13 @@ module SendDart
           Client.request(:delete, "#{thread_path(inbox_id, thread_id)}/labels/#{Client.path_escape(label_id)}")
         end
 
-        # Every message of the conversation, oldest first (not paginated).
-        # GET …/threads/:thread_id/emails
-        def list_emails(inbox_id, thread_id)
-          Client.request(:get, "#{thread_path(inbox_id, thread_id)}/emails")
+        # The conversation's messages, oldest first, as { "object" => "list",
+        # "has_more", "data" }. params: { limit: (1-100, default 100), after:
+        # (the last email "id" of the previous page) }; call again while
+        # "has_more" is true. GET …/threads/:thread_id/emails
+        def list_emails(inbox_id, thread_id, params = {})
+          Client.request(:get, "#{thread_path(inbox_id, thread_id)}/emails",
+                         query: Client.filters(params, :limit, :after))
         end
 
         # One message ("inbox_email"). GET …/threads/:thread_id/emails/:email_id

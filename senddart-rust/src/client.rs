@@ -78,11 +78,11 @@ pub const USER_AGENT: &str = concat!("senddart-rust/", env!("CARGO_PKG_VERSION")
 ///
 /// The header is honoured by the sends — `POST /emails`, `POST /emails/batch`,
 /// received-email reply/forward, campaign test sends, inbox reply/forward and
-/// inbox draft send — and by campaign create and campaign follow-up create.
-/// Those are the methods named `..._with_idempotency_key`, except
-/// `events.send_with_idempotency_key`, which is deprecated because that
-/// endpoint ignores the header. Every other endpoint ignores it too, so a
-/// retry there creates a second resource.
+/// inbox draft send — by campaign create, send, continue and follow-up
+/// create, and by event send (`POST /events/send`). Those are the methods
+/// named `..._with_idempotency_key`; with a key they are also retried after a
+/// generic `503`. Every other endpoint ignores the header (`POST /events`
+/// included), so a retry there creates a second resource.
 ///
 /// This crate does not check the length itself — the server is the
 /// authority. The constant is exported so the rule is discoverable.
@@ -330,7 +330,16 @@ fn retry_allowed(status: u16, raw: &[u8], request: Option<&reqwest::Request>) ->
             && !parts[1].is_empty()
             && parts[2] == "drafts"
             && !parts[3].is_empty()
-            && parts[4] == "inboxes");
+            && parts[4] == "inboxes")
+        // Campaign create, and its test, follow-up create, send and continue:
+        // /campaigns, /campaigns/:id/(test|followups|send|continue).
+        || path.ends_with("/campaigns")
+        || (parts.len() >= 3
+            && matches!(parts[0], "test" | "followups" | "send" | "continue")
+            && !parts[1].is_empty()
+            && parts[2] == "campaigns")
+        // Event send — not POST /events, which records a definition.
+        || path.ends_with("/events/send");
     req.method() == Method::POST
         && send_path
         && req
@@ -719,6 +728,62 @@ mod tests {
             .build()
             .unwrap();
         assert!(!retry_allowed(503, body, Some(&create)));
+    }
+
+    /// Campaign create, test, follow-up create, send and continue, and event
+    /// send, retry a generic 503 only with a key; POST /events (an event
+    /// definition), an empty id, a trailing slash and a GET-shaped look-alike
+    /// never do.
+    #[test]
+    fn campaign_and_event_sends_retry_a_503_only_with_an_idempotency_key() {
+        let client = reqwest::Client::new();
+        let body = br#"{"statusCode":503,"name":"application_error","message":"busy"}"#;
+        let keyed = |path: &str| {
+            client
+                .post(format!("http://127.0.0.1{path}"))
+                .header("Idempotency-Key", "k1")
+                .build()
+                .unwrap()
+        };
+        for path in [
+            "/api/campaigns",
+            "/api/campaigns/cmp_1/test",
+            "/api/campaigns/cmp_1/followups",
+            "/api/campaigns/cmp_1/send",
+            "/api/campaigns/cmp_1/continue",
+            "/api/events/send",
+        ] {
+            assert!(retry_allowed(503, body, Some(&keyed(path))), "{path}");
+            let bare = client
+                .post(format!("http://127.0.0.1{path}"))
+                .build()
+                .unwrap();
+            assert!(!retry_allowed(503, body, Some(&bare)), "{path}");
+            let blank = client
+                .post(format!("http://127.0.0.1{path}"))
+                .header("Idempotency-Key", "  ")
+                .build()
+                .unwrap();
+            assert!(!retry_allowed(503, body, Some(&blank)), "{path}");
+        }
+        for path in [
+            "/api/events",
+            "/api/campaigns/",
+            "/api/campaigns//send",
+            "/api/campaigns/cmp_1/send/",
+            "/api/campaigns/cmp_1/cancel",
+            "/api/campaigns/cmp_1/duplicate",
+            "/api/campaigns/cmp_1/followups/fu_1",
+            "/api/events/send/",
+        ] {
+            assert!(!retry_allowed(503, body, Some(&keyed(path))), "{path}");
+        }
+        let read = client
+            .patch("http://127.0.0.1/api/campaigns/cmp_1/send")
+            .header("Idempotency-Key", "k1")
+            .build()
+            .unwrap();
+        assert!(!retry_allowed(503, body, Some(&read)));
     }
 
     #[test]

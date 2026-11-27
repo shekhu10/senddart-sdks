@@ -49,7 +49,7 @@ test('CLI uses the installed local SDK for keys, tracking health and recovery er
 // Inbox reply, forward and draft send honour Idempotency-Key, so the SDK the
 // CLI runs on retries a generic 503 on them exactly like `emails send`: only
 // when --idempotency-key was given.
-test('inbox reply, forward and drafts send retry a 503 only with --idempotency-key', async () => {
+test('inbox, campaign and event sends retry a 503 only with --idempotency-key', async () => {
   const calls = [];
   const server = createServer(async (req, res) => {
     let raw = '';
@@ -70,6 +70,9 @@ test('inbox reply, forward and drafts send retry a 503 only with --idempotency-k
     ['/inboxes/inb_1/threads/thr_1/emails/msg_1/reply', ['inboxes', 'threads', 'reply', 'inb_1', 'thr_1', 'msg_1', '--text', 'a  b']],
     ['/inboxes/inb_1/threads/thr_1/emails/msg_1/forward', ['inboxes', 'threads', 'forward', 'inb_1', 'thr_1', 'msg_1', '--to', 'c@x.com']],
     ['/inboxes/inb_1/drafts/drf_1/send', ['inboxes', 'drafts', 'send', 'inb_1', 'drf_1']],
+    ['/campaigns/c_1/send', ['campaigns', 'send', 'c_1', '--recipient-limit', '500']],
+    ['/campaigns/c_1/continue', ['campaigns', 'continue', 'c_1']],
+    ['/events/send', ['events', 'send', '--domain', 'acme.com', '--name', 'signup.completed', '--email', 'a@acme.com']],
   ];
   try {
     for (const [path, argv] of commands) {

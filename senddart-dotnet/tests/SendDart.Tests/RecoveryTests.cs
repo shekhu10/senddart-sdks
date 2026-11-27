@@ -221,6 +221,75 @@ public class RecoveryTests
         }
     }
 
+    // Campaign send and continue and event send honour Idempotency-Key like
+    // campaign create, so a generic 503 on them is retried only with a key.
+    private static readonly (string Name, string Path, Func<SendDartClient, string?, Task> Send)[] CampaignAndEventSends =
+    {
+        ("campaign send", "/api/campaigns/cmp_1/send",
+            (c, key) => c.CampaignSendWithIdempotencyKeyAsync("cmp_1", new CampaignSendOptions { RecipientLimit = 500 }, key)),
+        ("campaign continue", "/api/campaigns/cmp_1/continue",
+            (c, key) => c.CampaignContinueSendingWithIdempotencyKeyAsync("cmp_1", key)),
+        ("event send", "/api/events/send",
+            (c, key) => c.EventSendAsync(new EventSendOptions { Name = "signup.completed", Domain = "acme.com", Email = "a@acme.com" }, key)),
+        ("campaign create", "/api/campaigns",
+            (c, key) => c.CampaignCreateWithIdempotencyKeyAsync(new CampaignCreateOptions { Domain = "acme.com", Name = "Launch" }, key)),
+    };
+
+    [Fact]
+    public async Task KeyedCampaignAndEventSendsCarryTheKeyAndRetryOnceAfterA503()
+    {
+        foreach (var (name, path, send) in CampaignAndEventSends)
+        {
+            var (client, stub) = OutageThenSent();
+            using (client) await send(client, name + "-1");
+            Assert.True(stub.Requests.Count == 2, name);
+            for (var i = 0; i < stub.Requests.Count; i++)
+            {
+                Assert.Equal(path, stub.Requests[i].RequestUri!.AbsolutePath);
+                Assert.Equal(name + "-1", stub.Requests[i].Headers.GetValues("Idempotency-Key").Single());
+                Assert.Equal(stub.RequestBodies[0], stub.RequestBodies[i]);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task UnkeyedCampaignAndEventSendsSendNoKeyAndAreNotRetriedAfterA503()
+    {
+        foreach (var (name, _, send) in CampaignAndEventSends)
+        {
+            foreach (var key in new[] { null, "" })
+            {
+                var (client, stub) = OutageThenSent();
+                using (client)
+                {
+                    var error = await Assert.ThrowsAsync<SendDartException>(() => send(client, key));
+                    Assert.Equal(503, error.StatusCode);
+                }
+                Assert.True(stub.Requests.Count == 1, $"{name} key='{key}'");
+                Assert.False(stub.Requests[0].Headers.Contains("Idempotency-Key"), name);
+            }
+        }
+        // The plain methods send no key either.
+        var (plainClient, plain) = OutageThenSent();
+        using (plainClient)
+        {
+            await Assert.ThrowsAsync<SendDartException>(() => plainClient.CampaignContinueSendingAsync("cmp_1"));
+        }
+        Assert.Single(plain.Requests);
+        Assert.False(plain.Requests[0].Headers.Contains("Idempotency-Key"));
+    }
+
+    [Fact]
+    public async Task AKeyOnEventCreateBuysNoRetry()
+    {
+        var (client, stub) = OutageThenSent();
+        using (client)
+        {
+            await Assert.ThrowsAsync<SendDartException>(() => client.EventCreateAsync(new EventCreateOptions { Name = "signup.completed" }, "k1"));
+        }
+        Assert.Single(stub.Requests);
+    }
+
     [Fact]
     public async Task InboxSendPathsTreatTrailingSlashAndQueryLikeEmails()
     {

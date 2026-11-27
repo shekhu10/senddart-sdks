@@ -6,7 +6,7 @@ import type { ListResponse, PaginationParams, RequestOptions, Result } from './t
 import type {
   Inbox, CreateInboxOptions, UpdateInboxOptions, InboxDeleted,
   InboxLabel, CreateInboxLabelOptions, UpdateInboxLabelOptions, InboxLabelDeleted,
-  InboxThread, ListInboxThreadsParams, SearchInboxThreadsParams, UpdateInboxThreadOptions,
+  InboxThread, ListInboxThreadsParams, SearchInboxThreadsParams, ListInboxThreadEmailsParams, UpdateInboxThreadOptions,
   AddInboxThreadLabelsOptions, SetInboxThreadLabelsOptions, InboxThreadDeleted,
   InboxEmail, ReplyInboxThreadEmailOptions, ForwardInboxThreadEmailOptions, InboxSendResult, InboxImportResult,
   InboxDraft, CreateInboxDraftOptions, UpdateInboxDraftOptions, InboxDraftDeleted,
@@ -82,9 +82,13 @@ class InboxThreads {
   removeLabel(inboxId: string, threadId: string, labelId: string): Promise<Result<InboxThread>> {
     return this.http.request('DELETE', p`/inboxes/${inboxId}/threads/${threadId}/labels/${labelId}`);
   }
-  /** Every message of the thread, oldest first (not paginated). GET /inboxes/:id/threads/:threadId/emails */
-  listEmails(inboxId: string, threadId: string): Promise<Result<ListResponse<InboxEmail>>> {
-    return this.http.request('GET', p`/inboxes/${inboxId}/threads/${threadId}/emails`);
+  /**
+   * The thread's messages, oldest first, up to `limit` (1–100, default 100)
+   * per page. While `has_more` is true, call again with `after` = the last
+   * email's `id`. GET /inboxes/:id/threads/:threadId/emails
+   */
+  listEmails(inboxId: string, threadId: string, params?: ListInboxThreadEmailsParams): Promise<Result<ListResponse<InboxEmail>>> {
+    return this.http.request('GET', p`/inboxes/${inboxId}/threads/${threadId}/emails` + qs(setAll(new URLSearchParams(), params, ['limit', 'after'])));
   }
   /** One message of the thread. GET /inboxes/:id/threads/:threadId/emails/:emailId */
   getEmail(inboxId: string, threadId: string, emailId: string): Promise<Result<InboxEmail>> {

@@ -45,12 +45,14 @@ const PRE_APPLICATION_ERRORS = new Set(['service_unavailable', 'sending_service_
   'sending_configuration_unavailable', 'contacts_busy', 'contacts_timeout']);
 
 /**
- * Writes the server deduplicates by Idempotency-Key (one send per key for 24h):
- * POST /emails, /emails/batch, received-email reply/forward, inbox
+ * Writes the server deduplicates by Idempotency-Key (one answer per key for
+ * 24h): POST /emails, /emails/batch, received-email reply/forward, /campaigns,
+ * campaign test, follow-up create, send and continue, /events/send, inbox
  * reply/forward and inbox draft send. A generic 503 on a write is retried only
- * for these, and only when a non-blank Idempotency-Key was sent.
+ * for these, and only when a non-blank Idempotency-Key was sent. POST /events
+ * (an event definition) is not one of them.
  */
-const KEYED_SEND_PATH = /^\/(?:emails(?:\/batch|\/receiving\/[^/]+\/(?:reply|forward))?|inboxes\/[^/]+\/(?:drafts\/[^/]+\/send|threads\/[^/]+\/emails\/[^/]+\/(?:reply|forward)))$/;
+const KEYED_SEND_PATH = /^\/(?:emails(?:\/batch|\/receiving\/[^/]+\/(?:reply|forward))?|campaigns(?:\/[^/]+\/(?:test|followups|send|continue))?|events\/send|inboxes\/[^/]+\/(?:drafts\/[^/]+\/send|threads\/[^/]+\/emails\/[^/]+\/(?:reply|forward)))$/;
 
 /**
  * Routes whose server-side budget is longer than the 30s default, with the

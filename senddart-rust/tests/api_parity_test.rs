@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use common::{assert_line, body_of, client, stub};
 use senddart::{
-    ListEmailsParams, OnWaiting, SegmentMoveOptions, SendDart, SendEmailOptions,
-    UpdateAutomationOptions, UpdateReceivedEmailOptions, CAMPAIGN_SCOPE_DIRECT,
+    ImportSheetOptions, ListEmailsParams, OnWaiting, SegmentMoveOptions, SendDart,
+    SendEmailOptions, UpdateAutomationOptions, UpdateReceivedEmailOptions,
+    CAMPAIGN_SCOPE_DIRECT,
 };
 
 const AUTOMATION: &str = r#"{"object":"automation","id":"aut_2","audience_id":"aud_1","name":"Nudge (copy)",
@@ -291,4 +292,52 @@ async fn retired_dns_methods_still_compile_and_surface_the_410() {
         (410, "dns_setup_disabled")
     );
     assert_line(&h.join().unwrap(), "GET /domains/dom_1/dns/detect");
+}
+
+/// A sheet import names its first skipped rows and counts repeated emails,
+/// like a CSV import — also when the plan's segment limit left it without a
+/// segment (`segment_id: null`).
+#[tokio::test]
+async fn sheet_import_carries_bad_rows_and_duplicate_rows() {
+    let (url, h) = stub(
+        201,
+        r#"{"object":"sheet_import","imported":2,"updated":0,"skipped":2,"total":4,"segment_id":"seg_1",
+            "segment_name":"Sheet import","segment_added":2,"variables":["plan"],
+            "bad_rows":[{"row":3,"reason":"Not a valid email."}],"duplicate_rows":1}"#,
+        "",
+    );
+    let res = client(url)
+        .audiences
+        .import_sheet("aud_1", ImportSheetOptions::new("https://docs.google.com/x"))
+        .await
+        .unwrap();
+    let bad = res.bad_rows.unwrap();
+    assert_eq!(
+        (bad[0].row, bad[0].reason.as_str()),
+        (3, "Not a valid email.")
+    );
+    assert_eq!(res.duplicate_rows, Some(1));
+    assert_line(&h.join().unwrap(), "POST /audiences/aud_1/contacts/import-sheet");
+
+    let (url, h) = stub(
+        201,
+        r#"{"object":"sheet_import","imported":2,"updated":0,"skipped":0,"total":2,"segment_id":null,
+            "segment_name":null,"segment_added":0,"variables":[],"bad_rows":[],"duplicate_rows":0,
+            "segment_skipped":{"reason":"segment_limit_reached","message":"Your plan's segment limit is reached."}}"#,
+        "",
+    );
+    let res = client(url)
+        .audiences
+        .import_sheet("aud_1", ImportSheetOptions::new("https://docs.google.com/x"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (res.segment_id.as_str(), res.imported, res.duplicate_rows),
+        ("", 2, Some(0))
+    );
+    assert_eq!(res.bad_rows.map(|rows| rows.len()), Some(0));
+    let skipped = res.segment_skipped.unwrap();
+    assert_eq!(skipped.reason, "segment_limit_reached");
+    assert!(res.segment_name.is_empty());
+    h.join().unwrap();
 }

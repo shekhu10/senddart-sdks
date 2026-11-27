@@ -113,7 +113,10 @@ public partial class SendDartClient
         => RequestAsync<InboxThread>(HttpMethod.Delete, $"{ThreadPath(inboxId, threadId)}/labels/{E(labelId)}", null, null, cancellationToken);
 
     public Task<ListResponse<InboxEmail>> InboxThreadListEmailsAsync(string inboxId, string threadId, CancellationToken cancellationToken = default)
-        => RequestAsync<ListResponse<InboxEmail>>(HttpMethod.Get, ThreadPath(inboxId, threadId) + "/emails", null, null, cancellationToken);
+        => InboxThreadListEmailsAsync(inboxId, threadId, null, cancellationToken);
+
+    public Task<ListResponse<InboxEmail>> InboxThreadListEmailsAsync(string inboxId, string threadId, PaginationOptions? pagination, CancellationToken cancellationToken = default)
+        => RequestAsync<ListResponse<InboxEmail>>(HttpMethod.Get, ThreadPath(inboxId, threadId) + "/emails" + Paginate(pagination), null, null, cancellationToken);
 
     public Task<InboxEmail> InboxThreadRetrieveEmailAsync(string inboxId, string threadId, string emailId, CancellationToken cancellationToken = default)
         => RequestAsync<InboxEmail>(HttpMethod.Get, $"{ThreadPath(inboxId, threadId)}/emails/{E(emailId)}", null, null, cancellationToken);

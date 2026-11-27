@@ -190,6 +190,20 @@ public class CampaignFollowupCanceled
     public bool Canceled { get; set; }
 }
 
+/// <summary>Result of retrying a failed follow-up (POST /campaigns/:id/followups/:followupId/retry).</summary>
+public class CampaignFollowupRetried
+{
+    [JsonPropertyName("object")]
+    public string Object { get; set; } = "campaign_followup";
+
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = null!;
+
+    /// <summary>The follow-up's new status: <c>scheduled</c>, or <c>active</c> for an automatic one.</summary>
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = null!;
+}
+
 /// <summary>A managed follow-up as retrieved (GET /campaigns/:id/followups/:followupId).</summary>
 public class CampaignFollowupDetail
 {

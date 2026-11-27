@@ -99,6 +99,17 @@ class TestInboxThreads(RecordingTestCase):
         senddart.Inboxes.Threads.get_email("7", "t_1", "m_1")
         self.assertCall("GET", "/inboxes/7/threads/t_1/emails/m_1")
 
+    def test_emails_page_with_limit_and_after(self):
+        self.response = {"object": "list", "has_more": True,
+                         "data": [{"object": "inbox_email", "id": "m_2", "direction": "out"}]}
+        out = senddart.Inboxes.Threads.list_emails("7", "t_1", {"limit": 1, "after": "m_1"})
+        self.assertCall("GET", "/inboxes/7/threads/t_1/emails?limit=1&after=m_1")
+        self.assertIs(out["has_more"], True)
+        senddart.Inboxes.Threads.list_emails("7", "t_1", {"limit": 50})
+        self.assertCall("GET", "/inboxes/7/threads/t_1/emails?limit=50")
+        senddart.Inboxes.Threads.list_emails("7", "t_1", {})
+        self.assertCall("GET", "/inboxes/7/threads/t_1/emails")
+
     def test_reply_and_forward_with_idempotency(self):
         self.response = SENT
         out = senddart.Inboxes.Threads.reply(

@@ -100,11 +100,10 @@ public partial interface ISendDart
     /// </summary>
     /// <param name="options">The event to ingest.</param>
     /// <param name="idempotencyKey">
-    /// Sent as <c>Idempotency-Key</c>, but the API honours that header only on
-    /// the sends and campaign creates listed on
-    /// <see cref="SendDartClient.MaxIdempotencyKeyLength"/> — it is ignored
-    /// here, so a retry ingests a SECOND event and can enroll the contact
-    /// twice. De-duplicate on your side instead. The 1–255 length rule
+    /// Optional <c>Idempotency-Key</c>: a retry with the same key and body gets
+    /// the first answer back instead of a SECOND event that could enroll the
+    /// contact twice, and a generic 503 is retried automatically. Null or empty
+    /// sends none. The 1–255 length rule
     /// (<see cref="SendDartClient.MaxIdempotencyKeyLength"/>) is enforced by
     /// the server, not by this client.
     /// </param>
@@ -115,9 +114,8 @@ public partial interface ISendDart
     /// <param name="options">The definition to create.</param>
     /// <param name="idempotencyKey">
     /// Sent as <c>Idempotency-Key</c>, but the API honours that header only on
-    /// the sends and campaign creates listed on
-    /// <see cref="SendDartClient.MaxIdempotencyKeyLength"/> — it has no effect
-    /// here. The 1–255 length rule
+    /// the calls listed on <see cref="SendDartClient.MaxIdempotencyKeyLength"/>
+    /// (event send is one, event create is not) — it has no effect here. The 1–255 length rule
     /// (<see cref="SendDartClient.MaxIdempotencyKeyLength"/>) is enforced by
     /// the server, not by this client.
     /// </param>

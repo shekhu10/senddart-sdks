@@ -154,7 +154,8 @@ export interface RequestOptions {
    * range the API replies `400 invalid_idempotency_key`.
    *
    * `emails.send`, `batch.send`, received-email reply/forward, `campaigns.create`,
-   * `campaigns.createFollowup`, `campaigns.test` and inbox thread reply/forward and
+   * `campaigns.createFollowup`, `campaigns.test`, `campaigns.send`,
+   * `campaigns.continueSending`, `events.send` and inbox thread reply/forward and
    * draft send honour it. Every other endpoint ignores the header, so a retry
    * there creates a second resource.
    */
@@ -2067,6 +2068,8 @@ export interface UpdateCampaignFollowupOptions extends CreateCampaignFollowupOpt
 /** `createFollowup` / `updateFollowup`: how many recipients are now queued. */
 export interface CampaignFollowupWriteResult { object: 'campaign_followup'; id: string; recipients: number }
 export interface CampaignFollowupCanceled { object: 'campaign_followup'; id: string; canceled: true }
+/** `campaigns.retryFollowup` answer: the follow-up's new `status` — `scheduled`, or `active` for an automatic one. */
+export interface CampaignFollowupRetried { object: 'campaign_followup'; id: string; status: string }
 export interface CampaignFollowupDetail {
   object: 'campaign_followup';
   id: string;

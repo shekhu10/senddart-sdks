@@ -273,11 +273,15 @@ class Inboxes:
             )
 
         @classmethod
-        def list_emails(cls, inbox_id, thread_id):
-            """Every message of the conversation, oldest first (not paginated).
+        def list_emails(cls, inbox_id, thread_id, params=None):
+            """The conversation's messages, oldest first, as ``{"object":
+            "list", "has_more", "data"}``. ``params``: ``limit`` (1-100,
+            default 100) and ``after`` (the last email ``id`` of the previous
+            page); call again while ``has_more`` is True.
             GET /inboxes/:id/threads/:thread_id/emails"""
+            qs = pick_query(params, ("limit", "after"))
             return http_client.request(
-                "GET", f"/inboxes/{_e(inbox_id)}/threads/{_e(thread_id)}/emails"
+                "GET", f"/inboxes/{_e(inbox_id)}/threads/{_e(thread_id)}/emails{qs}"
             )
 
         @classmethod

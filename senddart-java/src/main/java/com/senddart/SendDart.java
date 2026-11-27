@@ -63,9 +63,11 @@ public class SendDart {
      *
      * <p>The header is honoured by {@code POST /emails} and
      * {@code POST /emails/batch}, plus received-email reply/forward, the
-     * inbox sends (thread reply/forward, draft send), campaign test sends, and
-     * campaign create and campaign follow-up create. Every other endpoint ignores
-     * it, so a retry there creates a second resource.
+     * inbox sends (thread reply/forward, draft send), campaign test sends,
+     * campaign create, campaign follow-up create, campaign send and continue, and
+     * event send. Every other endpoint ignores it, so a retry there creates a
+     * second resource. With a key, a generic 503 on these is retried
+     * automatically; without one it is not.
      *
      * <p>This SDK does not check the length itself — the server is the
      * authority. The constant is exported so the rule is discoverable.

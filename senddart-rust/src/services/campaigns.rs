@@ -135,6 +135,21 @@ impl CampaignsSvc {
             .await
     }
 
+    /// Like [`send_with_options`](Self::send_with_options), with an
+    /// `Idempotency-Key` header (1–255 characters after trimming, as on
+    /// `POST /emails`): a repeat with the same key and body gets the first
+    /// answer back instead of a second send — or, for a manual batch, the
+    /// NEXT batch.
+    pub async fn send_with_idempotency_key(
+        &self,
+        campaign_id: &str,
+        options: SendCampaignOptions,
+        idempotency_key: &str,
+    ) -> Result<IdResponse> {
+        self.send_inner(campaign_id, options, Some(idempotency_key))
+            .await
+    }
+
     /// [`send_with_options`](Self::send_with_options) returning the whole
     /// answer — the campaign's status, its schedule, how many recipients were
     /// queued and, for a manual batch
@@ -145,10 +160,34 @@ impl CampaignsSvc {
         campaign_id: &str,
         options: SendCampaignOptions,
     ) -> Result<CampaignSendResult> {
-        let path = format!("/campaigns/{}/send", seg(campaign_id));
-        self.config
-            .send(self.config.request(Method::POST, &path).json(&options))
+        self.send_inner(campaign_id, options, None).await
+    }
+
+    /// Like [`send_detailed`](Self::send_detailed), with an `Idempotency-Key`
+    /// header: a repeat with the same key and body gets the first answer back
+    /// instead of a second send.
+    pub async fn send_detailed_with_idempotency_key(
+        &self,
+        campaign_id: &str,
+        options: SendCampaignOptions,
+        idempotency_key: &str,
+    ) -> Result<CampaignSendResult> {
+        self.send_inner(campaign_id, options, Some(idempotency_key))
             .await
+    }
+
+    async fn send_inner<T: serde::de::DeserializeOwned>(
+        &self,
+        campaign_id: &str,
+        options: SendCampaignOptions,
+        key: Option<&str>,
+    ) -> Result<T> {
+        let path = format!("/campaigns/{}/send", seg(campaign_id));
+        let mut req = self.config.request(Method::POST, &path).json(&options);
+        if let Some(key) = key {
+            req = req.header("Idempotency-Key", key);
+        }
+        self.config.send(req).await
     }
 
     /// Stop a campaign's remaining work. `POST /campaigns/:id/cancel`
@@ -278,10 +317,32 @@ impl CampaignsSvc {
     /// `429 daily_quota_exceeded`) or a reputation-gate error when the cause
     /// still holds. `POST /campaigns/:id/continue`
     pub async fn continue_sending(&self, campaign_id: &str) -> Result<CampaignContinueResult> {
-        let path = format!("/campaigns/{}/continue", seg(campaign_id));
-        self.config
-            .send(self.config.request(Method::POST, &path))
+        self.continue_inner(campaign_id, None).await
+    }
+
+    /// Like [`continue_sending`](Self::continue_sending), with an
+    /// `Idempotency-Key` header: a repeat with the same key gets the first
+    /// answer back instead of resuming again.
+    pub async fn continue_sending_with_idempotency_key(
+        &self,
+        campaign_id: &str,
+        idempotency_key: &str,
+    ) -> Result<CampaignContinueResult> {
+        self.continue_inner(campaign_id, Some(idempotency_key))
             .await
+    }
+
+    async fn continue_inner(
+        &self,
+        campaign_id: &str,
+        key: Option<&str>,
+    ) -> Result<CampaignContinueResult> {
+        let path = format!("/campaigns/{}/continue", seg(campaign_id));
+        let mut req = self.config.request(Method::POST, &path);
+        if let Some(key) = key {
+            req = req.header("Idempotency-Key", key);
+        }
+        self.config.send(req).await
     }
 
     /// Bounced contacts still in the campaign's audience: a count, up to 25

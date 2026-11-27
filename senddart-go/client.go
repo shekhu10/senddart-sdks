@@ -351,7 +351,8 @@ func listPath(base string, p *ListParams) string {
 // with invalid_idempotency_key (HTTP 400).
 //
 // The header is honoured by POST /emails, POST /emails/batch, received-email reply/forward,
-// POST /campaigns/:id/test and inbox reply/forward/draft send ONLY; every other endpoint ignores it,
+// POST /campaigns, POST /campaigns/:id/test, /followups, /send and /continue,
+// POST /events/send and inbox reply/forward/draft send ONLY; every other endpoint ignores it,
 // so a retry there creates a second resource.
 //
 // This package does not check the length itself — the server is the authority.
@@ -366,13 +367,16 @@ type RequestOptions struct {
 	// anything else with a 400 invalid_idempotency_key.
 	//
 	// Only POST /emails, POST /emails/batch, received-email reply/forward, campaign test
-	// sends, inbox sends, campaign create and campaign follow-up create honour
-	// the header — i.e. Emails.SendWithOptions, Batch.SendEmailsWithOptions,
-	// ReceivingService's ReplyWithOptions / ForwardWithOptions,
-	// Campaigns.TestWithOptions, Inboxes.Threads' ReplyWithOptions /
-	// ForwardWithOptions, Inboxes.Drafts.SendWithOptions,
-	// Campaigns.CreateWithOptions and Campaigns.CreateFollowupWithOptions.
+	// sends, inbox sends, campaign create, send and continue, campaign follow-up
+	// create and event send honour the header — i.e. Emails.SendWithOptions,
+	// Batch.SendEmailsWithOptions, ReceivingService's ReplyWithOptions /
+	// ForwardWithOptions, Campaigns.TestWithOptions, Inboxes.Threads'
+	// ReplyWithOptions / ForwardWithOptions, Inboxes.Drafts.SendWithOptions,
+	// Campaigns.CreateWithOptions, Campaigns.CreateFollowupWithOptions,
+	// Campaigns.SendWithOptions / SendDetailedWithOptions,
+	// Campaigns.ContinueSendingWithOptions and Events.SendWithOptions.
 	// Other endpoints ignore it, so a retry there creates a second resource.
+	// With a key, these calls are also retried after a generic 503.
 	IdempotencyKey string
 }
 
@@ -751,7 +755,12 @@ func isRetryable(status int) bool {
 	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
 }
 
-var idempotentSendPath = regexp.MustCompile(`/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?$|/inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward))$`)
+// idempotentSendPath matches the writes the server deduplicates by
+// Idempotency-Key: POST /emails, /emails/batch, received-email reply/forward,
+// /campaigns, campaign test, follow-up create, send and continue,
+// /events/send, inbox reply/forward and draft send. POST /events (an event
+// definition) is not one of them.
+var idempotentSendPath = regexp.MustCompile(`/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?$|/campaigns(?:/[^/]+/(?:test|followups|send|continue))?$|/events/send$|/inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward))$`)
 
 func retryAllowed(req *http.Request, status int, body []byte) bool {
 	apiErr := parseAPIError(status, body)

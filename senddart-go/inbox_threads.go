@@ -151,6 +151,16 @@ type ListInboxThreadsRequest struct {
 	Unread    *bool
 }
 
+// ListInboxThreadEmailsRequest pages GET /inboxes/:id/threads/:thread_id/emails.
+// Messages come oldest first and page forward only: After is the Id of the
+// last message of the previous page; keep calling while HasMore is true.
+// Zero values are omitted (the API then answers up to 100 messages).
+type ListInboxThreadEmailsRequest struct {
+	// Limit is 1-100 (default 100).
+	Limit int
+	After string
+}
+
 // SearchInboxThreadsRequest filters GET /inboxes/:id/threads/search. A search
 // looks across Inbox, Sent and Archive unless Folder is spam or trash.
 type SearchInboxThreadsRequest ListInboxThreadsRequest
@@ -342,7 +352,8 @@ func (s *InboxThreadsService) RemoveLabelWithContext(ctx context.Context, inboxI
 	return request[InboxThread](ctx, s.client, http.MethodDelete, threadPath(inboxId, threadId)+"/labels/"+esc(labelId), nil, nil)
 }
 
-// ListEmails lists every message of a conversation, oldest first.
+// ListEmails lists the first page (up to 100) of a conversation's messages,
+// oldest first; HasMore says more follow (ListEmailsWithParams pages on).
 // GET /inboxes/:id/threads/:thread_id/emails
 func (s *InboxThreadsService) ListEmails(inboxId, threadId string) (*ListResponse[InboxEmail], error) {
 	return s.ListEmailsWithContext(context.Background(), inboxId, threadId)
@@ -350,7 +361,18 @@ func (s *InboxThreadsService) ListEmails(inboxId, threadId string) (*ListRespons
 
 // ListEmailsWithContext lists a conversation's messages.
 func (s *InboxThreadsService) ListEmailsWithContext(ctx context.Context, inboxId, threadId string) (*ListResponse[InboxEmail], error) {
-	return request[ListResponse[InboxEmail]](ctx, s.client, http.MethodGet, threadPath(inboxId, threadId)+"/emails", nil, nil)
+	return s.ListEmailsWithParams(ctx, inboxId, threadId, nil)
+}
+
+// ListEmailsWithParams lists one page of a conversation's messages, oldest
+// first; params may be nil. While HasMore is true, call again with After set
+// to the last message's Id. GET /inboxes/:id/threads/:thread_id/emails
+func (s *InboxThreadsService) ListEmailsWithParams(ctx context.Context, inboxId, threadId string, params *ListInboxThreadEmailsRequest) (*ListResponse[InboxEmail], error) {
+	path := threadPath(inboxId, threadId) + "/emails"
+	if params != nil {
+		path = listPath(path, &ListParams{Limit: params.Limit, After: params.After})
+	}
+	return request[ListResponse[InboxEmail]](ctx, s.client, http.MethodGet, path, nil, nil)
 }
 
 // GetEmail retrieves one message of a conversation.

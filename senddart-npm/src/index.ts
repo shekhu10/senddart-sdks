@@ -31,7 +31,7 @@ import type {
   NamedObjectRef, CampaignTestOptions, CampaignTestSend, CampaignContinueResult,
   CampaignBouncedContacts, CampaignBouncedContactsRemoved, CampaignBatches,
   CreateCampaignFollowupOptions, UpdateCampaignFollowupOptions, CampaignFollowupWriteResult,
-  CampaignFollowupDetail, CampaignFollowupCanceled, SendCampaignOptions, CampaignSendResult,
+  CampaignFollowupDetail, CampaignFollowupCanceled, CampaignFollowupRetried, SendCampaignOptions, CampaignSendResult,
   MoveSegmentContactsOptions, SegmentMoveResult, ContactImportPreview, Account, ContactDomainOption,
 } from './types';
 import type {
@@ -402,11 +402,22 @@ class Audiences {
    * contact properties (usable as {{merge_tags}}); rows land in a fresh
    * segment. POST /audiences/:id/contacts/import-sheet
    *
+   * `bad_rows` (the first skipped rows, at most 20, by spreadsheet row number
+   * with the reason) and `duplicate_rows` (rows whose email already appeared
+   * on an earlier row) mean what they mean on `contacts.import`.
+   *
+   * When the plan's segment limit is reached the contacts are still imported
+   * but no segment is made: `segment_id` and `segment_name` are `null`,
+   * `segment_added` is 0, and `segment_skipped` says why.
+   *
    * Waits at least 120s (the route's own budget), whatever `timeoutMs` says.
    */
   importSheet(audienceId: string, payload: { url: string; segment_name?: string }): Promise<Result<{
     object: 'sheet_import'; imported: number; updated: number; skipped: number; total: number;
-    segment_id: string; segment_name: string; segment_added: number; variables: string[];
+    segment_id: string | null; segment_name: string | null; segment_added: number; variables: string[];
+    bad_rows?: Array<{ row: number; reason: string }>; duplicate_rows?: number;
+    /** Only when no segment was made: `reason` is `segment_limit_reached`. */
+    segment_skipped?: { reason: string; message: string };
   }>> {
     return this.http.request('POST', `/audiences/${seg(audienceId)}/contacts/import-sheet`, payload);
   }
@@ -696,13 +707,13 @@ class Campaigns {
    * not attempted yet. Call it again once the campaign is back to `sent` for
    * the next batch; `campaigns.batches(id)` shows what is left.
    *
-   * No `Idempotency-Key` here. A second call on a campaign already sending is
-   * refused (`validation_error`), but a repeated `recipient_limit` call after
-   * a batch finished sends the NEXT batch — after a timeout, read
-   * `campaigns.batches(id)` before calling again.
+   * Honours an `idempotencyKey`: a repeat with the same key and body gets the
+   * first answer back instead of a second send — so a retried
+   * `recipient_limit` call cannot send the NEXT batch. Without a key, read
+   * `campaigns.batches(id)` after a timeout before calling again.
    */
-  send(id: string, payload?: SendCampaignOptions): Promise<Result<CampaignSendResult>> {
-    return this.http.request('POST', p`/campaigns/${id}/send`, payload ?? {});
+  send(id: string, payload?: SendCampaignOptions, options?: RequestOptions): Promise<Result<CampaignSendResult>> {
+    return this.http.request('POST', p`/campaigns/${id}/send`, payload ?? {}, options);
   }
   /**
    * Stop a campaign's remaining work. POST /campaigns/:id/cancel — accepted
@@ -766,9 +777,12 @@ class Campaigns {
    * once the server's checks pass. Send scope. Fails with `409
    * validation_error` when the campaign is not paused or nothing is left to
    * send. POST /campaigns/:id/continue
+   *
+   * Honours an `idempotencyKey`: a repeat with the same key gets the first
+   * answer back instead of resuming twice.
    */
-  continueSending(id: string): Promise<Result<CampaignContinueResult>> {
-    return this.http.request('POST', p`/campaigns/${id}/continue`);
+  continueSending(id: string, options?: RequestOptions): Promise<Result<CampaignContinueResult>> {
+    return this.http.request('POST', p`/campaigns/${id}/continue`, undefined, options);
   }
   /**
    * Audience contacts whose email bounced on this campaign: a count, up to 25
@@ -837,6 +851,21 @@ class Campaigns {
    */
   removeFollowup(id: string, followupId: string): Promise<Result<CampaignFollowupCanceled>> {
     return this.http.request('DELETE', p`/campaigns/${id}/followups/${followupId}`);
+  }
+  /**
+   * Send a `failed` follow-up again, once its `failure_reason` is fixed, to
+   * the recipients it has not reached (nobody gets it twice). Works for
+   * inline and managed follow-ups. Write + send scope.
+   * POST /campaigns/:id/followups/:followupId/retry → `{ object, id, status }`.
+   *
+   * `409 validation_error` when it is not `failed`, nothing is left to send,
+   * or the campaign can no longer send follow-ups; `422` when the From domain
+   * is not verified or it depends on opens with open tracking off. Takes no
+   * idempotency key: after a timeout, read `campaigns.get(id)` before calling
+   * again.
+   */
+  retryFollowup(id: string, followupId: string): Promise<Result<CampaignFollowupRetried>> {
+    return this.http.request('POST', p`/campaigns/${id}/followups/${followupId}/retry`);
   }
   /**
    * One page of the people a campaign went to, optionally only one outcome
@@ -1271,10 +1300,9 @@ class Events {
    * the contact out of an automation, the answer says `run_limit_reached:
    * true` (it is no longer a `429`).
    *
-   * `options.idempotencyKey` is still sent as `Idempotency-Key`, but the API
-   * honours that header only on the endpoints {@link RequestOptions.idempotencyKey}
-   * lists — it is ignored here, so a retry ingests a SECOND event and can
-   * enroll the contact twice. De-duplicate on your side instead.
+   * Honours an `idempotencyKey`: a repeat with the same key and body gets the
+   * first answer back instead of a SECOND event that could enroll the contact
+   * twice. Without a key, a retry records the event again.
    */
   send(payload: SendEventOptions, options?: RequestOptions): Promise<Result<SendEventResponse>> {
     return this.http.request('POST', '/events/send', payload, options);
@@ -1282,8 +1310,9 @@ class Events {
   /**
    * Create a custom-event definition (name + optional payload schema). POST /events
    *
-   * `options.idempotencyKey` carries no guarantee here — see {@link Events.send}.
-   * A duplicate event name is already a 422 `validation_error`.
+   * `options.idempotencyKey` is forwarded but the API ignores it here (only
+   * {@link Events.send} honours one). A duplicate event name is already a 422
+   * `validation_error`.
    */
   create(payload: CreateEventOptions, options?: RequestOptions): Promise<Result<EventDefinition>> {
     return this.http.request('POST', '/events', payload, options);

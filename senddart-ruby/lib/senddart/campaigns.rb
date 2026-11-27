@@ -59,8 +59,13 @@ module SendDart
       # scheduled) and "recipients" (how many this send covers), and for a
       # manual batch "batch_id" and "selected_count". Read the extras with
       # `result["status"]` etc.; a key the server did not send is absent.
-      def send(campaign_id, params = {})
-        Client.request(:post, "/campaigns/#{Client.path_escape(campaign_id)}/send", body: params)
+      #
+      # Pass { idempotency_key: "..." } as the third argument: a retried send
+      # with the same key and params gets the first answer back, so it cannot
+      # send the NEXT batch. Without a key, read `batches` after a timeout
+      # before calling again.
+      def send(campaign_id, params = {}, options = {})
+        Client.request(:post, "/campaigns/#{Client.path_escape(campaign_id)}/send", body: params, options: options)
       end
 
       # Stop a campaign's remaining work. Accepted on `scheduled`, `recurring`,
@@ -128,9 +133,11 @@ module SendDart
       # Returns { "id", "status" => "queued", "remaining" => Integer }. A 409
       # validation_error means it is not paused, changed, or has nothing left;
       # a 429 carries daily_quota_exceeded / plan-limit / reputation names.
-      # (`continue` is a Ruby keyword, hence the name.)
-      def continue_sending(campaign_id)
-        Client.request(:post, "/campaigns/#{Client.path_escape(campaign_id)}/continue")
+      # (`continue` is a Ruby keyword, hence the name.) Pass
+      # { idempotency_key: "..." } as the second argument: a retry with the
+      # same key gets the first answer back instead of resuming twice.
+      def continue_sending(campaign_id, options = {})
+        Client.request(:post, "/campaigns/#{Client.path_escape(campaign_id)}/continue", options: options)
       end
 
       # Recipients of this campaign that are now bounced.
@@ -222,6 +229,20 @@ module SendDart
       # Returns { "object" => "campaign_followup", "id", "canceled" => true }.
       def delete_followup(campaign_id, followup_id)
         Client.request(:delete, "/campaigns/#{Client.path_escape(campaign_id)}/followups/#{Client.path_escape(followup_id)}")
+      end
+
+      # Send a "failed" follow-up again, once its "failure_reason" is fixed, to
+      # the recipients it has not reached (nobody gets it twice). Works for
+      # inline and managed follow-ups; write + send scope.
+      # POST /campaigns/:id/followups/:followup_id/retry
+      # Returns { "object" => "campaign_followup", "id", "status" } ("scheduled",
+      # or "active" for an automatic one). 409 `validation_error` when it is not
+      # failed, nothing is left, or the campaign can no longer send follow-ups;
+      # 422 when the From domain is not verified or it needs opens with open
+      # tracking off. Takes no idempotency key: after a timeout, check `get`
+      # before calling again.
+      def retry_followup(campaign_id, followup_id)
+        Client.request(:post, "/campaigns/#{Client.path_escape(campaign_id)}/followups/#{Client.path_escape(followup_id)}/retry")
       end
     end
   end

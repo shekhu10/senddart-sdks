@@ -253,6 +253,61 @@ class TestCampaignKeysOnTheWire(_WireTestCase):
         self.assertIsNone(requests[0].get_header("Idempotency-key"))
 
 
+class TestSendContinueAndEventKeys(RecordingTestCase):
+    def test_send_continue_and_event_send_forward_an_optional_key(self):
+        senddart.Campaigns.send("c1", {"recipient_limit": 500}, {"idempotency_key": "c1-batch-3"})
+        self.assertCall("POST", "/campaigns/c1/send", {"recipient_limit": 500}, {"idempotency_key": "c1-batch-3"})
+        senddart.Campaigns.send("c1", options={"idempotency_key": "c1-send"})
+        self.assertCall("POST", "/campaigns/c1/send", {}, {"idempotency_key": "c1-send"})
+        senddart.Campaigns.continue_sending("c1", {"idempotency_key": "c1-continue-1"})
+        self.assertCall("POST", "/campaigns/c1/continue", None, {"idempotency_key": "c1-continue-1"})
+        event = {"event": "signup.completed", "domain": "acme.com", "email": "a@acme.com"}
+        senddart.Events.send(event, {"idempotency_key": "evt-1"})
+        self.assertCall("POST", "/events/send", event, {"idempotency_key": "evt-1"})
+
+        # Never invented: the old call shapes send no options, as before.
+        senddart.Campaigns.send("c1")
+        self.assertCall("POST", "/campaigns/c1/send", {}, None)
+        senddart.Campaigns.continue_sending("c1")
+        self.assertCall("POST", "/campaigns/c1/continue", None, None)
+
+
+class TestSendContinueAndEventKeysOnTheWire(_WireTestCase):
+    def setUp(self):
+        super().setUp()
+        senddart.max_retries = 2
+
+    def test_the_key_reaches_the_header_and_makes_a_503_retryable(self):
+        outage = (503, b"proxy unavailable", {"Retry-After": "0"})
+        event = {"event": "signup.completed", "domain": "acme.com", "email": "a@acme.com"}
+        calls = (
+            ("send", lambda o: senddart.Campaigns.send("c1", {}, o)),
+            ("continue", lambda o: senddart.Campaigns.continue_sending("c1", o)),
+            ("event send", lambda o: senddart.Events.send(event, o)),
+        )
+        for name, call in calls:
+            with self.subTest(call=name):
+                result, requests, _, _ = self.wire(lambda: call({"idempotency_key": "k1"}), [outage, OK])
+                self.assertEqual(result, {"id": "ok"})
+                self.assertEqual([r.get_header("Idempotency-key") for r in requests], ["k1", "k1"])
+                err, requests, _, _ = self.wire(lambda: call(None), [outage, OK])
+                self.assertEqual(err.status_code, 503)
+                self.assertEqual(len(requests), 1)
+                self.assertIsNone(requests[0].get_header("Idempotency-key"))
+
+    def test_only_the_api_path_itself_counts_as_a_keyed_send(self):
+        outage = (503, b"proxy unavailable", {"Retry-After": "0"})
+        for path, attempts in (("/campaigns", 2), ("/campaigns/c1/test", 2), ("/events/send", 2),
+                               ("/events", 1), ("/automations/a1/events/send", 1),
+                               ("/audiences/a1/campaigns", 1), ("/campaigns/c1/send?x=1", 1),
+                               ("/campaigns/c1/cancel", 1)):
+            with self.subTest(path=path):
+                _, requests, _, _ = self.wire(
+                    lambda: http_client.request("POST", path, {}, {"idempotency_key": "k1"}), [outage, OK]
+                )
+                self.assertEqual(len(requests), attempts)
+
+
 # ---- SD12: ids that cannot be a path segment ----
 
 class TestRefusedPathIds(_WireTestCase):
@@ -421,6 +476,10 @@ class TestRunLimitsAndContactDomain(RecordingTestCase):
         doc = inspect.getdoc(senddart.Contacts.import_csv)
         self.assertIn("bad_rows", doc)
         self.assertIn("duplicate_rows", doc)
+        sheet = inspect.getdoc(senddart.Audiences.import_sheet)
+        self.assertIn("bad_rows", sheet)
+        self.assertIn("duplicate_rows", sheet)
+        self.assertIn("segment_skipped", sheet)
 
 
 class TestInsufficientRunsError(_WireTestCase):

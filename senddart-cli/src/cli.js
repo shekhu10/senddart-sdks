@@ -183,6 +183,26 @@ function makeToolkit(program, ctx) {
   return { group, leaf, act };
 }
 
+/**
+ * Make every command group (the program included) report being run with no
+ * command (`senddart emails`, bare `senddart`) as a usage error, like every
+ * other failure, instead of commander printing its help to stderr. Commander
+ * asks for help with `{ error: true }` only in that case; `--help` and
+ * `senddart help` still print help.
+ */
+function refuseMissingCommand(cmd) {
+  if (!cmd.commands.length) return;
+  const showHelp = cmd.help.bind(cmd);
+  cmd.help = (contextOptions) => {
+    if (!contextOptions || !contextOptions.error) return showHelp(contextOptions);
+    const path = [];
+    for (let c = cmd; c; c = c.parent) path.unshift(c.name());
+    throw new CliError(`Missing command. Available: ${cmd.commands.map((c) => c.name()).join(', ')}. `
+      + `Run \`${path.join(' ')} --help\` for details.`);
+  };
+  for (const sub of cmd.commands) refuseMissingCommand(sub);
+}
+
 /** Assemble the full commander program for the given context. */
 function buildProgram(ctx) {
   const program = new Command();
@@ -205,6 +225,7 @@ function buildProgram(ctx) {
 
   const toolkit = makeToolkit(program, ctx);
   for (const resource of RESOURCES) resource.register(toolkit);
+  refuseMissingCommand(program);
   return program;
 }
 
@@ -219,12 +240,17 @@ async function run(ctx, argv) {
   } catch (err) {
     // No command has run, so --json is read from argv rather than parsed options.
     const opts = { json: argv.includes('--json') };
+    // A command group run with no command (see refuseMissingCommand).
+    if (err instanceof CliError) {
+      fail(ctx, { statusCode: null, name: 'cli_error', message: err.message }, opts);
+      return ctx.exitCode;
+    }
     // Commander throws for --help/--version (exitCode 0, text already on
     // stdout) and for usage errors (exitCode 1) because of exitOverride.
     if (err && typeof err.exitCode === 'number' && String(err.code || '').startsWith('commander.')) {
       if (err.exitCode === 0) return ctx.exitCode;
-      // A command group run with no subcommand has printed its help: that is
-      // the one non-zero exit that is help text rather than an error object.
+      // Help already printed (only if the process carried a failing exit code
+      // into `senddart help`): keep commander's code, add no second output.
       if (err.code === 'commander.help') ctx.exitCode = err.exitCode;
       else fail(ctx, { statusCode: null, name: 'cli_error', message: String(err.message).replace(/^error: /, '').trim() }, opts);
       return ctx.exitCode;

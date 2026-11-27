@@ -240,6 +240,45 @@ test('campaigns.create and campaigns.createFollowup forward an optional Idempote
   assert.equal(plain.calls[1].headers['Idempotency-Key'], undefined);
 });
 
+test('campaigns.send, campaigns.continueSending and events.send forward an optional Idempotency-Key', async () => {
+  const sent = sequence([json(200, { id: 'c1', status: 'queued', scheduled_at: null, recipients: 40 })]);
+  await sent.mb.campaigns.send('c1', { recipient_limit: 500 }, { idempotencyKey: 'c1-batch-3' });
+  await sent.mb.campaigns.send('c1', undefined, { idempotencyKey: 'c1-send' });
+  await sent.mb.campaigns.continueSending('c1', { idempotencyKey: 'c1-continue-1' });
+  await sent.mb.events.send({ event: 'signup.completed', domain: 'acme.com', email: 'a@acme.com' }, { idempotencyKey: 'evt-1' });
+  assert.deepEqual(sent.calls.map((c) => [c.method, c.url, c.headers['Idempotency-Key'], c.body]), [
+    ['POST', 'https://api.test/campaigns/c1/send', 'c1-batch-3', { recipient_limit: 500 }],
+    ['POST', 'https://api.test/campaigns/c1/send', 'c1-send', {}],
+    ['POST', 'https://api.test/campaigns/c1/continue', 'c1-continue-1', undefined],
+    ['POST', 'https://api.test/events/send', 'evt-1', { event: 'signup.completed', domain: 'acme.com', email: 'a@acme.com' }],
+  ]);
+
+  // The key is never invented: calls without options send no header, as before.
+  const plain = sequence([json(200, { id: 'c2' })]);
+  await plain.mb.campaigns.send('c2');
+  await plain.mb.campaigns.continueSending('c2');
+  await plain.mb.events.send({ event: 'signup.completed', domain: 'acme.com', email: 'a@acme.com' });
+  assert.deepEqual(plain.calls.map((c) => c.headers['Idempotency-Key']), [undefined, undefined, undefined]);
+});
+
+test('a keyed campaign send, continue or event send is retried after a 503; an unkeyed one is not', async () => {
+  const outage = () => new Response('proxy unavailable', { status: 503, headers: { 'Retry-After': '0' } });
+  const calls = async (run: (mb: SendDart) => Promise<unknown>) => {
+    const s = sequence([outage, json(200, { id: 'c1' })]);
+    await run(s.mb);
+    return s.calls.length;
+  };
+  const event = { event: 'signup.completed', domain: 'acme.com', email: 'a@acme.com' };
+  assert.equal(await calls((mb) => mb.campaigns.send('c1', {}, { idempotencyKey: 'k1' })), 2);
+  assert.equal(await calls((mb) => mb.campaigns.continueSending('c1', { idempotencyKey: 'k1' })), 2);
+  assert.equal(await calls((mb) => mb.events.send(event, { idempotencyKey: 'k1' })), 2);
+  assert.equal(await calls((mb) => mb.campaigns.send('c1')), 1);
+  assert.equal(await calls((mb) => mb.campaigns.continueSending('c1')), 1);
+  assert.equal(await calls((mb) => mb.events.send(event)), 1);
+  // Recording an event definition is not keyed on the server, so a key there buys no retry.
+  assert.equal(await calls((mb) => mb.events.create({ name: 'signup.completed' }, { idempotencyKey: 'k1' })), 1);
+});
+
 // ---- SD12: ids that cannot be a path segment ----
 
 test('an empty id, "." and ".." are refused before any request', async () => {
@@ -513,6 +552,26 @@ test('contacts.import types bad_rows and duplicate_rows', async () => {
   const data: ImportContactsResponse | null = (await mb.contacts.import({ audienceId: 'aud_1', csv: 'email\n' })).data;
   const rows: Array<{ row: number; reason: string }> | undefined = data?.bad_rows;
   assert.deepEqual([rows, data?.duplicate_rows], [answer.bad_rows, 1]);
+});
+
+test('audiences.importSheet types bad_rows and duplicate_rows like the CSV import', async () => {
+  const answer = { object: 'sheet_import', imported: 8, updated: 0, skipped: 2, total: 10, segment_id: 'seg_1',
+    segment_name: 'Sheet import', segment_added: 8, variables: ['plan'],
+    bad_rows: [{ row: 4, reason: 'Missing email.' }], duplicate_rows: 1 };
+  const { mb } = sequence([json(201, answer)]);
+  const data = (await mb.audiences.importSheet('aud_1', { url: 'https://docs.google.com/x' })).data;
+  const rows: Array<{ row: number; reason: string }> | undefined = data?.bad_rows;
+  const duplicates: number | undefined = data?.duplicate_rows;
+  assert.deepEqual([rows, duplicates], [answer.bad_rows, 1]);
+
+  // At the plan's segment limit no segment is made: null ids and the reason.
+  const skipped = { ...answer, segment_id: null, segment_name: null, segment_added: 0,
+    segment_skipped: { reason: 'segment_limit_reached', message: 'Your plan’s segment limit is reached.' } };
+  const limited = sequence([json(201, skipped)]);
+  const out = (await limited.mb.audiences.importSheet('aud_1', { url: 'https://docs.google.com/x' })).data;
+  const segmentId: string | null | undefined = out?.segment_id;
+  const reason: string | undefined = out?.segment_skipped?.reason;
+  assert.deepEqual([segmentId, out?.segment_name, reason, out?.imported], [null, null, 'segment_limit_reached', 8]);
 });
 
 test('contact segment and topic calls take domain for a contact given by email', async () => {

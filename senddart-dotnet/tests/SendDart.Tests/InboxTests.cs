@@ -152,6 +152,20 @@ public class InboxTests
         AssertRequest(stub, HttpMethod.Get, B + "/inb_1/threads/thr_1/emails");
         var m = emails.Data[0];
         Assert.Equal(("in", "<p>Hi</p>", "a.pdf", 10L), (m.Direction, m.HtmlBody, m.Attachments[0].Filename, m.Attachments[0].Size));
+        Assert.False(emails.HasMore);
+
+        // Paged: limit / after go on the query only when set; has_more is read.
+        stub.ResponseBody = """{"object":"list","has_more":true,"data":[{"object":"inbox_email","id":"msg_2","inbox_id":"inb_1","thread_id":"thr_1","direction":"out","to":[],"cc":[],"bcc":[],"attachments":[]}]}""";
+        var page = await client.InboxThreadListEmailsAsync("inb_1", "thr_1", new PaginationOptions { Limit = 1, After = "msg_1" });
+        AssertRequest(stub, HttpMethod.Get, B + "/inb_1/threads/thr_1/emails?limit=1&after=msg_1");
+        Assert.True(page.HasMore);
+        Assert.Equal("msg_2", page.Data[0].Id);
+        await client.InboxThreadListEmailsAsync("inb_1", "thr_1", new PaginationOptions { Limit = 50 });
+        AssertRequest(stub, HttpMethod.Get, B + "/inb_1/threads/thr_1/emails?limit=50");
+        await client.InboxThreadListEmailsAsync("inb_1", "thr_1", null);
+        AssertRequest(stub, HttpMethod.Get, B + "/inb_1/threads/thr_1/emails");
+        await client.InboxThreadListEmailsAsync("inb_1", "thr_1", CancellationToken.None);
+        AssertRequest(stub, HttpMethod.Get, B + "/inb_1/threads/thr_1/emails");
 
         stub.ResponseBody = """{"object":"inbox_email","id":"msg_1","inbox_id":"inb_1","thread_id":"thr_1","direction":"out","stored":true,"to":[],"cc":[],"bcc":[],"attachments":[]}""";
         await client.InboxThreadRetrieveEmailAsync("inb_1", "thr_1", "msg_1");
@@ -349,6 +363,19 @@ public class InboxTests
         var bad = Assert.Single(imported.BadRows!);
         Assert.Equal((7, "Not a valid email address."), (bad.Row, bad.Reason));
         Assert.Equal(1, imported.DuplicateRows);
+
+        stub.ResponseBody = """{"object":"sheet_import","imported":2,"updated":0,"skipped":2,"total":4,"segment_id":null,"segment_name":null,"segment_added":0,"variables":[],"bad_rows":[{"row":3,"reason":"Not a valid email."}],"duplicate_rows":1}""";
+        var sheet = await client.AudienceImportSheetAsync("aud_1", "https://docs.google.com/x");
+        var sheetBad = Assert.Single(sheet.BadRows!);
+        Assert.Equal((3, "Not a valid email."), (sheetBad.Row, sheetBad.Reason));
+        Assert.Equal(1, sheet.DuplicateRows);
+        Assert.Null(sheet.SegmentSkipped);
+
+        stub.ResponseBody = """{"object":"sheet_import","imported":2,"updated":0,"skipped":0,"total":2,"segment_id":null,"segment_name":null,"segment_added":0,"variables":[],"bad_rows":[],"duplicate_rows":0,"segment_skipped":{"reason":"segment_limit_reached","message":"Your plan's segment limit is reached."}}""";
+        var limited = await client.AudienceImportSheetAsync("aud_1", "https://docs.google.com/x");
+        Assert.Null(limited.SegmentId);
+        Assert.Null(limited.SegmentName);
+        Assert.Equal("segment_limit_reached", limited.SegmentSkipped!.Reason);
 
         stub.ResponseBody = """{"object":"event","id":"ev_1","event":"signup.completed","contact_id":"c_1","enrolled":0,"run_limit_reached":true}""";
         var ev = await client.EventSendAsync(new EventSendOptions { Name = "signup.completed", Domain = "yourdomain.com", Email = "a@b.com" });

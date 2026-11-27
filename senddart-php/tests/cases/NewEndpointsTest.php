@@ -107,6 +107,12 @@ check_same('campaigns.removeFollowup: method', 'DELETE', $t->last()['method']);
 check_same('campaigns.removeFollowup: path (id encoded)', '/campaigns/cmp_1/followups/fu%2F1', $t->lastPath());
 check_same('campaigns.removeFollowup: canceled', true, $res['canceled']);
 
+$t->queue(200, ['object' => 'campaign_followup', 'id' => 'fu_1', 'status' => 'scheduled']);
+$res = $mb->campaigns->retryFollowup('cmp_1', 'fu/1');
+check_same('campaigns.retryFollowup: method', 'POST', $t->last()['method']);
+check_same('campaigns.retryFollowup: path (id encoded)', '/campaigns/cmp_1/followups/fu%2F1/retry', $t->lastPath());
+check_same('campaigns.retryFollowup: status', 'scheduled', $res['status']);
+
 // ---- campaigns.update: name-only rename ----
 $mb->campaigns->update('cmp_1', ['name' => 'Renamed']);
 check_same('campaigns.update: rename body', ['name' => 'Renamed'], $t->lastJson());

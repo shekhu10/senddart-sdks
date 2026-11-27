@@ -88,6 +88,11 @@ class Campaigns extends Resource
      *
      * @param array $payload ['scheduled_at' => …, 'schedule_timezone' => …,
      *                       'recipient_limit' => 1-100000]
+     * @param array $options 'idempotencyKey' (1-255 characters; optional) so a
+     *                       retried send with the same key and payload gets the
+     *                       first answer back — it cannot send the NEXT batch.
+     *                       Without a key, read {@see batches()} after a
+     *                       timeout before calling again.
      *
      * @return array{id: string, status?: 'queued'|'scheduled', scheduled_at?: ?string,
      *               recipients?: int, batch_id?: string, selected_count?: int}
@@ -98,9 +103,9 @@ class Campaigns extends Resource
      *               'selected_count'. Read them with ?? since an older server
      *               may answer only the id.
      */
-    public function send(string $id, array $payload = []): array
+    public function send(string $id, array $payload = [], array $options = []): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/send', $payload);
+        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/send', $payload, $options);
     }
 
     /**
@@ -196,11 +201,15 @@ class Campaigns extends Resource
      *
      * Named continueSending because `continue` is a reserved word.
      *
+     * @param array $options 'idempotencyKey' (1-255 characters; optional) so a
+     *                       retry with the same key gets the first answer back
+     *                       instead of resuming twice.
+     *
      * @return array{id: string, status: 'queued', remaining: int}
      */
-    public function continueSending(string $id): array
+    public function continueSending(string $id, array $options = []): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/continue');
+        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/continue', null, $options);
     }
 
     /**
@@ -327,6 +336,26 @@ class Campaigns extends Resource
         return $this->client->request(
             'DELETE',
             '/campaigns/' . Client::e($id) . '/followups/' . Client::e($followupId)
+        );
+    }
+
+    /**
+     * Send a 'failed' follow-up again, once its 'failure_reason' is fixed, to
+     * the recipients it has not reached (nobody gets it twice). Works for
+     * inline and managed follow-ups; write + send scope. A 409
+     * validation_error when it is not failed, nothing is left, or the campaign
+     * can no longer send follow-ups; 422 when the From domain is not verified
+     * or it needs opens with open tracking off. Takes no idempotency key:
+     * after a timeout, check get() before calling again.
+     * POST /campaigns/:id/followups/:followupId/retry
+     *
+     * @return array{object: 'campaign_followup', id: string, status: string}
+     */
+    public function retryFollowup(string $id, string $followupId): array
+    {
+        return $this->client->request(
+            'POST',
+            '/campaigns/' . Client::e($id) . '/followups/' . Client::e($followupId) . '/retry'
         );
     }
 

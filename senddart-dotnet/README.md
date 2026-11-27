@@ -396,7 +396,9 @@ var campaign = await senddart.CampaignCreateWithIdempotencyKeyAsync(new Campaign
 }, "spring-launch-1"); // optional key: a retried create cannot create or send a second campaign (CampaignCreateAsync has none)
 await senddart.CampaignSendAsync(campaign.Id);                  // or scheduledAt: "2026-08-01T09:00:00Z"
 // A manual batch: only the next 500 recipients not mailed yet (1–100000; repeat for the next batch).
-CampaignSendResult batch = await senddart.CampaignSendDetailedAsync(campaign.Id, new CampaignSendOptions { RecipientLimit = 500 });
+// The key is optional: with it, a retry replays the first answer instead of sending the NEXT batch.
+CampaignSendResult batch = await senddart.CampaignSendWithIdempotencyKeyAsync(campaign.Id,
+    new CampaignSendOptions { RecipientLimit = 500 }, "spring-launch-batch-3");
 // batch.Status ("queued" | "scheduled"), batch.ScheduledAt, batch.Recipients, batch.BatchId, batch.SelectedCount
 await senddart.CampaignRetrieveStatsAsync(campaign.Id);
 await senddart.CampaignRetrieveEngagementAsync(campaign.Id);    // who opened/clicked/replied
@@ -404,7 +406,7 @@ await senddart.CampaignTestAsync(campaign.Id, "me@example.com"); // "[Test] " su
 await senddart.CampaignDuplicateAsync(campaign.Id);             // new draft copy
 await senddart.CampaignSaveAsTemplateAsync(campaign.Id);        // new draft template
 await senddart.CampaignUpdateAsync(campaign.Id, new CampaignUpdateOptions { Name = "Renamed" }); // rename: any status
-await senddart.CampaignContinueSendingAsync(campaign.Id);       // resume a system-paused send
+await senddart.CampaignContinueSendingWithIdempotencyKeyAsync(campaign.Id, "spring-continue-1"); // resume a system-paused send (key optional)
 await senddart.CampaignRetrieveBatchesAsync(campaign.Id);       // batches + remaining recipients
 
 // Remove hard-bounced contacts: review, then confirm with the version you saw
@@ -511,8 +513,9 @@ await senddart.EventSendAsync(new EventSendOptions
     Domain = "yourdomain.com",
     Email = "user@example.com",
     Data = new() { ["plan"] = "pro" },
-}); // .RunLimitReached: the plan's automation-run limit kept the contact out of a NEW
-    // enrolment (the event is still recorded; this used to be a 429)
+}, idempotencyKey: "signup-user-1"); // optional: a retry cannot record (and enroll) it twice
+// .RunLimitReached: the plan's automation-run limit kept the contact out of a NEW
+// enrolment (the event is still recorded; this used to be a 429)
 
 // Inspect execution (optionally filtered by run status)
 var runs = await senddart.AutomationListRunsAsync(automation.Id, new AutomationRunListOptions
@@ -658,7 +661,8 @@ await senddart.InboxThreadUpdateAsync(inbox.Id, threadId, new InboxThreadUpdateO
     Folder = "archive", Read = true, Assignee = Patch.Clear<string>(),   // unassign
 });
 await senddart.InboxThreadAddLabelsAsync(inbox.Id, threadId, new InboxThreadAddLabelsOptions { Labels = new[] { labelId } });
-var emails = await senddart.InboxThreadListEmailsAsync(inbox.Id, threadId);
+// Oldest first, up to 100 a page; while emails.HasMore, pass After = the last email's Id.
+var emails = await senddart.InboxThreadListEmailsAsync(inbox.Id, threadId, new PaginationOptions { Limit = 100 });
 await senddart.InboxThreadReplyAsync(inbox.Id, threadId, emails.Data[^1].Id,
     new InboxThreadReplyOptions { TextBody = "Thanks!" }, idempotencyKey: "reply-123");
 await senddart.InboxThreadForwardAsync(inbox.Id, threadId, emails.Data[^1].Id,
@@ -763,13 +767,17 @@ await senddart.EmailSendAsync(message, idempotencyKey: "order-123");
   `EmailBatchSendAsync`, `ReceivedEmailReplyWithIdempotencyKeyAsync` /
   `ReceivedEmailForwardWithIdempotencyKeyAsync`, `CampaignTestAsync` and the inbox
   sends (`InboxThreadReplyAsync`, `InboxThreadForwardAsync`, `InboxDraftSendAsync`)
-  — **and so do campaign create and follow-up create**
+  — **and so do the campaign calls and event send**
   (`CampaignCreateWithIdempotencyKeyAsync`,
-  `CampaignCreateFollowupWithIdempotencyKeyAsync`): a retried create with the
-  same key cannot create or send a second campaign or follow-up. The
-  `idempotencyKey` parameter on `EventSendAsync` / `EventCreateAsync` is sent but
-  ignored by the API — retrying those creates a second record. De-duplicate on
-  your side instead.
+  `CampaignCreateFollowupWithIdempotencyKeyAsync`,
+  `CampaignSendWithIdempotencyKeyAsync`,
+  `CampaignContinueSendingWithIdempotencyKeyAsync`, `EventSendAsync`): a
+  retried call with the same key cannot create or send a second campaign,
+  follow-up, batch or event. The `idempotencyKey` parameter on
+  `EventCreateAsync` is sent but ignored by the API — retrying it creates a
+  second record. De-duplicate on your side instead.
+- With a key, these calls are also retried automatically after a generic 503;
+  without one they are not.
 
 ## Documentation
 
@@ -782,10 +790,11 @@ MIT
 ## Recovery and tracking contracts
 
 Use a stable, unique operation key for each intended send, batch, reply,
-forward, campaign test send, inbox reply/forward/draft send, or campaign /
-follow-up create. Keep the same key and payload when recovering that operation.
-These are the supported idempotent endpoints; events do not implement this
-header. Existing calls without options still work.
+forward, campaign test send, inbox reply/forward/draft send, campaign /
+follow-up create, campaign send or continue, or event send. Keep the same key
+and payload when recovering that operation. These are the supported idempotent
+endpoints; event create does not implement this header. Existing calls without
+options still work.
 
 ```csharp
 await senddart.ReceivedEmailReplyWithIdempotencyKeyAsync(id, reply, "reply-operation-1");

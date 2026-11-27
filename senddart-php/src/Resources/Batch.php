@@ -42,6 +42,6 @@ class Batch extends Resource
      */
     public function send(array $payloads, array $options = []): array
     {
-        return $this->client->request('POST', '/emails/batch', $payloads, $options);
+        return $this->client->request('POST', '/emails/batch', self::batchObjects($payloads), $options);
     }
 }

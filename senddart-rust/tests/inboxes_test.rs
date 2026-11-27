@@ -6,9 +6,10 @@ mod common;
 use common::{assert_line, body_of, client, stub};
 use senddart::{
     AddInboxThreadLabelsOptions, CreateInboxLabelOptions, CreateInboxOptions,
-    ForwardInboxThreadEmailOptions, InboxAgentTone, ListInboxThreadsParams, ListInboxesParams,
-    ReplyInboxThreadEmailOptions, SearchInboxThreadsParams, SetInboxThreadLabelsOptions,
-    UpdateInboxAgentOptions, UpdateInboxLabelOptions, UpdateInboxOptions, UpdateInboxThreadOptions,
+    ForwardInboxThreadEmailOptions, InboxAgentTone, ListInboxThreadEmailsParams,
+    ListInboxThreadsParams, ListInboxesParams, ReplyInboxThreadEmailOptions,
+    SearchInboxThreadsParams, SetInboxThreadLabelsOptions, UpdateInboxAgentOptions,
+    UpdateInboxLabelOptions, UpdateInboxOptions, UpdateInboxThreadOptions,
 };
 use serde_json::json;
 
@@ -338,6 +339,65 @@ async fn thread_emails_decode() {
         .inboxes
         .threads
         .list_emails("inb_1", "thr_1")
+        .await
+        .unwrap();
+    assert_line(
+        &h.join().unwrap(),
+        "GET /inboxes/inb_1/threads/thr_1/emails",
+    );
+}
+
+/// `limit` and `after` go out only when set, and `has_more` says whether
+/// another page of the conversation follows.
+#[tokio::test]
+async fn thread_emails_page_with_limit_and_after() {
+    let (url, h) = stub(
+        200,
+        r#"{"object":"list","has_more":true,"data":[{"object":"inbox_email","id":"msg_2","inbox_id":"inb_1","thread_id":"thr_1","direction":"out","source_id":"em_2","stored":true,"from":"support@yourdomain.com","from_name":null,"reply_to":null,"to":["jane@example.com"],"cc":[],"bcc":[],"subject":"Re: Invoice","html":null,"text":"Hi","message_id":null,"flagged":false,"status":"delivered","error":null,"attachments":[],"created_at":"2026-11-20T00:00:00.000Z"}]}"#,
+        "",
+    );
+    let page = client(url)
+        .inboxes
+        .threads
+        .list_emails_with_params(
+            "inb_1",
+            "thr_1",
+            Some(
+                ListInboxThreadEmailsParams::new()
+                    .with_limit(1)
+                    .with_after("msg_1"),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.data[0].id, "msg_2");
+    assert_line(
+        &h.join().unwrap(),
+        "GET /inboxes/inb_1/threads/thr_1/emails?limit=1&after=msg_1",
+    );
+
+    let (url, h) = stub(200, r#"{"object":"list","has_more":false,"data":[]}"#, "");
+    client(url)
+        .inboxes
+        .threads
+        .list_emails_with_params(
+            "inb_1",
+            "thr_1",
+            Some(ListInboxThreadEmailsParams::new().with_limit(50)),
+        )
+        .await
+        .unwrap();
+    assert_line(
+        &h.join().unwrap(),
+        "GET /inboxes/inb_1/threads/thr_1/emails?limit=50",
+    );
+
+    let (url, h) = stub(200, r#"{"object":"list","has_more":false,"data":[]}"#, "");
+    client(url)
+        .inboxes
+        .threads
+        .list_emails_with_params("inb_1", "thr_1", None)
         .await
         .unwrap();
     assert_line(

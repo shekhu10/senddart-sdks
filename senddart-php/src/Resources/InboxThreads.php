@@ -90,10 +90,17 @@ class InboxThreads extends Resource
         return $this->client->request('DELETE', $this->threadPath($inboxId, $threadId) . '/labels/' . Client::e($labelId));
     }
 
-    /** Every message of the conversation, oldest first (not paginated). GET …/threads/:threadId/emails */
-    public function listEmails(string $inboxId, string $threadId): array
+    /**
+     * The conversation's messages, oldest first, as ['object' => 'list',
+     * 'has_more' => bool, 'data' => [...]]. GET …/threads/:threadId/emails
+     *
+     * @param array $params 'limit' (1-100, default 100) and 'after' (the last
+     *                      email 'id' of the previous page); call again while
+     *                      'has_more' is true.
+     */
+    public function listEmails(string $inboxId, string $threadId, array $params = []): array
     {
-        return $this->client->request('GET', $this->threadPath($inboxId, $threadId) . '/emails');
+        return $this->client->request('GET', $this->threadPath($inboxId, $threadId) . '/emails' . $this->listQuery($params, ['limit', 'after']));
     }
 
     /** One message of the conversation ('inbox_email'). GET …/threads/:threadId/emails/:emailId */

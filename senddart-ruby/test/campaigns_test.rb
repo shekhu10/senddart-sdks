@@ -175,6 +175,32 @@ class CampaignsTest < Minitest::Test
     assert_equal 420, out["remaining"]
   end
 
+  # POST /campaigns/:id/send, /campaigns/:id/continue and /events/send honour
+  # Idempotency-Key the same way: optional, either spelling, never invented.
+  def test_send_continue_and_event_send_take_an_optional_idempotency_key
+    SendDart::Campaigns.send("camp_1", { recipient_limit: 500 }, { idempotency_key: "camp_1-batch-3" })
+    assert_request :post, "/campaigns/camp_1/send"
+    assert_equal "camp_1-batch-3", last_request["Idempotency-Key"]
+    assert_equal({ "recipient_limit" => 500 }, last_body)
+
+    SendDart::Campaigns.continue_sending("camp_1", { idempotencyKey: "camp_1-continue-1" })
+    assert_request :post, "/campaigns/camp_1/continue"
+    assert_equal "camp_1-continue-1", last_request["Idempotency-Key"]
+
+    SendDart::Events.send({ event: "signup.completed", domain: "yourdomain.com", email: "a@b.com" },
+                          { idempotency_key: "evt-1" })
+    assert_request :post, "/events/send"
+    assert_equal "evt-1", last_request["Idempotency-Key"]
+    refute last_body.key?("idempotency_key")
+
+    SendDart::Campaigns.send("camp_1")
+    assert_nil last_request["Idempotency-Key"]
+    SendDart::Campaigns.continue_sending("camp_1")
+    assert_nil last_request["Idempotency-Key"]
+    SendDart::Events.send({ event: "signup.completed", domain: "yourdomain.com", email: "a@b.com" })
+    assert_nil last_request["Idempotency-Key"]
+  end
+
   def test_continue_sending_surfaces_the_409
     stub_response!(409, { "statusCode" => 409, "name" => "validation_error", "message" => "Campaign is not paused." })
     err = assert_raises(SendDart::Error) { SendDart::Campaigns.continue_sending("camp_1") }
@@ -241,6 +267,11 @@ class CampaignsTest < Minitest::Test
     canceled = SendDart::Campaigns.delete_followup("camp_1", "fu_1")
     assert_request :delete, "/campaigns/camp_1/followups/fu_1"
     assert_equal true, canceled["canceled"]
+
+    stub_response!(200, { "object" => "campaign_followup", "id" => "fu_1", "status" => "active" })
+    retried = SendDart::Campaigns.retry_followup("camp_1", "fu/1")
+    assert_request :post, "/campaigns/camp_1/followups/fu%2F1/retry"
+    assert_equal "active", retried["status"]
   end
 
   def test_followup_ids_are_escaped

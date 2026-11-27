@@ -7,7 +7,8 @@ mod common;
 use common::{assert_line, body_of, client, stub};
 use senddart::{
     CampaignFollowupOptions, CreateCampaignOptions, CreateDomainOptions, ListTemplatesParams,
-    ManagedFollowupCondition, PaginationParams, SendCampaignOptions, SendDart, UpdateDomainOptions,
+    ManagedFollowupCondition, PaginationParams, SendCampaignOptions, SendDart, SendEventOptions,
+    UpdateDomainOptions,
 };
 
 /// `recipient_limit` is sent only when set, and `send_detailed` reads every
@@ -108,6 +109,103 @@ async fn campaign_and_followup_create_take_an_idempotency_key() {
         .create_followup("cmp_1", followup())
         .await
         .unwrap();
+    assert!(!h.join().unwrap().to_lowercase().contains("idempotency-key"));
+}
+
+/// Campaign send (both forms), campaign continue and event send carry an
+/// optional `Idempotency-Key`, the way campaign create does; the plain
+/// methods send none.
+#[tokio::test]
+async fn campaign_send_continue_and_event_send_take_an_idempotency_key() {
+    let keyed = |req: &str, key: &str| {
+        assert!(
+            req.to_lowercase()
+                .contains(&format!("idempotency-key: {key}")),
+            "got: {req}"
+        );
+    };
+    let event =
+        || SendEventOptions::new("signup.completed", "yourdomain.com").with_email("a@x.com");
+
+    let (url, h) = stub(200, r#"{"id":"cmp_1"}"#, "");
+    let sent = client(url)
+        .campaigns
+        .send_with_idempotency_key(
+            "cmp_1",
+            SendCampaignOptions::new().with_recipient_limit(500),
+            "send-1",
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.id, "cmp_1");
+    let req = h.join().unwrap();
+    assert_line(&req, "POST /campaigns/cmp_1/send");
+    keyed(&req, "send-1");
+    assert_eq!(body_of(&req)["recipient_limit"], 500);
+
+    let (url, h) = stub(200, r#"{"id":"cmp_1","status":"queued"}"#, "");
+    let detailed = client(url)
+        .campaigns
+        .send_detailed_with_idempotency_key("cmp_1", SendCampaignOptions::new(), "send-2")
+        .await
+        .unwrap();
+    assert_eq!(detailed.status.as_deref(), Some("queued"));
+    let req = h.join().unwrap();
+    assert_line(&req, "POST /campaigns/cmp_1/send");
+    keyed(&req, "send-2");
+
+    let (url, h) = stub(
+        200,
+        r#"{"object":"campaign","id":"cmp_1","status":"queued"}"#,
+        "",
+    );
+    client(url)
+        .campaigns
+        .continue_sending_with_idempotency_key("cmp_1", "continue-1")
+        .await
+        .unwrap();
+    let req = h.join().unwrap();
+    assert_line(&req, "POST /campaigns/cmp_1/continue");
+    keyed(&req, "continue-1");
+
+    let (url, h) = stub(200, r#"{"object":"event","id":"ev_1"}"#, "");
+    client(url)
+        .events
+        .send_with_idempotency_key(event(), "event-1")
+        .await
+        .unwrap();
+    let req = h.join().unwrap();
+    assert_line(&req, "POST /events/send");
+    keyed(&req, "event-1");
+
+    // Without a key nothing is invented.
+    let (url, h) = stub(200, r#"{"id":"cmp_1"}"#, "");
+    client(url)
+        .campaigns
+        .send_with_options("cmp_1", SendCampaignOptions::new())
+        .await
+        .unwrap();
+    assert!(!h.join().unwrap().to_lowercase().contains("idempotency-key"));
+    let (url, h) = stub(200, r#"{"id":"cmp_1"}"#, "");
+    client(url)
+        .campaigns
+        .send_detailed("cmp_1", SendCampaignOptions::new())
+        .await
+        .unwrap();
+    assert!(!h.join().unwrap().to_lowercase().contains("idempotency-key"));
+    let (url, h) = stub(
+        200,
+        r#"{"object":"campaign","id":"cmp_1","status":"queued"}"#,
+        "",
+    );
+    client(url)
+        .campaigns
+        .continue_sending("cmp_1")
+        .await
+        .unwrap();
+    assert!(!h.join().unwrap().to_lowercase().contains("idempotency-key"));
+    let (url, h) = stub(200, r#"{"object":"event","id":"ev_1"}"#, "");
+    client(url).events.send(event()).await.unwrap();
     assert!(!h.join().unwrap().to_lowercase().contains("idempotency-key"));
 }
 

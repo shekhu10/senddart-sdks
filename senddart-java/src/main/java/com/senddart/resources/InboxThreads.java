@@ -1,5 +1,6 @@
 package com.senddart.resources;
 
+import com.senddart.ListParams;
 import com.senddart.SendDartResponse;
 import com.senddart.http.ApiClient;
 import com.senddart.http.Query;
@@ -90,9 +91,19 @@ public final class InboxThreads extends Resource {
         return api.request("DELETE", thread(inboxId, threadId) + "/labels/" + enc(labelId));
     }
 
-    /** Every message of the conversation, oldest first (not paged). {@code GET /inboxes/:id/threads/:threadId/emails} */
+    /** The first page (up to 100) of the conversation's messages, oldest first. {@code GET /inboxes/:id/threads/:threadId/emails} */
     public SendDartResponse listEmails(String inboxId, String threadId) {
-        return api.request("GET", thread(inboxId, threadId) + "/emails");
+        return listEmails(inboxId, threadId, null);
+    }
+
+    /**
+     * One page of the conversation's messages, oldest first: {@code limit} 1–100
+     * (default 100). While {@code has_more} is true, call again with
+     * {@code after} = the last email's {@code id}. Pages forward only; a
+     * {@code before} is refused. {@code GET /inboxes/:id/threads/:threadId/emails}
+     */
+    public SendDartResponse listEmails(String inboxId, String threadId, ListParams params) {
+        return api.request("GET", thread(inboxId, threadId) + "/emails" + paginate(params));
     }
 
     /** One message of the conversation. {@code GET /inboxes/:id/threads/:threadId/emails/:emailId} */

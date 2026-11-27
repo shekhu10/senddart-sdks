@@ -370,11 +370,13 @@ senddart.campaigns().create(CreateCampaignRequest.builder()
         .build());
 senddart.campaigns().send(id);                        // now
 senddart.campaigns().send(id, "2026-08-05T11:00:00Z"); // scheduled (max 30 days out)
+senddart.campaigns().send(id, null, null, "launch-send-1"); // now, with an Idempotency-Key
 // A manual batch: only the next 500 recipients not attempted yet. The answer has
 // id, batch_id, selected_count, status, scheduled_at and recipients. Repeat for
-// the next batch once it finished — after a timeout, read batches(id) first: a
-// repeated call sends the NEXT batch.
-SendDartResponse sent = senddart.campaigns().sendBatch(id, 500);
+// the next batch once it finished. Without a key, read batches(id) after a
+// timeout first: a repeated call sends the NEXT batch. With one, a retry
+// replays the first answer.
+SendDartResponse sent = senddart.campaigns().sendBatch(id, 500, null, null, "batch-3");
 sent.getString("batch_id"); sent.getInt("selected_count");
 senddart.campaigns().stats(id);
 senddart.campaigns().engagement(id); // who opened / clicked / replied
@@ -391,8 +393,8 @@ senddart.campaigns().saveAsTemplate(id);  // new draft template -> { object, id,
 senddart.campaigns().test(id, List.of("me@yourdomain.com"));        // "[Test] " subject,
 senddart.campaigns().test(id, "a@yourdomain.com, b@yourdomain.com", // 1-5 addresses;
         "test-op-1");                     // optional Idempotency-Key
-senddart.campaigns().continueSending(id); // resume a server-paused campaign
-                                          // (`continue` is a Java keyword)
+senddart.campaigns().continueSending(id, "continue-1"); // resume a server-paused campaign
+                                          // (`continue` is a Java keyword); key optional
 senddart.campaigns().batches(id);         // daily-batch progress (not a paged list)
 
 // Clean bounced contacts out of the audience: review, then remove that exact set.
@@ -506,7 +508,7 @@ senddart.events().send(SendEventRequest.builder()
         .domain("yourdomain.com")        // REQUIRED
         .email("delivered@test.senddart.com")
         .payload("plan", "pro")
-        .build());
+        .build(), "signup-jane-1");      // optional Idempotency-Key
 // The plan's run limit no longer refuses the event (no 429): it is recorded,
 // and `run_limit_reached` says it kept the contact out of an automation.
 
@@ -526,8 +528,9 @@ senddart.automations().updateStep(automationId, stepId, UpdateAutomationStepRequ
         .type("delay").config("duration", "3 days").build());
 ```
 
-`events().send(...)` does **not** honour `Idempotency-Key` — a retry ingests a
-second event and can enroll the contact twice. Dedupe before you call.
+`events().send(request, key)` honours `Idempotency-Key`: a retry with the same
+key and body replays the first answer instead of recording a second event that
+can enroll the contact twice. Without a key, dedupe before you call.
 
 ### Webhooks
 
@@ -625,7 +628,9 @@ senddart.inboxes().threads().update(inboxId, threadId, UpdateInboxThreadRequest.
         .folder("archive").read(true).build());
 senddart.inboxes().threads().addLabels(inboxId, threadId,
         AddInboxThreadLabelsRequest.builder().labels(labelId).build());
-senddart.inboxes().threads().listEmails(inboxId, threadId);
+// Messages oldest first, up to 100 a page; while has_more, page on with
+// .after(the last email's id)
+senddart.inboxes().threads().listEmails(inboxId, threadId, ListParams.builder().limit(100).build());
 
 // Answer from the inbox address (full-access key; Idempotency-Key honoured)
 senddart.inboxes().threads().reply(inboxId, threadId, emailId,
@@ -749,15 +754,20 @@ allows 20 requests/60s per account.
 
 `POST /emails`, `POST /emails/batch`, received-email reply/forward, the
 inbox sends (`inboxes().threads().reply/forward`, `inboxes().drafts().send`),
-campaign test sends, and campaign create and follow-up create read
-`Idempotency-Key`. Pass one to make a retry replay the first response instead
-of sending (or creating) twice:
+campaign test sends, campaign create, follow-up create, send (`send`,
+`sendBatch`) and continue (`continueSending`), and event send
+(`events().send`) read `Idempotency-Key`. Pass one to make a retry replay the
+first response instead of sending (or creating) twice; with one, the default
+transport also retries a generic 503 on these calls:
 
 ```java
 senddart.emails().send(request, "order-123");
 senddart.batch().sendEmails(requests, "digest-2026-08-08");
 senddart.campaigns().create(campaignRequest, "launch-2026-08");    // incl. send(true)
 senddart.campaigns().createFollowup(id, followupRequest, "fu-1");
+senddart.campaigns().sendBatch(id, 500, null, null, "batch-3");
+senddart.campaigns().continueSending(id, "continue-1");
+senddart.events().send(eventRequest, "signup-jane-1");
 ```
 
 - The key must be **1–255 characters**, measured after the server trims it —
@@ -768,8 +778,8 @@ senddart.campaigns().createFollowup(id, followupRequest, "fu-1");
   `409 invalid_idempotent_request`, and reusing it while the first call is
   still in flight is `409 concurrent_idempotent_requests`.
 - Every other endpoint ignores the header, so a retry there creates a second
-  resource. `events().send(request, key)` and `events().create(request, key)`
-  are deprecated for exactly that reason — dedupe those on your side.
+  resource. `events().create(request, key)` is deprecated for exactly that
+  reason — dedupe it on your side.
 
 ## Building from source
 
@@ -797,9 +807,10 @@ MIT
 ## Recovery and tracking contracts
 
 Use a stable, unique operation key for each intended send, batch, reply, or
-forward. Keep the same key and payload when recovering that operation. These
-are the supported idempotent send endpoints; events do not implement this
-header. Existing calls without options still work.
+forward. Keep the same key and payload when recovering that operation. The
+calls listed under **Idempotency** are the supported idempotent endpoints;
+`events().send` is one of them, `events().create` is not. Existing calls
+without options still work.
 
 ```java
 senddart.emails().receiving().reply(id, reply, "reply-operation-1");

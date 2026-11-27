@@ -196,7 +196,15 @@ func (s *CampaignsService) ContinueSending(id string) (*CampaignContinueResult, 
 // ContinueSendingWithContext resumes a paused campaign.
 // POST /campaigns/:id/continue
 func (s *CampaignsService) ContinueSendingWithContext(ctx context.Context, id string) (*CampaignContinueResult, error) {
-	return request[CampaignContinueResult](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/continue", nil, nil)
+	return s.ContinueSendingWithOptions(ctx, id, nil)
+}
+
+// ContinueSendingWithOptions resumes a paused campaign with per-request
+// options: an IdempotencyKey (1-255 characters) makes a repeat with the same
+// key return the first answer instead of resuming again.
+// POST /campaigns/:id/continue
+func (s *CampaignsService) ContinueSendingWithOptions(ctx context.Context, id string, opts *RequestOptions) (*CampaignContinueResult, error) {
+	return request[CampaignContinueResult](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/continue", nil, opts)
 }
 
 // BouncedContacts lists the campaign's bounced recipients still in its
@@ -299,4 +307,32 @@ func (s *CampaignsService) RemoveFollowup(id, followupId string) (*CampaignFollo
 // DELETE /campaigns/:id/followups/:followupId
 func (s *CampaignsService) RemoveFollowupWithContext(ctx context.Context, id, followupId string) (*CampaignFollowupCanceled, error) {
 	return request[CampaignFollowupCanceled](ctx, s.client, http.MethodDelete, "/campaigns/"+esc(id)+"/followups/"+esc(followupId), nil, nil)
+}
+
+// CampaignFollowupRetried is the result of Campaigns.RetryFollowup.
+type CampaignFollowupRetried struct {
+	// Object is "campaign_followup".
+	Object string `json:"object"`
+	Id     string `json:"id"`
+	// Status is the follow-up's new status: "scheduled", or "active" for an
+	// automatic one.
+	Status string `json:"status"`
+}
+
+// RetryFollowup sends a "failed" follow-up again, once the cause of its failure is
+// fixed, to the recipients it has not reached (nobody gets it twice). Works
+// for inline and managed follow-ups; write + send scope. A 409
+// validation_error when it is not failed, nothing is left, or the campaign
+// can no longer send follow-ups; 422 when the From domain is not verified or
+// it needs opens with open tracking off. It takes no idempotency key: after a
+// timeout, check Get before calling again.
+// POST /campaigns/:id/followups/:followupId/retry
+func (s *CampaignsService) RetryFollowup(id, followupId string) (*CampaignFollowupRetried, error) {
+	return s.RetryFollowupWithContext(context.Background(), id, followupId)
+}
+
+// RetryFollowupWithContext sends a failed follow-up again.
+// POST /campaigns/:id/followups/:followupId/retry
+func (s *CampaignsService) RetryFollowupWithContext(ctx context.Context, id, followupId string) (*CampaignFollowupRetried, error) {
+	return request[CampaignFollowupRetried](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/followups/"+esc(followupId)+"/retry", nil, nil)
 }

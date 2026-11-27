@@ -175,11 +175,15 @@ public final class WebhooksTest {
                 "{\"event\":\"signup.completed\",\"domain\":\"yourdomain.com\","
                         + "\"email\":\"user@example.com\",\"payload\":{\"plan\":\"pro\"}}",
                 t.lastBody);
-        // The plain send must NOT set Idempotency-Key: /events/send ignores the
-        // header, so advertising it would imply a dedupe the API never does.
+        // The plain send sets no Idempotency-Key — a key is never invented.
         mb.events().send(SendEventRequest.builder()
                 .name("signup.completed").domain("yourdomain.com").contactId("c_1").build());
         Check.isNull("event send sends no Idempotency-Key", t.lastHeaders.get("Idempotency-Key"));
+        // /events/send honours a key the caller passes: a retry replays the first answer.
+        mb.events().send(SendEventRequest.builder()
+                .name("signup.completed").domain("yourdomain.com").contactId("c_1").build(), "evt-op-1");
+        Check.eq("keyed event send url", "https://api.test/events/send", t.lastUrl);
+        Check.eq("event send Idempotency-Key", "evt-op-1", t.lastHeaders.get("Idempotency-Key"));
     }
 
     public static void main(String[] args) throws Exception {

@@ -332,3 +332,48 @@ check_same('emails.send: filtered `to` sent as a JSON array',
     $t->last()['body']);
 $mb->campaigns->test('cmp_1', ['to' => [1 => 'me@yourdomain.com']]);
 check_same('campaigns.test: filtered `to` sent as a JSON array', '{"to":["me@yourdomain.com"]}', $t->last()['body']);
+
+// ---- emails: an empty headers / variables map is a JSON object, not [] ----
+[$mb, $t] = make_client();
+$mb->emails->send(['from' => 'a@yourdomain.com', 'to' => 'x@example.com', 'subject' => 's', 'html' => 'h', 'headers' => []]);
+check_same('emails.send: empty headers sent as {}',
+    '{"from":"a@yourdomain.com","to":"x@example.com","subject":"s","html":"h","headers":{}}', $t->last()['body']);
+$mb->emails->send(['from' => 'a@yourdomain.com', 'to' => 'x@example.com', 'template_id' => 'tpl_1', 'variables' => []]);
+check_same('emails.send: empty variables sent as {}',
+    '{"from":"a@yourdomain.com","to":"x@example.com","template_id":"tpl_1","variables":{}}', $t->last()['body']);
+$mb->emails->send(['from' => 'a@yourdomain.com', 'to' => 'x@example.com', 'template' => ['id' => 'tpl_1', 'variables' => []]]);
+check_same('emails.send: empty template.variables sent as {}',
+    '{"from":"a@yourdomain.com","to":"x@example.com","template":{"id":"tpl_1","variables":{}}}', $t->last()['body']);
+$mb->emails->send(['from' => 'a@yourdomain.com', 'to' => 'x@example.com', 'template' => ['id' => 'tpl_1', 'variables' => ['name' => 'Ada']],
+    'headers' => ['X-Ref' => '1']]);
+check_same('emails.send: non-empty maps unchanged',
+    '{"from":"a@yourdomain.com","to":"x@example.com","template":{"id":"tpl_1","variables":{"name":"Ada"}},"headers":{"X-Ref":"1"}}',
+    $t->last()['body']);
+$mb->batch->send([['from' => 'a@yourdomain.com', 'to' => 'x@example.com', 'subject' => 's', 'html' => 'h', 'headers' => []],
+    ['from' => 'a@yourdomain.com', 'to' => 'y@example.com', 'template' => ['id' => 'tpl_1', 'variables' => []], 'variables' => []]]);
+check_same('batch.send: empty headers / variables in items sent as {}',
+    '[{"from":"a@yourdomain.com","to":"x@example.com","subject":"s","html":"h","headers":{}},'
+    . '{"from":"a@yourdomain.com","to":"y@example.com","template":{"id":"tpl_1","variables":{}},"variables":{}}]',
+    $t->last()['body']);
+$mb->emails->batch([['from' => 'a@yourdomain.com', 'to' => 'x@example.com', 'headers' => []]]);
+check_same('emails.batch: empty headers in an item sent as {}', '[{"from":"a@yourdomain.com","to":"x@example.com","headers":{}}]', $t->last()['body']);
+
+// ---- campaign send / continue and event send take an optional idempotency key ----
+[$mb, $t] = make_client();
+$mb->campaigns->send('cmp_1', ['recipient_limit' => 500], ['idempotencyKey' => 'cmp_1-batch-3']);
+check_same('campaigns.send: path with key', '/campaigns/cmp_1/send', $t->lastPath());
+check('campaigns.send: key header', in_array('Idempotency-Key: cmp_1-batch-3', $t->last()['headers'], true));
+check_same('campaigns.send: body unchanged by the key', '{"recipient_limit":500}', $t->last()['body']);
+$mb->campaigns->continueSending('cmp_1', ['idempotency_key' => 'cmp_1-continue-1']);
+check_same('campaigns.continueSending: path with key', '/campaigns/cmp_1/continue', $t->lastPath());
+check('campaigns.continueSending: key header (snake_case spelling)', in_array('Idempotency-Key: cmp_1-continue-1', $t->last()['headers'], true));
+check_same('campaigns.continueSending: still no body', null, $t->last()['body']);
+$mb->events->send(['event' => 'signup.completed', 'domain' => 'yourdomain.com', 'email' => 'u@example.com'], ['idempotencyKey' => 'evt-1']);
+check('events.send: key header', in_array('Idempotency-Key: evt-1', $t->last()['headers'], true));
+$noKey = static fn (array $headers): bool => array_filter($headers, static fn ($h) => str_starts_with($h, 'Idempotency-Key:')) === [];
+$mb->campaigns->send('cmp_1');
+check('campaigns.send: no key invented', $noKey($t->last()['headers']));
+$mb->campaigns->continueSending('cmp_1');
+check('campaigns.continueSending: no key invented', $noKey($t->last()['headers']));
+$mb->events->send(['event' => 'signup.completed', 'domain' => 'yourdomain.com', 'email' => 'u@example.com']);
+check('events.send: no key invented', $noKey($t->last()['headers']));

@@ -231,4 +231,20 @@ async fn campaign_followup_create_get_update_remove() {
         &h.join().unwrap(),
         "DELETE /campaigns/cmp_1/followups/cfu_1",
     );
+
+    let (url, h) = stub(
+        200,
+        r#"{"object":"campaign_followup","id":"cfu_1","status":"scheduled"}"#,
+        "",
+    );
+    let retried = client(url)
+        .campaigns
+        .retry_followup("cmp_1", "cfu/1")
+        .await
+        .unwrap();
+    assert_eq!(retried.status, "scheduled");
+    assert_line(
+        &h.join().unwrap(),
+        "POST /campaigns/cmp_1/followups/cfu%2F1/retry",
+    );
 }

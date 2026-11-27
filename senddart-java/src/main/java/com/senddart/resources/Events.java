@@ -11,10 +11,10 @@ import com.senddart.requests.UpdateEventRequest;
  * Custom automation events — {@code senddart.events()}. Sending an event
  * REQUIRES a {@code domain} (only that domain's automations trigger).
  *
- * <p>None of these routes honour {@code Idempotency-Key} (see
- * {@code SendDart.IDEMPOTENCY_KEY_MAX_LENGTH} for the routes that do). A retried event send
- * ingests a second event and can enroll the contact twice, so dedupe on your
- * side before calling.
+ * <p>Only {@code POST /events/send} honours {@code Idempotency-Key} (see
+ * {@code SendDart.IDEMPOTENCY_KEY_MAX_LENGTH}): send it with
+ * {@link #send(SendEventRequest, String)} so a retry replays the first answer
+ * instead of ingesting a second event that can enroll the contact twice.
  */
 public final class Events extends Resource {
     public Events(ApiClient api) { super(api); }
@@ -31,12 +31,10 @@ public final class Events extends Resource {
     }
 
     /**
-     * @deprecated {@code POST /events/send} does not read {@code Idempotency-Key}
-     *     — the header is accepted but ignored, so a retry ingests a second
-     *     event instead of replaying the first response. Use
-     *     {@link #send(SendEventRequest)} and dedupe client-side.
+     * {@link #send(SendEventRequest)} with an {@code Idempotency-Key} (1–255
+     * characters): a repeat with the same key and body gets the first answer back
+     * instead of a second event. {@code null} sends no key.
      */
-    @Deprecated
     public SendDartResponse send(SendEventRequest request, String idempotencyKey) {
         return api.request("POST", "/events/send", request, idempotencyKey);
     }
@@ -47,8 +45,8 @@ public final class Events extends Resource {
     }
 
     /**
-     * @deprecated {@code POST /events} does not read {@code Idempotency-Key} —
-     *     see {@link #send(SendEventRequest, String)}. Use
+     * @deprecated {@code POST /events} does not read {@code Idempotency-Key}
+     *     (only event send does), so a retry is not de-duplicated. Use
      *     {@link #create(CreateEventRequest)}; a duplicate event name is
      *     already rejected with a {@code 422 validation_error}.
      */

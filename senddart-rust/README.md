@@ -279,9 +279,11 @@ senddart.campaigns.create(
 ).await?;
 senddart.campaigns.send(id, Some("2026-08-01T09:00:00Z")).await?;
 // A manual batch: only the next 500 recipients not sent to yet. Repeat for the
-// next batch; `batches(id)` says how many remain (read it after a timeout
-// before calling again). `send_detailed` returns the whole answer.
-let sent = senddart.campaigns.send_detailed(id, SendCampaignOptions::new().with_recipient_limit(500)).await?;
+// next batch; `batches(id)` says how many remain. With a key a retry replays
+// the first answer instead of sending the next batch. `send_detailed` returns
+// the whole answer (`send_with_idempotency_key` returns the id).
+let sent = senddart.campaigns.send_detailed_with_idempotency_key(id,
+    SendCampaignOptions::new().with_recipient_limit(500), "launch-batch-3").await?;
 println!("{:?} {:?} {:?}", sent.status, sent.batch_id, sent.selected_count);
 // Create (or create-and-send) safely under retries:
 senddart.campaigns.create_with_idempotency_key(options, "launch-2026-12").await?;
@@ -291,7 +293,7 @@ senddart.campaigns.update(id, UpdateCampaignOptions::new().with_name("Q4 launch"
 senddart.campaigns.test(id, ["me@yourdomain.com"]).await?;  // "[Test] " subject, 1–5 addresses
 senddart.campaigns.duplicate(id).await?;                    // new draft copy
 senddart.campaigns.save_as_template(id).await?;             // new draft template
-senddart.campaigns.continue_sending(id).await?;             // resume a `paused` campaign
+senddart.campaigns.continue_sending_with_idempotency_key(id, "continue-1").await?; // resume a `paused` campaign
 senddart.campaigns.batches(id).await?;                      // send batches, newest first
 let bounced = senddart.campaigns.bounced_contacts(id).await?;
 senddart.campaigns.remove_bounced_contacts(id, &bounced.version).await?; // 409 if the list changed
@@ -420,7 +422,9 @@ senddart.inboxes.threads.add_labels(&inbox.id, &th.id, AddInboxThreadLabelsOptio
 senddart.inboxes.threads.remove_label(&inbox.id, &th.id, &label.id).await?;
 senddart.inboxes.threads.remove(&inbox.id, &th.id).await?; // to Trash; again from Trash deletes it
 
-let emails = senddart.inboxes.threads.list_emails(&inbox.id, &th.id).await?; // oldest first
+// Oldest first, up to 100 a page; while `has_more`, pass `with_after(last id)`.
+let emails = senddart.inboxes.threads.list_emails_with_params(&inbox.id, &th.id,
+    Some(ListInboxThreadEmailsParams::new().with_limit(100))).await?;
 let last = emails.data.last().unwrap();
 senddart.inboxes.threads.reply_with_idempotency_key(&inbox.id, &th.id, &last.id,
     ReplyInboxThreadEmailOptions::new().with_html("<p>Thanks — we are on it.</p>"), "reply-1").await?;
@@ -486,11 +490,13 @@ senddart.automations.create_with_ai(
     AutomationAiOptions::new("Welcome new signups, then nudge non-openers after 3 days"),
 ).await?;
 
-// Fire a custom event — only yourdomain.com's automations are triggered
-senddart.events.send(
+// Fire a custom event — only yourdomain.com's automations are triggered. The
+// key makes a retry replay the first answer instead of recording it twice.
+senddart.events.send_with_idempotency_key(
     SendEventOptions::new("signup.completed", "yourdomain.com")
         .with_email("user@example.com")
         .with_payload_entry("plan", "pro"),
+    "signup-user-2026-11",
 ).await?;
 // The plan's run limit no longer refuses the event (no 429): it is recorded,
 // and `run_limit_reached` says it kept the contact out of an automation.
@@ -599,7 +605,7 @@ senddart.emails.send_with_idempotency_key(email, "order-123").await?;
 senddart.batch.send_emails_with_idempotency_key(emails, "batch-42").await?;
 ```
 
-`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends, inbox sends (`inboxes.threads.reply_with_idempotency_key` / `forward_with_idempotency_key`, `inboxes.drafts.send_with_idempotency_key`), campaign create (`campaigns.create_with_idempotency_key`) and campaign follow-up create (`campaigns.create_followup_with_idempotency_key`) implement it. Every other endpoint — including `events.send` — ignores the header, so a retry there creates a second resource; de-duplicate on your side instead. `events.send_with_idempotency_key` still exists and still sends the header, but is deprecated for exactly that reason.
+`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends, inbox sends (`inboxes.threads.reply_with_idempotency_key` / `forward_with_idempotency_key`, `inboxes.drafts.send_with_idempotency_key`), campaign create (`campaigns.create_with_idempotency_key`), campaign send (`campaigns.send_with_idempotency_key` / `send_detailed_with_idempotency_key`), campaign continue (`campaigns.continue_sending_with_idempotency_key`), campaign follow-up create (`campaigns.create_followup_with_idempotency_key`) and event send (`events.send_with_idempotency_key`) implement it. With a key, these calls are also retried after a generic `503`. Every other endpoint — including `events.create` — ignores the header, so a retry there creates a second resource; de-duplicate on your side instead.
 
 Reusing a key with a different payload is `409 invalid_idempotent_request`; reusing it while the first request is still in flight is `409 concurrent_idempotent_requests`; reusing it after the first request finished replays the stored status and body.
 
@@ -643,9 +649,10 @@ MIT
 ## Recovery and tracking contracts
 
 Use a stable, unique operation key for each intended send, batch, reply, or
-forward. Keep the same key and payload when recovering that operation. These
-are the supported idempotent send endpoints; events do not implement this
-header. Existing calls without options still work.
+forward. Keep the same key and payload when recovering that operation. The
+calls listed under **Idempotency** are the supported idempotent endpoints;
+event send is one of them, event create is not. Existing calls without options
+still work.
 
 ```rust
 senddart.emails.receiving.reply_with_idempotency_key(id, reply, "reply-operation-1").await?;

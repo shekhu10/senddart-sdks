@@ -184,6 +184,22 @@ class ContactsTest < Minitest::Test
     assert_equal 1, result["duplicate_rows"]
   end
 
+  # A sheet import carries them too, with the same meaning.
+  def test_sheet_import_result_carries_bad_rows_and_duplicate_rows
+    stub_response!(201, { "object" => "sheet_import", "imported" => 2, "segment_id" => nil,
+                          "bad_rows" => [{ "row" => 3, "reason" => "Not a valid email." }],
+                          "duplicate_rows" => 1 })
+    result = SendDart::Audiences.import_sheet("aud_1", { url: "https://docs.google.com/x" })
+    assert_equal [{ "row" => 3, "reason" => "Not a valid email." }], result["bad_rows"]
+    assert_equal 1, result["duplicate_rows"]
+
+    stub_response!(201, { "object" => "sheet_import", "imported" => 2, "segment_id" => nil, "segment_name" => nil,
+                          "segment_skipped" => { "reason" => "segment_limit_reached", "message" => "Limit reached." } })
+    result = SendDart::Audiences.import_sheet("aud_1", { url: "https://docs.google.com/x" })
+    assert_nil result["segment_id"]
+    assert_equal "segment_limit_reached", result["segment_skipped"]["reason"]
+  end
+
   def test_preview_import_posts_the_storage_key_only
     stub_response!(200, { "object" => "contact_import_preview", "file_name" => "list.csv", "valid_rows" => 9,
                           "new_contacts" => 7, "sample" => [{ "email" => "a@b.com" }], "warnings" => [] })

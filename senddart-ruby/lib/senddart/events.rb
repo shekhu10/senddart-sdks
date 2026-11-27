@@ -17,12 +17,10 @@ module SendDart
       # means the plan's automation-run limit kept the contact out of at least
       # one NEW enrolment. That is no longer a 429.
       #
-      # NOTE: `Idempotency-Key` is honoured by the sends (POST /emails,
-      # POST /emails/batch, received-email reply/forward, campaign test sends,
-      # inbox reply/forward/draft send) and by campaign / follow-up create.
-      # An `idempotency_key` passed here is still forwarded, but the server
-      # ignores it, so a retry ingests a SECOND event and can enroll the contact
-      # twice — de-duplicate on your side instead.
+      # Pass { idempotency_key: "..." } as the second argument: a retry with
+      # the same key and params gets the first answer back instead of a SECOND
+      # event that could enroll the contact twice. Without a key, a retry
+      # records the event again.
       def send(params, options = {})
         Client.require_domain!(params, "Events.send")
         Client.request(:post, "/events/send", body: params, options: options)
@@ -33,8 +31,9 @@ module SendDart
       # POST /events
       #   SendDart::Events.create({ name: "signup.completed", schema: { plan: "string" } })
       #
-      # NOTE: `options[:idempotency_key]` carries no guarantee here — see
-      # `send`. A duplicate event name is already a 422 validation_error.
+      # NOTE: `options[:idempotency_key]` is forwarded but the server ignores
+      # it here (only `send` honours one). A duplicate event name is already a
+      # 422 validation_error.
       def create(params, options = {})
         Client.request(:post, "/events", body: params, options: options)
       end

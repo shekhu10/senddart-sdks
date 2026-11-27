@@ -93,10 +93,20 @@ public final class Campaigns extends Resource {
      * {@code POST /campaigns/:id/send}
      */
     public SendDartResponse send(String id, String scheduledAt, String scheduleTimezone) {
+        return send(id, scheduledAt, scheduleTimezone, null);
+    }
+
+    /**
+     * {@link #send(String, String, String)} with an {@code Idempotency-Key} (1–255
+     * characters): a repeat with the same key and body gets the first answer back
+     * instead of a second send. Pass {@code null} for {@code scheduledAt} and
+     * {@code scheduleTimezone} to send now; {@code null} key sends no key.
+     */
+    public SendDartResponse send(String id, String scheduledAt, String scheduleTimezone, String idempotencyKey) {
         Map<String, Object> body = new LinkedHashMap<>();
         if (scheduledAt != null) body.put("scheduled_at", scheduledAt);
         if (scheduleTimezone != null) body.put("schedule_timezone", scheduleTimezone);
-        return api.request("POST", "/campaigns/" + enc(id) + "/send", body);
+        return api.request("POST", "/campaigns/" + enc(id) + "/send", body, idempotencyKey);
     }
 
     /**
@@ -108,9 +118,10 @@ public final class Campaigns extends Resource {
      * ({@code selected_count} can be fewer than asked for); {@link #batches(String)}
      * shows what is left.
      *
-     * <p>Not idempotent: a repeated call after a batch finished sends the NEXT
-     * batch. After a timeout or network error, read {@link #batches(String)}
-     * before calling again.
+     * <p>Without a key, a repeated call after a batch finished sends the NEXT
+     * batch: after a timeout or network error, read {@link #batches(String)}
+     * before calling again — or pass an idempotency key
+     * ({@link #sendBatch(String, int, String, String, String)}).
      * {@code POST /campaigns/:id/send} with {@code { recipient_limit }}
      */
     public SendDartResponse sendBatch(String id, int recipientLimit) {
@@ -123,11 +134,21 @@ public final class Campaigns extends Resource {
      * to omit it.
      */
     public SendDartResponse sendBatch(String id, int recipientLimit, String scheduledAt, String scheduleTimezone) {
+        return sendBatch(id, recipientLimit, scheduledAt, scheduleTimezone, null);
+    }
+
+    /**
+     * {@link #sendBatch(String, int, String, String)} with an {@code Idempotency-Key}
+     * (1–255 characters): a repeat with the same key and body gets the first answer
+     * back, so a retry cannot send the NEXT batch. {@code null} sends no key.
+     */
+    public SendDartResponse sendBatch(String id, int recipientLimit, String scheduledAt, String scheduleTimezone,
+                                      String idempotencyKey) {
         Map<String, Object> body = new LinkedHashMap<>();
         if (scheduledAt != null) body.put("scheduled_at", scheduledAt);
         if (scheduleTimezone != null) body.put("schedule_timezone", scheduleTimezone);
         body.put("recipient_limit", recipientLimit);
-        return api.request("POST", "/campaigns/" + enc(id) + "/send", body);
+        return api.request("POST", "/campaigns/" + enc(id) + "/send", body, idempotencyKey);
     }
 
     /**
@@ -279,7 +300,16 @@ public final class Campaigns extends Resource {
      * {@code POST /campaigns/:id/continue}
      */
     public SendDartResponse continueSending(String id) {
-        return api.request("POST", "/campaigns/" + enc(id) + "/continue");
+        return continueSending(id, null);
+    }
+
+    /**
+     * {@link #continueSending(String)} with an {@code Idempotency-Key} (1–255
+     * characters): a repeat with the same key gets the first answer back instead
+     * of resuming twice. {@code null} sends no key.
+     */
+    public SendDartResponse continueSending(String id, String idempotencyKey) {
+        return api.request("POST", "/campaigns/" + enc(id) + "/continue", null, idempotencyKey);
     }
 
     /**
@@ -378,5 +408,21 @@ public final class Campaigns extends Resource {
      */
     public SendDartResponse removeFollowup(String id, String followupId) {
         return api.request("DELETE", "/campaigns/" + enc(id) + "/followups/" + enc(followupId));
+    }
+
+    /**
+     * Send a {@code failed} follow-up again, once the cause of its failure is
+     * fixed, to the recipients it has not reached (nobody gets it twice).
+     * Works for inline and managed follow-ups; write + send scope. Answers
+     * {@code { object: 'campaign_followup', id, status }} ({@code scheduled},
+     * or {@code active} for an automatic one). A 409 {@code validation_error}
+     * when it is not failed, nothing is left, or the campaign can no longer
+     * send follow-ups; 422 when the From domain is not verified or it needs
+     * opens with open tracking off. It takes no idempotency key: after a
+     * timeout, check {@link #get} before calling again.
+     * {@code POST /campaigns/:id/followups/:followupId/retry}
+     */
+    public SendDartResponse retryFollowup(String id, String followupId) {
+        return api.request("POST", "/campaigns/" + enc(id) + "/followups/" + enc(followupId) + "/retry");
     }
 }

@@ -98,4 +98,41 @@ class RetryTest
       end
     end
   end
+
+  # Campaign send / continue and event send are keyed sends too: a generic 503
+  # is retried with a key, never without, and only on the exact API path.
+  def test_keyed_campaign_sends_and_event_send_retry_after_a_503
+    event = { event: "signup.completed", domain: "yourdomain.com", email: "a@b.com" }
+    {
+      "send" => ->(o) { SendDart::Campaigns.send("c_1", {}, o) },
+      "continue" => ->(o) { SendDart::Campaigns.continue_sending("c_1", o) },
+      "event send" => ->(o) { SendDart::Events.send(event, o) }
+    }.each do |name, call|
+      outage_then_sent!
+      call.call({ idempotency_key: "#{name}-1" })
+      assert_equal 2, @calls.length, name
+      assert(@calls.all? { |req, _uri| req["Idempotency-Key"] == "#{name}-1" }, name)
+      outage_then_sent!
+      assert_raises(SendDart::Error, name) { call.call({}) }
+      assert_equal 1, @calls.length, name
+    end
+  end
+
+  def test_only_the_api_path_itself_counts_as_a_keyed_send
+    { "/campaigns" => 2, "/campaigns/c_1/test" => 2, "/events/send" => 2, "/events" => 1,
+      "/automations/a_1/events/send" => 1, "/audiences/a_1/campaigns" => 1, "/campaigns/c_1/cancel" => 1 }.each do |path, n|
+      outage_then_sent!
+      begin
+        SendDart::Client.request(:post, path, body: {}, options: { idempotency_key: "operation-1" })
+      rescue SendDart::Error
+        nil
+      end
+      assert_equal n, @calls.length, path
+    end
+    # A base URL with its own path is removed before matching.
+    SendDart.base_url = "https://proxy.test/v2/api/"
+    outage_then_sent!
+    SendDart::Client.request(:post, "/campaigns/c_1/send", body: {}, options: { idempotency_key: "operation-1" })
+    assert_equal 2, @calls.length
+  end
 end

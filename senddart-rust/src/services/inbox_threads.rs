@@ -10,8 +10,9 @@ use serde::Serialize;
 use crate::client::{seg, Config};
 use crate::services::inbox_thread_types::{
     AddInboxThreadLabelsOptions, ForwardInboxThreadEmailOptions, InboxEmail, InboxSendResult,
-    InboxThread, InboxThreadRemovedResponse, ListInboxThreadsParams, ReplyInboxThreadEmailOptions,
-    SearchInboxThreadsParams, SetInboxThreadLabelsOptions, UpdateInboxThreadOptions,
+    InboxThread, InboxThreadRemovedResponse, ListInboxThreadEmailsParams, ListInboxThreadsParams,
+    ReplyInboxThreadEmailOptions, SearchInboxThreadsParams, SetInboxThreadLabelsOptions,
+    UpdateInboxThreadOptions,
 };
 use crate::services::inboxes::inbox_path;
 use crate::types::{ListResponse, Result};
@@ -136,17 +137,32 @@ impl InboxThreadsSvc {
             .await
     }
 
-    /// Every message of the conversation, oldest first.
+    /// The first page (up to 100) of the conversation's messages, oldest
+    /// first; `has_more` says more follow
+    /// ([`list_emails_with_params`](Self::list_emails_with_params) pages on).
     /// `GET /inboxes/:id/threads/:thread_id/emails`
     pub async fn list_emails(
         &self,
         inbox_id: &str,
         thread_id: &str,
     ) -> Result<ListResponse<InboxEmail>> {
-        let path = format!("{}/emails", thread_path(inbox_id, thread_id));
-        self.config
-            .send(self.config.request(Method::GET, &path))
+        self.list_emails_with_params(inbox_id, thread_id, None)
             .await
+    }
+
+    /// One page of the conversation's messages, oldest first. While
+    /// `has_more` is true, call again with `after` set to the last message's
+    /// `id`. `GET /inboxes/:id/threads/:thread_id/emails`
+    pub async fn list_emails_with_params(
+        &self,
+        inbox_id: &str,
+        thread_id: &str,
+        params: Option<ListInboxThreadEmailsParams>,
+    ) -> Result<ListResponse<InboxEmail>> {
+        let query = params.map(|p| p.to_query()).unwrap_or_default();
+        let path = format!("{}/emails", thread_path(inbox_id, thread_id));
+        let req = self.config.request(Method::GET, &path).query(&query);
+        self.config.send(req).await
     }
 
     /// One message of the conversation.

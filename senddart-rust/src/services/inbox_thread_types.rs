@@ -261,6 +261,45 @@ thread_query!(
     SearchInboxThreadsParams
 );
 
+/// Params for `inboxes.threads.list_emails_with_params`
+/// (`GET /inboxes/:id/threads/:thread_id/emails`). Messages come oldest
+/// first and page forward only: `after` is the `id` of the last message of
+/// the previous page; keep calling while `has_more` is true.
+#[derive(Debug, Clone, Default)]
+pub struct ListInboxThreadEmailsParams {
+    /// 1–100 (default 100).
+    pub limit: Option<u32>,
+    /// The `id` of the last message of the previous page.
+    pub after: Option<String>,
+}
+
+impl ListInboxThreadEmailsParams {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_limit(mut self, limit: u32) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn with_after(mut self, after: impl Into<String>) -> Self {
+        self.after = Some(after.into());
+        self
+    }
+
+    pub(crate) fn to_query(&self) -> Vec<(&'static str, String)> {
+        let mut q = Vec::new();
+        if let Some(limit) = self.limit {
+            q.push(("limit", limit.to_string()));
+        }
+        if let Some(after) = &self.after {
+            q.push(("after", after.clone()));
+        }
+        q
+    }
+}
+
 /// Options for `inboxes.threads.update`. Labels have their own calls.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct UpdateInboxThreadOptions {

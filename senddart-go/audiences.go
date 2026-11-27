@@ -37,15 +37,32 @@ type ImportSheetRequest struct {
 
 // SheetImportResponse is the result of a Google Sheet import.
 type SheetImportResponse struct {
-	Object       string   `json:"object"`
-	Imported     int      `json:"imported"`
-	Updated      int      `json:"updated"`
-	Skipped      int      `json:"skipped"`
-	Total        int      `json:"total"`
+	Object   string `json:"object"`
+	Imported int    `json:"imported"`
+	Updated  int    `json:"updated"`
+	Skipped  int    `json:"skipped"`
+	Total    int    `json:"total"`
+	// SegmentId and SegmentName are empty when no segment was made (the API
+	// sends null); SegmentSkipped then says why.
 	SegmentId    string   `json:"segment_id"`
 	SegmentName  string   `json:"segment_name"`
 	SegmentAdded int      `json:"segment_added"`
 	Variables    []string `json:"variables"`
+	// BadRows names the first rows the import skipped (at most 20), by
+	// spreadsheet row number, with the reason for each — as on Contacts.Import.
+	BadRows []ContactImportBadRow `json:"bad_rows,omitempty"`
+	// DuplicateRows counts rows that repeated an email from an earlier row.
+	DuplicateRows int `json:"duplicate_rows,omitempty"`
+	// SegmentSkipped is set only when the plan's segment limit was reached:
+	// the contacts are still imported, but no segment is made.
+	SegmentSkipped *SheetImportSegmentSkipped `json:"segment_skipped,omitempty"`
+}
+
+// SheetImportSegmentSkipped says why a sheet import made no segment.
+type SheetImportSegmentSkipped struct {
+	// Reason is the refusal's error name, e.g. "segment_limit_reached".
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
 }
 
 // AudiencesService handles the /audiences endpoints.

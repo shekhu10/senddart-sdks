@@ -143,12 +143,25 @@ public final class SdkFixesTest {
         // Exactly 30s is still waited out (the cap itself is allowed) — checked via the parser.
         Check.eq("Retry-After 30 still a wait", 30_000L, DefaultHttpTransport.parseRetryAfterMs("30"));
 
-        // A keyed campaign create is not a send the generic-503 rule replays.
-        FakeClient client = new FakeClient();
-        client.answer(503, "proxy unavailable", "0");
-        new DefaultHttpTransport(client, Duration.ofSeconds(2), 2)
-                .execute("POST", "https://x.test/api/campaigns", Map.of("Idempotency-Key", "op-1"), "{}");
-        Check.eq("keyed campaign create 503: not retried", 1, client.sent.size());
+        // The keyed campaign and event writes are de-duplicated by the server, so a
+        // generic 503 on them is retried like POST /emails — only with a key.
+        // Recording an event definition (POST /events) ignores the key: never retried.
+        String[][] keyed = {
+            {"/campaigns", "2"}, {"/campaigns/cmp_1/send", "2"}, {"/campaigns/cmp_1/continue", "2"},
+            {"/campaigns/cmp_1/followups", "2"}, {"/campaigns/cmp_1/test", "2"}, {"/events/send", "2"},
+            {"/events", "1"}, {"/campaigns//send", "1"}, {"/campaigns/cmp_1/send/", "1"},
+            {"/campaigns/cmp_1/cancel", "1"},
+        };
+        for (String[] c : keyed) {
+            for (boolean withKey : new boolean[] {true, false}) {
+                FakeClient client = new FakeClient();
+                client.answer(503, "proxy unavailable", "0");
+                new DefaultHttpTransport(client, Duration.ofSeconds(2), 2).execute("POST", "https://x.test/api" + c[0],
+                        withKey ? Map.of("Idempotency-Key", "op-1") : Collections.emptyMap(), "{}");
+                Check.eq((withKey ? "keyed " : "unkeyed ") + c[0] + " 503 attempts",
+                        withKey ? Integer.parseInt(c[1]) : 1, client.sent.size());
+            }
+        }
     }
 
     /** "", "." and ".." never reach a URL path; dots inside an id are fine. */
@@ -321,6 +334,16 @@ public final class SdkFixesTest {
         SendDartResponse imp = mb.contacts().importCsv(ImportContactsRequest.builder().audienceId("aud_1").csv("email\na@b.com").build());
         Check.eq("import bad row", Integer.valueOf(3), imp.getInt("bad_rows.0.row"));
         Check.eq("import duplicate rows", Integer.valueOf(1), imp.getInt("duplicate_rows"));
+        t.respond(201, "{\"object\":\"sheet_import\",\"imported\":2,\"segment_id\":null,\"bad_rows\":[{\"row\":3,\"reason\":\"Not a valid email.\"}],"
+                + "\"duplicate_rows\":1}");
+        SendDartResponse sheet = mb.audiences().importSheet("aud_1", "https://docs.google.com/x");
+        Check.eq("sheet import bad row", Integer.valueOf(3), sheet.getInt("bad_rows.0.row"));
+        Check.eq("sheet import duplicate rows", Integer.valueOf(1), sheet.getInt("duplicate_rows"));
+        t.respond(201, "{\"object\":\"sheet_import\",\"imported\":2,\"segment_id\":null,\"segment_name\":null,"
+                + "\"segment_skipped\":{\"reason\":\"segment_limit_reached\",\"message\":\"Limit reached.\"}}");
+        SendDartResponse limited = mb.audiences().importSheet("aud_1", "https://docs.google.com/x");
+        Check.eq("sheet import segment_skipped", "segment_limit_reached", limited.getString("segment_skipped.reason"));
+        Check.eq("sheet import null segment_id", null, limited.getString("segment_id"));
 
         t.respond(200, "{\"object\":\"event\",\"id\":\"evt_1\",\"enrolled\":0,\"run_limit_reached\":true}");
         SendDartResponse ev = mb.events().send(SendEventRequest.builder().event("signup").domain("example.com").email("jane@example.com").build());

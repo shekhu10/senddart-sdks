@@ -34,6 +34,11 @@ commands now need `--yes`.
   `with_client` keeps its own timeout, so it gets no per-route floors.
 - PHP: `$senddart->contacts->get([])` with no id now throws instead of
   calling `/contacts/`.
+- npm and .NET: the sheet-import result's `segment_id` / `segment_name` are
+  now nullable (`string | null`, `string?`), because the API answers `null`
+  when the plan's segment limit kept it from making a segment. Code that
+  assigns them to a non-null `string` gets a compile error (npm) or a
+  nullable warning (.NET).
 
 ### Changed — every SDK
 - Timeouts: the long-running routes now wait at least their own server-side
@@ -54,6 +59,16 @@ commands now need `--yes`.
   (to be refused again): the error comes back at once carrying the server's
   value (`retry_after`, or the language's equivalent) for the caller to
   schedule. A `Retry-After` of 30 s or less is still waited out.
+- Retries: a generic `503` is now also retried for these calls when they carry
+  a non-blank idempotency key, exactly like keyed email sends — campaign
+  create (`POST /campaigns`), campaign test, follow-up create, campaign send
+  and continue (`POST /campaigns/:id/test | followups | send | continue`) and
+  event send (`POST /events/send`). Without a key they are not retried, and
+  recording an event definition (`POST /events`) is never retried. The same
+  stop rules apply: a response that names an email or reports progress is
+  final, and a path with an empty id or a trailing slash does not count. A
+  follow-up retry (`…/followups/:followup_id/retry`) takes no key and is never
+  retried. The shared recovery corpus every SDK runs covers these cases.
 - Path ids: an empty id, `.` or `..` is refused with a client-side
   `validation_error` (status 0) before any request. Percent-encoding leaves
   them intact and URL resolution then collapses them, so a contact id of `..`
@@ -85,6 +100,39 @@ commands now need `--yes`.
   A retry with the same key and body gets the first answer back instead of a
   second campaign or follow-up. Nothing is generated for you; existing calls
   are unchanged.
+- The same optional idempotency key on campaign send (`POST
+  /campaigns/:id/send`, `recipient_limit` batches included), campaign
+  continue (`POST /campaigns/:id/continue`) and event send (`POST
+  /events/send`): same option name, same 1–255 characters, same header. A
+  retry with the same key and body gets the first answer back, so a retried
+  batch cannot send the next batch and a retried event is not recorded (and
+  enrolled) twice; reusing the key with a different body is a `409
+  invalid_idempotent_request`, and one still running is a `409
+  concurrent_idempotent_requests`. The docs that told you to check before
+  retrying these calls, because the API ignored the key, are gone.
+- Inbox thread emails page: the thread's message list (`GET
+  /inboxes/:id/threads/:thread_id/emails`) takes `limit` (1–100, default 100)
+  and `after` (the last email `id` of the previous page), oldest first, and
+  its `has_more` now says whether more messages follow (it used to be
+  `false` even when a long conversation was cut off). Nothing is sent when
+  they are unset. CLI: `inboxes threads emails --limit --after`.
+- Retry a failed campaign follow-up: `POST
+  /campaigns/:id/followups/:followup_id/retry` sends a `failed` follow-up
+  again, once the cause of its failure is fixed, to the recipients it has not
+  reached (nobody gets it twice). It works for inline and managed follow-ups,
+  needs write + send scope, takes no body and no idempotency key (so it is
+  never retried automatically), and answers `{ object: 'campaign_followup',
+  id, status }` (`scheduled`, or `active` for an automatic one); `409` when it
+  is not failed, nothing is left, or the campaign can no longer send
+  follow-ups, `422` when the From domain is not verified or it needs opens
+  with open tracking off. npm `campaigns.retryFollowup`
+  (`CampaignFollowupRetried`), Python `Campaigns.retry_followup`, Ruby
+  `Campaigns.retry_followup`, PHP `campaigns->retryFollowup`, Go
+  `Campaigns.RetryFollowup` / `RetryFollowupWithContext`
+  (`CampaignFollowupRetried`), Rust `campaigns.retry_followup`
+  (`CampaignFollowupRetried`), Java `campaigns().retryFollowup`, .NET
+  `CampaignRetryFollowupAsync` (`CampaignFollowupRetried`). CLI: `campaigns
+  followup-retry <id> <followupId>`.
 - Campaign follow-up rows (`campaign.followups`) expose `mode`: `legacy` for
   follow-ups created inline with the campaign — which the follow-up methods
   (get / update / remove) answer `404` for, as their docs now say — and
@@ -128,6 +176,22 @@ commands now need `--yes`.
 - CSV contact import (`contacts.import`) answers carry `bad_rows` (the first
   skipped rows, at most 20, as `{ row, reason }`; the header is row 1) and
   `duplicate_rows` (rows whose email already appeared earlier in the file).
+- Google-Sheet import (`audiences.importSheet` / `import_sheet`) answers carry
+  the same `bad_rows` and `duplicate_rows`, typed like the CSV import's (Go
+  `SheetImportResponse.BadRows` / `DuplicateRows`, Rust
+  `SheetImportResponse.bad_rows` / `duplicate_rows`, .NET
+  `SheetImportResult.BadRows` / `DuplicateRows`).
+- Google-Sheet import at the plan's segment limit: the contacts are still
+  imported but no segment is made, and the answer says so with
+  `segment_skipped: { reason, message }` (`reason` is
+  `segment_limit_reached`) beside `segment_id: null` and
+  `segment_name: null`. Typed as npm `segment_skipped?` with `segment_id` /
+  `segment_name` now `string | null`; Go `SegmentSkipped`
+  (`*SheetImportSegmentSkipped`); Rust `segment_skipped`
+  (`Option<SheetImportSegmentSkipped>`); .NET `SegmentSkipped`
+  (`SheetImportSegmentSkipped`) with `SegmentId` / `SegmentName` now
+  `string?`. Go and Rust keep `segment_id` / `segment_name` as strings and
+  read `null` as `""` — Rust used to fail to decode this answer at all.
 - A contact given by email can name its `domain` on the segment and topic
   calls: list segments, add to / remove from a segment, get topics (query
   `domain`) and update topics (`domain` in the body). CLI: `--domain` on
@@ -137,12 +201,21 @@ commands now need `--yes`.
 ### Language notes
 - npm: errors carry `retry_after` (seconds) whenever the response sent
   `Retry-After`; new `SendCampaignOptions` / `CampaignSendResult` types;
-  `autoPaginate` accepts rows keyed by `email_id`; `campaigns.create` and
-  `campaigns.createFollowup` take an optional `RequestOptions`.
+  `autoPaginate` accepts rows keyed by `email_id`; `campaigns.create`,
+  `campaigns.createFollowup`, `campaigns.send` (third argument) and
+  `campaigns.continueSending` take an optional `RequestOptions`;
+  `events.send` now honours the `idempotencyKey` it already accepted;
+  `inboxes.threads.listEmails(inboxId, threadId, params?)` takes
+  `ListInboxThreadEmailsParams` (`limit`, `after`).
 - Python: `SendDartError.retry_after` now also reports a wait the client did
   not sleep on; refused path ids and cursor-less pages raise `SendDartError`
-  with `status_code` 0; new `Campaigns.SendParams`; `Campaigns.create` and
-  `Campaigns.create_followup` take `options={"idempotency_key": ...}`.
+  with `status_code` 0; new `Campaigns.SendParams`; `Campaigns.create`,
+  `Campaigns.create_followup`, `Campaigns.send(campaign_id, params=None,
+  options=None)` and `Campaigns.continue_sending(campaign_id, options=None)`
+  take `options={"idempotency_key": ...}`, and `Events.send` now honours the
+  one it already took; `Inboxes.Threads.list_emails(inbox_id, thread_id,
+  params=None)` takes `limit` / `after`; a keyed send is recognised by its
+  API path, so a longer path that only ends the same way is never retried.
 - Ruby: Net::HTTP no longer silently re-sends a GET, PUT or DELETE once after
   a timeout or connection reset (`max_retries = 0`), so a lost thread DELETE
   can no longer purge the thread from Trash; network failures are raised as
@@ -151,25 +224,48 @@ commands now need `--yes`.
   means the default; no `cgi` deprecation warning on new Rubies; option keys
   are accepted in either spelling (`idempotency_key` / `idempotencyKey`);
   auto-pagination works for polls; batch docs describe the queued (`202`,
-  `queued: true`) outcome; README idempotency wording corrected.
+  `queued: true`) outcome; README idempotency wording corrected;
+  `Campaigns.send(id, params = {}, options = {})` and
+  `Campaigns.continue_sending(id, options = {})` take the idempotency key and
+  `Events.send` now honours it; `Inboxes::Threads.list_emails(inbox_id,
+  thread_id, params = {})` takes `limit` / `after`; a keyed send is
+  recognised by its path under the base URL (`Client.api_path`).
 - PHP: an empty `payload`, `schema` or `mapping` is sent as a JSON object, not
-  `[]`; filtered batch, contact and recipient arrays are re-indexed so they
+  `[]`, and so is an empty email `headers` or `variables` map (also a
+  `template`'s `variables`, in `emails->send`, `emails->batch` and
+  `batch->send`), which the API refused as `[]`; filtered batch, contact and recipient arrays are re-indexed so they
   stay JSON arrays; option keys are accepted in either spelling
   (`idempotency_key` / `idempotencyKey`, `audience_id` / `audienceId`, …); new
   `SendDartException::getRetryAfter()`; auto-pagination works for polls;
-  README idempotency wording corrected.
+  README idempotency wording corrected; `campaigns->send($id, $payload = [],
+  $options = [])` and `campaigns->continueSending($id, $options = [])` take
+  the idempotency key and `events->send` now honours it;
+  `inboxes->threads->listEmails($inboxId, $threadId, $params = [])` takes
+  `limit` / `after`; `CurlTransport` takes an optional third argument, the
+  base URL's path (the client passes it), so a keyed send is recognised by
+  its API path.
 - .NET: a timeout is reported as `network_error` like every other SDK
   (`ex.IsTimeout` tells it apart); a 2xx answer that cannot be parsed keeps its
   body on `ex.RawBody`, so a caller can see the send went through; new
   `CampaignSendDetailedAsync` and `CampaignSendOptions.RecipientLimit`; new
   `CampaignCreateWithIdempotencyKeyAsync` and
-  `CampaignCreateFollowupWithIdempotencyKeyAsync`; follow-ups carry `Mode`;
+  `CampaignCreateFollowupWithIdempotencyKeyAsync`,
+  `CampaignSendWithIdempotencyKeyAsync` (`CampaignSendDetailedAsync` now
+  calls it with no key) and
+  `CampaignContinueSendingWithIdempotencyKeyAsync`; `EventSendAsync` now
+  honours the `idempotencyKey` it already took; an
+  `InboxThreadListEmailsAsync(inboxId, threadId, PaginationOptions?, …)`
+  overload for thread email paging; follow-ups carry `Mode`;
   webhook test and replay results carry `Delivered`;
   `TemplateListOptions.Search` / `Status`; a numeric received-attachment id is
   read as well as a string one.
 - Go: `SendCampaignRequest.RecipientLimit` and `Campaigns.SendDetailed` (the
-  full answer); `Campaigns.CreateWithOptions` / `CreateFollowupWithOptions`
-  take the idempotency key; `ListTemplatesRequest.Search` / `Status`; an
+  full answer); `Campaigns.CreateWithOptions` / `CreateFollowupWithOptions`,
+  `SendWithOptions` / `SendDetailedWithOptions` and
+  `ContinueSendingWithOptions` take the idempotency key, and
+  `Events.SendWithOptions` is no longer deprecated (the key is honoured);
+  `Inboxes.Threads.ListEmailsWithParams` with `ListInboxThreadEmailsRequest`
+  (`Limit`, `After`); `ListTemplatesRequest.Search` / `Status`; an
   inbox draft update can clear recipients and blank fields, and
   `UpdateInboxRequest` gains `ClearName` / `ClearFromName` (the same
   `omitempty` trap is fixed on automation connections and template
@@ -179,15 +275,25 @@ commands now need `--yes`.
 - Rust: `SendCampaignOptions::with_recipient_limit` and
   `campaigns.send_detailed` (`CampaignSendResult`);
   `campaigns.create_with_idempotency_key` /
-  `create_followup_with_idempotency_key`; `CampaignFollowupInfo.mode`;
+  `create_followup_with_idempotency_key`,
+  `send_with_idempotency_key` / `send_detailed_with_idempotency_key` and
+  `continue_sending_with_idempotency_key`; `events.send_with_idempotency_key`
+  is no longer deprecated (the key is honoured);
+  `inboxes.threads.list_emails_with_params` with
+  `ListInboxThreadEmailsParams` (`with_limit`, `with_after`);
+  `CampaignFollowupInfo.mode`;
   `ListTemplatesParams::with_search` / `with_status`; domain create takes
   `custom_tracking` and update `custom_return_path`; the "deprecated since"
   notes now say 1.0.0, when those methods were really deprecated; idempotency
   wording corrected; the `comntacts` typo is fixed; a numeric
   received-attachment id is read as well as a string one.
 - Java: `campaigns().sendBatch(id, limit[, scheduledAt, timezone])`; an
-  optional idempotency key on `campaigns().create` (2 arguments) and
-  `createFollowup` (3 arguments); `CreateDomainRequest.customTracking`;
+  optional idempotency key on `campaigns().create` (2 arguments),
+  `createFollowup` (3 arguments), `send(id, scheduledAt, timezone, key)`,
+  `sendBatch(id, limit, scheduledAt, timezone, key)` and
+  `continueSending(id, key)`; `events().send(request, key)` is no longer
+  deprecated (the key is honoured); `inboxes().threads().listEmails(inboxId,
+  threadId, ListParams)` for thread email paging; `CreateDomainRequest.customTracking`;
   `ListTemplatesParams.search` / `status`; `Pages` pages polls by `email_id`;
   the `comntacts` typo is fixed in the README and Javadoc.
 - Where the inbox, batch, automation and contact additions above are named
@@ -234,7 +340,11 @@ commands now need `--yes`.
   at least their route's budget.
 - `campaigns send --recipient-limit <n>` (manual batch).
 - `domains add --custom-tracking` / `--no-custom-tracking`.
-- `--idempotency-key` on `campaigns create` and `campaigns followup-create`.
+- `--idempotency-key` on `campaigns create`, `campaigns followup-create`,
+  `campaigns send`, `campaigns continue` and `events send`.
+- `inboxes threads emails --limit <n> --after <emailId>` pages a long
+  conversation (keep paging while `has_more` is true).
+- `campaigns followup-retry <id> <followupId>` sends a failed follow-up again.
 - `inboxes import <inboxId>` (one call) and `--all` (calls again while the
   API says `more`, then prints the total `imported`).
 - Requires `senddart` ≥ 1.2.0, so every SDK change above applies.
@@ -246,6 +356,11 @@ commands now need `--yes`.
   line is gone) and unexpected exceptions, such as an `--output` file that
   cannot be written (`unexpected_error`). Before, these printed a bare text
   line instead.
+- A command group run with no command (`senddart emails`, `senddart inboxes
+  threads`, bare `senddart`) is a `cli_error` too — ``Missing command.
+  Available: <its commands>. Run `senddart <group> --help` for details.`` —
+  instead of the group's usage help on stderr. `--help` still prints help and
+  exits 0.
 - `webhooks test` and `webhooks replay-event` print the
   `webhook_delivery_failed` error object and exit 1 when the delivery failed
   (an older API's `200 { ok: false }` still exits 1 too).

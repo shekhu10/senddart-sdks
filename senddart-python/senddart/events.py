@@ -46,13 +46,10 @@ class Events:
         automation-run limit kept the contact out of an automation,
         ``run_limit_reached`` is True (this is no longer a 429).
 
-        ``options={"idempotency_key": ...}`` is still forwarded as
-        ``Idempotency-Key``, but only email and batch sends, received-email
-        and inbox reply/forward, inbox draft send and campaign create /
-        follow-up create / test honour that header — the server ignores it
-        here, so a retry ingests a
-        SECOND event and can enroll the contact twice. De-duplicate on your
-        side instead."""
+        ``options={"idempotency_key": ...}`` makes a repeat with the same key
+        and body return the first answer instead of a SECOND event that could
+        enroll the contact twice. Without a key, a retry records the event
+        again."""
         return http_client.request("POST", "/events/send", params, options)
 
     @classmethod
@@ -61,8 +58,9 @@ class Events:
         POST /events
 
         A body carrying ``contact_id``/``email`` is treated as an event INGEST
-        instead (identical to :meth:`send`). ``options`` carries no idempotency
-        guarantee here — see :meth:`send`."""
+        instead (identical to :meth:`send`). ``options={"idempotency_key":
+        ...}`` is forwarded but the server ignores it here (only :meth:`send`
+        honours one)."""
         return http_client.request("POST", "/events", params, options)
 
     @classmethod

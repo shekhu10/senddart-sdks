@@ -39,7 +39,7 @@ class Emails extends Resource
      */
     public function send(array $payload, array $options = []): array
     {
-        return $this->client->request('POST', '/emails', $payload, $options);
+        return $this->client->request('POST', '/emails', self::emailObjects($payload), $options);
     }
 
     /**
@@ -76,7 +76,7 @@ class Emails extends Resource
      */
     public function batch(array $payloads, array $options = []): array
     {
-        return $this->client->request('POST', '/emails/batch', $payloads, $options);
+        return $this->client->request('POST', '/emails/batch', self::batchObjects($payloads), $options);
     }
 
     /**

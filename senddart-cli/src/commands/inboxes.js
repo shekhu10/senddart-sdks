@@ -204,8 +204,14 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    leaf(threads, 'emails <inboxId> <threadId>', 'Every message of a thread, oldest first'),
-    ({ client, args: [id, threadId] }) => client.inboxes.threads.listEmails(id, threadId),
+    leaf(threads, 'emails <inboxId> <threadId>', "One page of a thread's messages, oldest first")
+      .option('--limit <n>', 'messages per page (1-100, default 100) — keep paging while has_more is true')
+      .option('--after <emailId>', 'the last email id of the previous page'),
+    ({ client, opts, args: [id, threadId] }) => {
+      const page = clean({ limit: toInt(opts.limit, '--limit'), after: opts.after });
+      // No params at all without the flags, so the call is what it was before.
+      return client.inboxes.threads.listEmails(id, threadId, ...(Object.keys(page).length ? [page] : []));
+    },
   );
 
   act(

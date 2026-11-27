@@ -35,7 +35,14 @@ public final class Audiences extends Resource {
 
     /**
      * Import contacts from a link-shared Google Sheet — header columns become
-     * contact properties; rows land in a fresh segment.
+     * contact properties; rows land in a fresh segment. The answer carries
+     * {@code bad_rows} (the first skipped rows, at most 20, as {@code {row,
+     * reason}} by spreadsheet row number) and {@code duplicate_rows} (rows that
+     * repeated an email from an earlier row), as the CSV import does. At the
+     * plan's segment limit the contacts are still imported but no segment is
+     * made: {@code segment_id} and {@code segment_name} are null and
+     * {@code segment_skipped} is {@code {reason: "segment_limit_reached",
+     * message}}.
      * {@code POST /audiences/:id/contacts/import-sheet}
      */
     public SendDartResponse importSheet(String audienceId, String url) {

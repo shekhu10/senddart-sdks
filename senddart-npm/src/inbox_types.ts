@@ -137,6 +137,17 @@ export interface ListInboxThreadsParams {
 /** Params for `inboxes.threads.search()`: the same list, across Inbox, Sent and Archive unless `folder` is spam or trash. */
 export type SearchInboxThreadsParams = ListInboxThreadsParams;
 
+/**
+ * Params for `inboxes.threads.listEmails()`. Pages forward only, oldest
+ * first (`after` = the last email `id` of the previous page; `before` is
+ * refused).
+ */
+export interface ListInboxThreadEmailsParams {
+  /** 1–100, default 100. */
+  limit?: number;
+  after?: string;
+}
+
 /** Body for `inboxes.threads.update()`. Send `read` or `unread`, not both. */
 export interface UpdateInboxThreadOptions {
   folder?: InboxFolder;

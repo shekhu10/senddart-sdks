@@ -17,8 +17,9 @@ const {
  * NOT pre-checked: the key is sent as given and the server is the authority
  * (400 invalid_idempotency_key). Only
  * `emails send`, `emails batch`, inbound reply/forward, `campaigns create`,
- * `campaigns followup-create`, `campaigns test` and the inbox thread
- * reply/forward and draft send honour the header at all.
+ * `campaigns followup-create`, `campaigns test`, `campaigns send`,
+ * `campaigns continue`, `events send` and the inbox thread reply/forward and
+ * draft send honour the header at all.
  */
 const IDEMPOTENCY_KEY_MAX_LENGTH = 255;
 const IDEMPOTENCY_KEY_HELP = `idempotency key for safe retries (1-${IDEMPOTENCY_KEY_MAX_LENGTH} characters)`;

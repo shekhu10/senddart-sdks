@@ -317,7 +317,8 @@ SendDart::Campaigns.send(campaign["id"], { scheduled_at: "2026-08-01T09:00:00Z" 
 # A manual batch: only the next 500 recipients not mailed yet (1-100000; repeat for the next batch).
 # The answer carries "id" plus, when the API reports them, "status" ("queued" | "scheduled"),
 # "scheduled_at", "recipients" and, for a batch, "batch_id" / "selected_count".
-SendDart::Campaigns.send(campaign["id"], { recipient_limit: 500 })
+SendDart::Campaigns.send(campaign["id"], { recipient_limit: 500 },
+                        { idempotency_key: "spring-launch-batch-3" }) # optional: a retry cannot send the next batch
 SendDart::Campaigns.cancel(campaign["id"])
 SendDart::Campaigns.stats(campaign["id"])
 SendDart::Campaigns.engagement(campaign["id"]) # who opened / clicked / replied
@@ -335,7 +336,7 @@ SendDart::Campaigns.test(campaign["id"], { to: ["you@yourdomain.com"] }, { idemp
 
 SendDart::Campaigns.duplicate(campaign["id"])        # new draft copy => { "object" => "campaign", "id", "name" }
 SendDart::Campaigns.save_as_template(campaign["id"]) # new draft template => { "object" => "template", "id", "name" }
-SendDart::Campaigns.continue_sending(campaign["id"]) # resume a `paused` campaign => { "status" => "queued", "remaining" }
+SendDart::Campaigns.continue_sending(campaign["id"], { idempotency_key: "spring-launch-continue-1" }) # resume a `paused` campaign => { "status" => "queued", "remaining" }
 SendDart::Campaigns.batches(campaign["id"])          # batch history (not a paginated list)
 
 # Clean bounced recipients out of the audience.
@@ -403,7 +404,7 @@ SendDart::Events.send({
   domain: "yourdomain.com", # REQUIRED
   email: "user@example.com",
   payload: { plan: "pro" }
-})
+}, { idempotency_key: "signup-user-2026-11" }) # optional: a retry cannot record (and enroll) it twice
 # => { "object" => "event", "id", "event", "contact_id", "enrolled", "run_limit_reached" }
 # The event is always recorded. "run_limit_reached" => true means the plan's automation-run
 # limit kept the contact out of a NEW enrolment (this used to be a 429).
@@ -526,7 +527,7 @@ thread_id = threads["data"].first["id"]
 SendDart::Inboxes::Threads.update(inbox["id"], thread_id, { read: true, assignee: "me@yourdomain.com" })
 SendDart::Inboxes::Threads.add_labels(inbox["id"], thread_id, { labels: [label["id"]] })
 SendDart::Inboxes::Threads.set_labels(inbox["id"], thread_id, { labels: [] }) # clear
-emails = SendDart::Inboxes::Threads.list_emails(inbox["id"], thread_id)
+emails = SendDart::Inboxes::Threads.list_emails(inbox["id"], thread_id, { limit: 100 }) # oldest first; while "has_more", pass after: the last email "id"
 email_id = emails["data"].last["id"]
 SendDart::Inboxes::Threads.reply(inbox["id"], thread_id, email_id, { html: "<p>Done!</p>" },
                                  { idempotency_key: "reply-1" })
@@ -625,7 +626,7 @@ The key must be **1–255 characters**, measured after the server trims it — 2
 
 Reusing a key replays the original response; reusing it with a *different* body is a 409 (`invalid_idempotent_request`), and a second request while the first is still in flight is a 409 (`concurrent_idempotent_requests`).
 
-The header is honoured by the **sends**: `Emails.send`, `Batch.send` / `Emails.batch`, `Emails::Receiving.reply` / `.forward`, `Campaigns.test`, and the inbox sends `Inboxes::Threads.reply` / `.forward` and `Inboxes::Drafts.send`. It is also honoured by `Campaigns.create` and `Campaigns.create_followup` (pass `{ idempotency_key: "..." }` as the last argument): a retried create with the same key cannot create or send a second campaign. Do not rely on it anywhere else: `Events.send`, for one, accepts and forwards the key but the API ignores it there, so a retry ingests a second event. De-duplicate on your side instead.
+The header is honoured by the **sends**: `Emails.send`, `Batch.send` / `Emails.batch`, `Emails::Receiving.reply` / `.forward`, `Campaigns.test`, and the inbox sends `Inboxes::Threads.reply` / `.forward` and `Inboxes::Drafts.send`. It is also honoured by `Campaigns.create`, `Campaigns.create_followup`, `Campaigns.send`, `Campaigns.continue_sending` and `Events.send` (pass `{ idempotency_key: "..." }` as the last argument): a retry with the same key gets the first answer back instead of a second campaign, send, resume or event. With a key, all of these calls are also retried automatically after a generic 503; without one they are not. Do not rely on it anywhere else: `Events.create`, for one, accepts and forwards the key but the API ignores it there. De-duplicate on your side instead.
 
 The option is spelled `idempotency_key`; the `idempotencyKey` spelling of the other SendDart SDKs is accepted too (symbol or string), so a mis-cased key is never dropped silently. The same goes for the other keys the SDK reads itself, such as `audience_id` / `audienceId`.
 
@@ -676,9 +677,10 @@ MIT
 ## Recovery and tracking contracts
 
 Use a stable, unique operation key for each intended send, batch, reply,
-forward, campaign test send, inbox reply/forward/draft send, or campaign /
-follow-up create. Keep the same key and payload when recovering that operation. These are the supported
-idempotent send endpoints; events do not implement this header. Existing calls
+forward, campaign test send, inbox reply/forward/draft send, campaign /
+follow-up create, campaign send or continue, or event send. Keep the same key
+and payload when recovering that operation. These are the supported idempotent
+endpoints; `Events.create` does not implement this header. Existing calls
 without options still work.
 
 ```ruby

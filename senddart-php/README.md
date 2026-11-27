@@ -264,7 +264,8 @@ $senddart->campaigns->send($id, ['scheduled_at' => $ts]);
 // A manual batch: only the next 500 recipients not mailed yet (1-100000; repeat for the next batch).
 // Answers 'id' plus, when the API reports them, 'status' ('queued' | 'scheduled'), 'scheduled_at',
 // 'recipients' and, for a batch, 'batch_id' / 'selected_count'.
-$senddart->campaigns->send($id, ['recipient_limit' => 500]);
+$senddart->campaigns->send($id, ['recipient_limit' => 500],
+    ['idempotencyKey' => 'spring-launch-batch-3']); // optional: a retry cannot send the next batch
 $senddart->campaigns->stats($id);       // counts, rates, top links
 $senddart->campaigns->engagement($id);  // who opened / clicked / replied
 $senddart->campaigns->recipients($id, ['type' => 'clicked', 'limit' => 50]); // page with 'after' => last id
@@ -273,7 +274,7 @@ $senddart->campaigns->update($id, ['name' => 'Spring launch']); // a name-only r
 $senddart->campaigns->duplicate($id);       // new draft copy (follow-up rules included)
 $senddart->campaigns->saveAsTemplate($id);  // new draft template from its content
 $senddart->campaigns->test($id, ['to' => ['me@yourdomain.com']], ['idempotencyKey' => 'test-1']); // 1-5 addresses, subject '[Test] …'
-$senddart->campaigns->continueSending($id); // resume a 'paused' campaign → ['status' => 'queued', 'remaining' => …]
+$senddart->campaigns->continueSending($id, ['idempotencyKey' => 'spring-launch-continue-1']); // resume a 'paused' campaign → ['status' => 'queued', 'remaining' => …]
 $senddart->campaigns->batches($id);         // daily-batch progress + history (not a paginated list)
 $bounced = $senddart->campaigns->bouncedContacts($id); // count, ≤25 sample addresses, version
 $senddart->campaigns->removeBouncedContacts($id, ['version' => $bounced['version']]); // 409 if the list changed — fetch again
@@ -370,7 +371,7 @@ $threadId = $threads['data'][0]['id'];
 $senddart->inboxes->threads->update($inbox['id'], $threadId, ['read' => true, 'assignee' => 'me@yourdomain.com']);
 $senddart->inboxes->threads->addLabels($inbox['id'], $threadId, ['labels' => [$label['id']]]);
 $senddart->inboxes->threads->setLabels($inbox['id'], $threadId, ['labels' => []]); // clear
-$emails = $senddart->inboxes->threads->listEmails($inbox['id'], $threadId);
+$emails = $senddart->inboxes->threads->listEmails($inbox['id'], $threadId, ['limit' => 100]); // oldest first; while 'has_more', pass 'after' => the last email id
 $emailId = end($emails['data'])['id'];
 $senddart->inboxes->threads->reply($inbox['id'], $threadId, $emailId, ['html' => '<p>Done!</p>'], ['idempotencyKey' => 'reply-1']);
 $senddart->inboxes->threads->forward($inbox['id'], $threadId, $emailId, ['to' => 'billing@yourdomain.com']);
@@ -455,7 +456,8 @@ $senddart->events->send([
     'domain' => 'yourdomain.com',
     'email' => 'delivered@test.senddart.com',
     'payload' => ['plan' => 'pro'],
-]); // ['object' => 'event', 'id', 'event', 'contact_id', 'enrolled', 'run_limit_reached']
+], ['idempotencyKey' => 'signup-user-2026-11']); // optional: a retry cannot record (and enroll) it twice
+// → ['object' => 'event', 'id', 'event', 'contact_id', 'enrolled', 'run_limit_reached']
 // The event is always recorded; 'run_limit_reached' => true means the plan's
 // automation-run limit kept the contact out of a NEW enrolment (no longer a 429).
 
@@ -613,11 +615,17 @@ payload is a 409. The header is honoured by the **sends** — `emails->send()`,
 `batch->send()` / `emails->batch()`, `emails->receiving->reply()` /
 `->forward()`, `campaigns->test()`, and the inbox sends
 `inboxes->threads->reply()` / `->forward()` and `inboxes->drafts->send()` — and
-by `campaigns->create()` and `campaigns->createFollowup()`, where a retried
-create with the same key cannot create or send a second campaign or
-follow-up. Do not rely on it anywhere else: `events->send()`, for one, still
-accepts an `idempotencyKey` option and forwards it, but the API ignores it
-there, so a retry creates a second resource. De-duplicate on your side instead.
+by `campaigns->create()`, `campaigns->createFollowup()`, `campaigns->send()`,
+`campaigns->continueSending()` and `events->send()`, where a retry with the
+same key gets the first answer back instead of a second campaign, follow-up,
+send, resume or event. With a key, all of these calls are also retried
+automatically after a generic 503; without one they are not. Do not rely on it
+anywhere else: `events->create()`, for one, still accepts an `idempotencyKey`
+option and forwards it, but the API ignores it there, so a retry creates a
+second resource. De-duplicate on your side instead.
+
+An empty `headers`, `variables` or `template['variables']` map on an email or
+batch item is sent as the JSON object `{}`, as the API expects.
 
 The option is spelled `idempotencyKey`; `idempotency_key` is accepted too, so a
 mis-cased key is never dropped silently.
@@ -699,10 +707,11 @@ MIT
 ## Recovery and tracking contracts
 
 Use a stable, unique operation key for each intended send, batch, reply,
-forward, campaign test send, inbox reply/forward/draft send, or campaign /
-follow-up create. Keep the same key and payload when recovering that operation.
-These are the supported idempotent endpoints; events do not implement this
-header. Existing calls without options still work.
+forward, campaign test send, inbox reply/forward/draft send, campaign /
+follow-up create, campaign send or continue, or event send. Keep the same key
+and payload when recovering that operation. These are the supported idempotent
+endpoints; `events->create()` does not implement this header. Existing calls
+without options still work.
 
 ```php
 $senddart->emails->receiving->reply($id, $reply, ['idempotencyKey' => 'reply-operation-1']);

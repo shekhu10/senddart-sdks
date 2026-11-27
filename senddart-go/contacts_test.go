@@ -496,6 +496,24 @@ func TestContactSegmentAndTopicCallsTakeADomain(t *testing.T) {
 	}
 }
 
+// A sheet import names its skipped rows and counts repeated emails like a CSV import.
+func TestSheetImportBadAndDuplicateRows(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"object":"sheet_import","imported":2,"updated":0,"skipped":2,"total":4,"segment_id":null,` +
+			`"segment_name":null,"segment_added":0,"variables":[],"bad_rows":[{"row":3,"reason":"Not a valid email."}],"duplicate_rows":1,` +
+			`"segment_skipped":{"reason":"segment_limit_reached","message":"Your plan's segment limit is reached."}}`))
+	})
+	res, err := client.Audiences.ImportSheet("aud_1", &ImportSheetRequest{Url: "https://docs.google.com/x"})
+	if err != nil || len(res.BadRows) != 1 || res.BadRows[0].Row != 3 || res.BadRows[0].Reason != "Not a valid email." || res.DuplicateRows != 1 {
+		t.Fatalf("ImportSheet = %+v, %v", res, err)
+	}
+	// No segment was made: null ids read as empty, and the reason is kept.
+	if res.SegmentId != "" || res.SegmentName != "" || res.SegmentSkipped == nil || res.SegmentSkipped.Reason != "segment_limit_reached" {
+		t.Fatalf("segment fields = %q %q %+v", res.SegmentId, res.SegmentName, res.SegmentSkipped)
+	}
+}
+
 // CSV import results name the first skipped rows and count repeated emails.
 func TestContactImportBadAndDuplicateRows(t *testing.T) {
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {

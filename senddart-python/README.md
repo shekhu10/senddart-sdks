@@ -321,7 +321,8 @@ senddart.Campaigns.create({"domain": "yourdomain.com", "from": sender, "subject"
 senddart.Campaigns.create({"domain": "yourdomain.com", "from": sender, "subject": subject, "html": html, "send": True},
                           {"idempotency_key": "launch-2026-12"})  # a retry cannot create (and send) it twice
 senddart.Campaigns.send(campaign_id, {"scheduled_at": "tomorrow at 9am"})  # in the future; a past time is a 422
-senddart.Campaigns.send(campaign_id, {"recipient_limit": 500})  # manual batch: the next 500 not yet attempted
+senddart.Campaigns.send(campaign_id, {"recipient_limit": 500},
+                        {"idempotency_key": f"{campaign_id}-batch-3"})  # manual batch: the next 500 not yet attempted; a retry cannot send the next batch
 # → {"id", "batch_id", "selected_count", "status", "scheduled_at", "recipients"}
 senddart.Campaigns.stats(campaign_id)
 senddart.Campaigns.engagement(campaign_id)   # who opened / clicked / replied
@@ -332,7 +333,7 @@ senddart.Campaigns.update(campaign_id, {"name": "Spring launch"})  # rename work
 senddart.Campaigns.duplicate(campaign_id)                     # new draft copy
 senddart.Campaigns.test(campaign_id, {"to": ["me@yourdomain.com"]})  # 1-5 addresses, subject gets "[Test] "
 senddart.Campaigns.save_as_template(campaign_id)              # new draft template
-senddart.Campaigns.continue_sending(campaign_id)              # resume a paused campaign
+senddart.Campaigns.continue_sending(campaign_id, {"idempotency_key": f"{campaign_id}-continue-1"})  # resume a paused campaign
 senddart.Campaigns.batches(campaign_id)                       # daily-batch progress
 bounced = senddart.Campaigns.bounced_contacts(campaign_id)    # {"count", "sample", "version"}
 senddart.Campaigns.remove_bounced_contacts(campaign_id, {"version": bounced["version"]})
@@ -428,7 +429,7 @@ thread_id = threads["data"][0]["id"]
 senddart.Inboxes.Threads.update(inbox["id"], thread_id, {"read": True, "assignee": "me@yourdomain.com"})
 senddart.Inboxes.Threads.add_labels(inbox["id"], thread_id, {"labels": [label["id"]]})
 senddart.Inboxes.Threads.set_labels(inbox["id"], thread_id, {"labels": []})   # clear
-emails = senddart.Inboxes.Threads.list_emails(inbox["id"], thread_id)
+emails = senddart.Inboxes.Threads.list_emails(inbox["id"], thread_id, {"limit": 100})  # oldest first; while has_more, pass "after": the last email id
 email_id = emails["data"][-1]["id"]
 senddart.Inboxes.Threads.reply(inbox["id"], thread_id, email_id, {"html": "<p>Done!</p>"},
                                options={"idempotency_key": "reply-1"})
@@ -469,7 +470,7 @@ senddart.Events.send({
     "domain": "yourdomain.com",
     "email": "delivered@test.senddart.com",
     "payload": {"plan": "pro"},
-})
+}, {"idempotency_key": "signup-ada-2026-11"})  # a retry cannot record (and enroll) it twice
 senddart.Events.create({"name": "signup.completed", "schema": {"plan": "string"}})
 senddart.Events.update(event_id, {"schema": {"plan": "string", "seats": "number"}})
 senddart.Events.get("signup.completed")   # by id or by name
@@ -612,11 +613,14 @@ senddart.Batch.send(payloads, options={"idempotency_key": "orders-2026-08-08"})
   comes back as a `SendDartError` with `name == "invalid_idempotency_key"`
   (400).
 - **`Emails.send`, `Batch.send`, received-email reply/forward, `Campaigns.create`,
-  `Campaigns.create_followup`, `Campaigns.test`, and inbox thread reply/forward
+  `Campaigns.create_followup`, `Campaigns.test`, `Campaigns.send`,
+  `Campaigns.continue_sending`, `Events.send`, and inbox thread reply/forward
   and draft send honour it.** Every other endpoint —
-  including `Events.send` — accepts and forwards the header but the API ignores
+  including `Events.create` — accepts and forwards the header but the API ignores
   it, so a retry there creates a second resource. De-duplicate on your side
   instead.
+- With a key, these calls are also retried automatically after a generic 503;
+  without one they are not.
 - Reusing a key with a *different* body raises `invalid_idempotent_request`
   (409); reusing it while the first request is still running raises
   `concurrent_idempotent_requests` (409).
@@ -632,9 +636,10 @@ MIT
 ## Recovery and tracking contracts
 
 Use a stable, unique operation key for each intended send, batch, reply, or
-forward. Keep the same key and payload when recovering that operation. These
-are the supported idempotent send endpoints; events do not implement this
-header. Existing calls without options still work.
+forward. Keep the same key and payload when recovering that operation. The
+calls listed under **Idempotency** are the supported idempotent endpoints;
+`Events.send` is one of them, `Events.create` is not. Existing calls without
+options still work.
 
 ```python
 senddart.Emails.Receiving.reply(email_id, reply, {"idempotency_key": "reply-operation-1"})

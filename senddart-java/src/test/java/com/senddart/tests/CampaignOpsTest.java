@@ -58,6 +58,31 @@ public final class CampaignOpsTest {
         Check.eq("continue url", "https://api.test/campaigns/cmp_1/continue", t.lastUrl);
         Check.eq("continue method", "POST", t.lastMethod);
         Check.eq("continue status", "queued", cont.getString("status"));
+        Check.isNull("continue without key sends no Idempotency-Key", t.lastHeaders.get("Idempotency-Key"));
+        mb.campaigns().continueSending("cmp_1", "continue-op-1");
+        Check.eq("continue key url", "https://api.test/campaigns/cmp_1/continue", t.lastUrl);
+        Check.eq("continue Idempotency-Key", "continue-op-1", t.lastHeaders.get("Idempotency-Key"));
+        Check.isNull("keyed continue still sends no body", t.lastBody);
+
+        // --- send / sendBatch: optional Idempotency-Key, same bodies as before ---
+        t.respond(200, "{\"id\":\"cmp_1\",\"status\":\"queued\"}");
+        mb.campaigns().send("cmp_1", null, null, "send-op-1");
+        Check.eq("keyed send url", "https://api.test/campaigns/cmp_1/send", t.lastUrl);
+        Check.eq("keyed send body", "{}", t.lastBody);
+        Check.eq("send Idempotency-Key", "send-op-1", t.lastHeaders.get("Idempotency-Key"));
+        mb.campaigns().send("cmp_1", "2026-12-01T09:00:00Z", "Europe/London", "send-op-2");
+        Check.eq("keyed scheduled send body",
+                "{\"scheduled_at\":\"2026-12-01T09:00:00Z\",\"schedule_timezone\":\"Europe/London\"}", t.lastBody);
+        Check.eq("scheduled send Idempotency-Key", "send-op-2", t.lastHeaders.get("Idempotency-Key"));
+        mb.campaigns().sendBatch("cmp_1", 500, null, null, "batch-op-3");
+        Check.eq("keyed sendBatch body", "{\"recipient_limit\":500}", t.lastBody);
+        Check.eq("sendBatch Idempotency-Key", "batch-op-3", t.lastHeaders.get("Idempotency-Key"));
+        mb.campaigns().send("cmp_1");
+        Check.isNull("send without key sends no Idempotency-Key", t.lastHeaders.get("Idempotency-Key"));
+        mb.campaigns().send("cmp_1", "2026-12-01T09:00:00Z", "Europe/London");
+        Check.isNull("scheduled send without key sends no Idempotency-Key", t.lastHeaders.get("Idempotency-Key"));
+        mb.campaigns().sendBatch("cmp_1", 500);
+        Check.isNull("sendBatch without key sends no Idempotency-Key", t.lastHeaders.get("Idempotency-Key"));
         Check.eq("continue remaining", Integer.valueOf(1200), cont.getInt("remaining"));
         t.respond(409, "{\"statusCode\":409,\"name\":\"validation_error\",\"message\":\"Campaign is not paused.\"}");
         try {
@@ -144,6 +169,12 @@ public final class CampaignOpsTest {
         Check.eq("removeFollowup method", "DELETE", t.lastMethod);
         Check.eq("removeFollowup url", "https://api.test/campaigns/cmp_1/followups/fu_1", t.lastUrl);
         Check.eq("removeFollowup canceled", Boolean.TRUE, canceled.getBoolean("canceled"));
+
+        t.respond(200, "{\"object\":\"campaign_followup\",\"id\":\"fu_1\",\"status\":\"scheduled\"}");
+        SendDartResponse retried = mb.campaigns().retryFollowup("cmp_1", "fu/1");
+        Check.eq("retryFollowup method", "POST", t.lastMethod);
+        Check.eq("retryFollowup url", "https://api.test/campaigns/cmp_1/followups/fu%2F1/retry", t.lastUrl);
+        Check.eq("retryFollowup status", "scheduled", retried.getString("status"));
 
         // --- update: a name-only rename is a plain PATCH { name } ---
         t.respond(200, "{\"object\":\"campaign\",\"id\":\"cmp_1\"}");

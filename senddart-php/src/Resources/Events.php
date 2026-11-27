@@ -22,13 +22,11 @@ class Events extends Resource
      *                       'domain' => REQUIRED,
      *                       'contact_id' => … OR 'email' => …,
      *                       'payload' => [ … ] ('data' accepted as an alias)]
-     * @param array $options Per-request options. 'idempotencyKey' is still sent
-     *                       as `Idempotency-Key`, but this endpoint is not one
-     *                       of those that honour the header
-     *                       ({@see Client::IDEMPOTENCY_KEY_MAX_LENGTH}) — the
-     *                       API ignores it here, so a retry ingests a SECOND
-     *                       event and can enroll the contact twice. De-duplicate
-     *                       on your side instead.
+     * @param array $options 'idempotencyKey' (1-255 characters; optional) so a
+     *                       retry with the same key and payload gets the first
+     *                       answer back instead of a SECOND event that could
+     *                       enroll the contact twice. Without a key, a retry
+     *                       records the event again.
      *
      * An empty 'payload' => [] (or 'data' => []) is sent as the JSON object {}.
      *
@@ -49,9 +47,10 @@ class Events extends Resource
      * POST /events
      *
      * @param array $payload ['name' => …, 'schema' => ['key' => 'string'|'number'|'boolean'|'date', …]]
-     * @param array $options Per-request options. 'idempotencyKey' carries no
-     *                       guarantee here — see {@see send()}. A duplicate
-     *                       event name is already a 422 validation_error.
+     * @param array $options Per-request options. 'idempotencyKey' is forwarded
+     *                       but the API ignores it here (only {@see send()}
+     *                       honours one). A duplicate event name is already a
+     *                       422 validation_error.
      */
     public function create(array $payload, array $options = []): array
     {

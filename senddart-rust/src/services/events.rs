@@ -186,18 +186,10 @@ impl EventsSvc {
             .await
     }
 
-    /// Like [`send`](Self::send), with an `Idempotency-Key` header.
-    ///
-    /// **The API ignores the header here.** Only the email sends, replies
-    /// and forwards, campaign test sends, inbox sends, campaign create and
-    /// campaign follow-up create implement idempotency (see
-    /// [`IDEMPOTENCY_KEY_MAX_LEN`](crate::IDEMPOTENCY_KEY_MAX_LEN)), so a
-    /// retry of this call ingests the event a second time. De-duplicate on
-    /// your side instead.
-    #[deprecated(
-        since = "1.0.0",
-        note = "POST /events/send does not honour Idempotency-Key — the header is ignored and a retry re-ingests the event. Use `send` and de-duplicate on your side."
-    )]
+    /// Like [`send`](Self::send), with an `Idempotency-Key` header (1–255
+    /// characters after trimming, as on `POST /emails`): a repeat with the
+    /// same key and body gets the first answer back instead of recording the
+    /// event — and enrolling the contact — a second time.
     pub async fn send_with_idempotency_key(
         &self,
         options: SendEventOptions,

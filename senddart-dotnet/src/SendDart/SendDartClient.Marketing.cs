@@ -37,9 +37,12 @@ public partial class SendDartClient
         => await CampaignSendDetailedAsync(campaignId, options, cancellationToken).ConfigureAwait(false);
 
     public Task<CampaignSendResult> CampaignSendDetailedAsync(string campaignId, CampaignSendOptions options, CancellationToken cancellationToken = default)
+        => CampaignSendWithIdempotencyKeyAsync(campaignId, options, null, cancellationToken);
+
+    public Task<CampaignSendResult> CampaignSendWithIdempotencyKeyAsync(string campaignId, CampaignSendOptions options, string? idempotencyKey, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return RequestAsync<CampaignSendResult>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/send", options, null, cancellationToken);
+        return RequestAsync<CampaignSendResult>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/send", options, idempotencyKey, cancellationToken);
     }
 
     public Task<Campaign> CampaignCancelAsync(string campaignId, CancellationToken cancellationToken = default)
@@ -84,7 +87,10 @@ public partial class SendDartClient
         => RequestAsync<NamedObjectRef>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/template", null, null, cancellationToken);
 
     public Task<CampaignContinueResult> CampaignContinueSendingAsync(string campaignId, CancellationToken cancellationToken = default)
-        => RequestAsync<CampaignContinueResult>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/continue", null, null, cancellationToken);
+        => CampaignContinueSendingWithIdempotencyKeyAsync(campaignId, null, cancellationToken);
+
+    public Task<CampaignContinueResult> CampaignContinueSendingWithIdempotencyKeyAsync(string campaignId, string? idempotencyKey, CancellationToken cancellationToken = default)
+        => RequestAsync<CampaignContinueResult>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/continue", null, idempotencyKey, cancellationToken);
 
     public Task<CampaignBouncedContacts> CampaignRetrieveBouncedContactsAsync(string campaignId, CancellationToken cancellationToken = default)
         => RequestAsync<CampaignBouncedContacts>(HttpMethod.Get, $"/campaigns/{E(campaignId)}/bounced-contacts", null, null, cancellationToken);
@@ -121,6 +127,9 @@ public partial class SendDartClient
 
     public Task<CampaignFollowupCanceled> CampaignDeleteFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default)
         => RequestAsync<CampaignFollowupCanceled>(HttpMethod.Delete, $"/campaigns/{E(campaignId)}/followups/{E(followupId)}", null, null, cancellationToken);
+
+    public Task<CampaignFollowupRetried> CampaignRetryFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default)
+        => RequestAsync<CampaignFollowupRetried>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/followups/{E(followupId)}/retry", null, null, cancellationToken);
 
     // ---- Segments ----
 

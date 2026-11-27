@@ -121,3 +121,6 @@ class TestCampaigns(RecordingTestCase):
         self.response = {"object": "campaign_followup", "id": "cfu_1", "canceled": True}
         self.assertTrue(senddart.Campaigns.remove_followup("cmp_1", "cfu/1")["canceled"])
         self.assertCall("DELETE", "/campaigns/cmp_1/followups/cfu%2F1")
+        self.response = {"object": "campaign_followup", "id": "cfu_1", "status": "scheduled"}
+        self.assertEqual(senddart.Campaigns.retry_followup("cmp_1", "cfu/1")["status"], "scheduled")
+        self.assertCall("POST", "/campaigns/cmp_1/followups/cfu%2F1/retry")

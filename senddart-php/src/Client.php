@@ -36,9 +36,10 @@ class Client
      * column is VARCHAR(255)); anything outside it is a
      * 400 `invalid_idempotency_key`. The header is honoured by
      * `POST /emails`, `POST /emails/batch`, received-email reply/forward,
-     * campaign create, campaign follow-up create, campaign test sends and the
+     * campaign create, campaign follow-up create, campaign test sends,
+     * campaign send and continue, event send (`POST /events/send`) and the
      * inbox sends (thread reply/forward, draft send). Do not rely on it
-     * elsewhere: an endpoint that ignores it (`POST /events/send`, for one)
+     * elsewhere: an endpoint that ignores it (`POST /events`, for one)
      * creates a second resource on a retry.
      *
      * The SDK does not check the length itself: the server is the authority.
@@ -95,6 +96,7 @@ class Client
         $transport = $options['transport'] ?? new CurlTransport(
             (int) ($options['timeout'] ?? 30),
             (int) (self::opt($options, 'maxRetries') ?? 2),
+            (string) parse_url($this->baseUrl, PHP_URL_PATH),
         );
         if (!$transport instanceof TransportInterface) {
             throw new \InvalidArgumentException('SendDart: "transport" must implement TransportInterface.');

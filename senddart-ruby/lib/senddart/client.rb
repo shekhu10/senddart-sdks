@@ -63,11 +63,15 @@ module SendDart
       [%r{/segments/[^/]+/move\z}, 300]
     ].freeze
 
-    # Sends the server deduplicates by Idempotency-Key (one send per key for
-    # 24h): POST /emails, /emails/batch, received-email reply/forward, inbox
-    # reply/forward and inbox draft send. A generic 503 on a write is retried
-    # only for these, and only when a non-blank key was sent.
-    KEYED_SEND_PATH = %r{/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))\z}
+    # Writes the server deduplicates by Idempotency-Key (one answer per key for
+    # 24h): POST /emails, /emails/batch, received-email reply/forward,
+    # /campaigns, campaign test, follow-up create, send and continue,
+    # /events/send, inbox reply/forward and inbox draft send. A generic 503 on
+    # a write is retried only for these, and only when a non-blank key was
+    # sent. Matched on the whole API path (the base URL's own path removed), so
+    # POST /events (an event definition) and any longer path that merely ends
+    # the same way are not retried.
+    KEYED_SEND_PATH = %r{\A/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?|campaigns(?:/[^/]+/(?:test|followups|send|continue))?|events/send|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))\z}
 
     # Upper bound (seconds) on any single backoff wait.
     MAX_BACKOFF_SECONDS = 30.0
@@ -76,10 +80,10 @@ module SendDart
     # 1-255 characters measured after it trims the value — 255, not 256 — and
     # answers anything else with 400 invalid_idempotency_key. The header is
     # read by POST /emails, POST /emails/batch, received-email reply/forward,
-    # campaign create, campaign follow-up create, campaign test sends, and
-    # inbox reply/forward/draft send. Do not rely on it elsewhere: an endpoint
-    # that ignores it (POST /events/send, for one) creates a second resource
-    # on a retry.
+    # campaign create, campaign follow-up create, campaign test sends,
+    # campaign send and continue, event send (POST /events/send), and inbox
+    # reply/forward/draft send. Do not rely on it elsewhere: an endpoint that
+    # ignores it (POST /events, for one) creates a second resource on a retry.
     #
     # Exposed for discoverability only: the SDK sends the key as given and lets
     # the server be the authority.
@@ -172,7 +176,14 @@ module SendDart
       return true if PRE_APPLICATION_ERRORS.include?(body["name"])
 
       req.method == "POST" && !req["Idempotency-Key"].to_s.strip.empty? &&
-        KEYED_SEND_PATH.match?(uri.path)
+        KEYED_SEND_PATH.match?(api_path(uri))
+    end
+
+    # The request's path without the base URL's own path ("/api/campaigns" →
+    # "/campaigns"), which is what KEYED_SEND_PATH is written against.
+    def api_path(uri)
+      base = URI.parse(SendDart.base_url.to_s.sub(%r{/+\z}, "")).path.to_s
+      uri.path.start_with?(base) ? uri.path[base.length..] : uri.path
     end
 
     # Which 429s waiting can cure: the request-rate limit, and a reputation

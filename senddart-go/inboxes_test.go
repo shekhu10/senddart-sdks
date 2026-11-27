@@ -267,6 +267,37 @@ func TestInboxThreadEmails(t *testing.T) {
 	}
 }
 
+// ListEmailsWithParams sends limit and after only when set, and the answer's
+// has_more says whether another page follows.
+func TestInboxThreadEmailsPaging(t *testing.T) {
+	var queries []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		expectCall(t, r, http.MethodGet, "/inboxes/inb_1/threads/thr_1/emails")
+		queries = append(queries, r.URL.RawQuery)
+		w.Write([]byte(`{"object":"list","has_more":true,"data":[{"object":"inbox_email","id":"msg_2"}]}`))
+	})
+	ctx := context.Background()
+	page, err := client.Inboxes.Threads.ListEmailsWithParams(ctx, "inb_1", "thr_1", &ListInboxThreadEmailsRequest{Limit: 1, After: "msg_1"})
+	if err != nil || !page.HasMore || page.Data[0].Id != "msg_2" {
+		t.Fatalf("ListEmailsWithParams = %+v, %v", page, err)
+	}
+	if _, err := client.Inboxes.Threads.ListEmailsWithParams(ctx, "inb_1", "thr_1", &ListInboxThreadEmailsRequest{Limit: 50}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Inboxes.Threads.ListEmailsWithParams(ctx, "inb_1", "thr_1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Inboxes.Threads.ListEmails("inb_1", "thr_1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"after=msg_1&limit=1", "limit=50", "", ""}
+	for i := range want {
+		if queries[i] != want[i] {
+			t.Errorf("query %d = %q, want %q", i, queries[i], want[i])
+		}
+	}
+}
+
 func TestInboxThreadReplyAndForward(t *testing.T) {
 	var bodies []map[string]any
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {

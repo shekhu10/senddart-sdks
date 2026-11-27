@@ -302,10 +302,12 @@ client.Campaigns.Create(&senddart.CreateCampaignRequest{
 })
 client.Campaigns.Send(id, &senddart.SendCampaignRequest{ScheduledAt: at})
 // A manual batch: only the next 500 recipients not sent to yet. Repeat for the
-// next batch; Campaigns.Batches(id) says how many remain (read it after a
-// timeout before calling again). SendDetailed returns the whole answer where
-// Send returns the id.
-sent, _ := client.Campaigns.SendDetailed(id, &senddart.SendCampaignRequest{RecipientLimit: 500})
+// next batch; Campaigns.Batches(id) says how many remain. With an
+// IdempotencyKey a retry replays the first answer instead of sending the next
+// batch. SendDetailed returns the whole answer where Send returns the id.
+sent, _ := client.Campaigns.SendDetailedWithOptions(ctx, id,
+	&senddart.SendCampaignRequest{RecipientLimit: 500},
+	&senddart.RequestOptions{IdempotencyKey: id + "-batch-3"})
 fmt.Println(sent.Status, sent.Recipients, sent.BatchId, sent.SelectedCount)
 client.Campaigns.Stats(id)      // counts, rates, top 50 links
 client.Campaigns.Engagement(id) // who opened / clicked / replied
@@ -316,7 +318,8 @@ client.Campaigns.SaveAsTemplate(id) // new draft template from the campaign's co
 client.Campaigns.TestWithOptions(ctx, id, // "[Test] " copy to 1-5 inboxes; status unchanged
 	&senddart.CampaignTestRequest{To: []string{"you@yourdomain.com"}},
 	&senddart.RequestOptions{IdempotencyKey: "test-" + id})
-client.Campaigns.ContinueSending(id) // resume a paused campaign
+client.Campaigns.ContinueSendingWithOptions(ctx, id, // resume a paused campaign
+	&senddart.RequestOptions{IdempotencyKey: id + "-continue-1"})
 client.Campaigns.Batches(id)         // manual send batches + remaining recipients
 review, _ := client.Campaigns.BouncedContacts(id) // count, sample, version
 client.Campaigns.RemoveBouncedContacts(id, review.Version) // 409 if the list changed since
@@ -441,7 +444,9 @@ client.Inboxes.Threads.SetLabels(inbox.Id, th.Id, &senddart.SetInboxThreadLabels
 client.Inboxes.Threads.RemoveLabel(inbox.Id, th.Id, label.Id)
 client.Inboxes.Threads.Remove(inbox.Id, th.Id) // to Trash; again from Trash deletes it
 
-emails, _ := client.Inboxes.Threads.ListEmails(inbox.Id, th.Id) // oldest first
+// Oldest first, up to 100 a page; while HasMore, pass After: the last email's Id.
+emails, _ := client.Inboxes.Threads.ListEmailsWithParams(ctx, inbox.Id, th.Id,
+	&senddart.ListInboxThreadEmailsRequest{Limit: 100})
 last := emails.Data[len(emails.Data)-1]
 client.Inboxes.Threads.ReplyWithOptions(ctx, inbox.Id, th.Id, last.Id,
 	&senddart.ReplyInboxThreadEmailRequest{Html: "<p>Thanks — we are on it.</p>"},
@@ -497,13 +502,14 @@ client.Automations.AddStep(automation.Id, &senddart.AddAutomationStepRequest{
 })
 client.Automations.Update(automation.Id, &senddart.UpdateAutomationRequest{Status: "enabled"})
 
-// Fire a custom event — only yourdomain.com's automations are triggered
-client.Events.Send(&senddart.SendEventRequest{
+// Fire a custom event — only yourdomain.com's automations are triggered. The
+// key makes a retry replay the first answer instead of recording it twice.
+client.Events.SendWithOptions(ctx, &senddart.SendEventRequest{
 	Event:  "signup.completed",
 	Domain: "yourdomain.com",
 	Email:  "delivered@test.senddart.com",
 	Data:   map[string]any{"plan": "pro"},
-})
+}, &senddart.RequestOptions{IdempotencyKey: "signup-ada-2026-11"})
 // The plan's run limit no longer refuses the event (no 429): it is recorded,
 // and RunLimitReached says it kept the contact out of an automation.
 
@@ -663,12 +669,14 @@ a `400 invalid_idempotency_key`. Reusing a key with a different payload is a `40
 in flight is a `409` `concurrent_idempotent_requests`; once the original
 completes, its response is replayed.
 
-`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends, inbox sends, campaign create and campaign follow-up create honour the header — i.e.
+`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends, inbox sends, campaign create, send and continue, campaign follow-up create and event send honour the header — i.e.
 `Emails.SendWithOptions`, `Batch.SendEmailsWithOptions`, `Emails.Receiving.ReplyWithOptions`, `Emails.Receiving.ForwardWithOptions`,
 `Campaigns.TestWithOptions`, `Inboxes.Threads.ReplyWithOptions` / `ForwardWithOptions`, `Inboxes.Drafts.SendWithOptions`,
 `Campaigns.CreateWithOptions`, `Campaigns.CreateFollowupWithOptions`,
-and the deprecated `Batch.SendWithOptions`. Everywhere else it is ignored, so a retry creates a
-second resource; `Events.SendWithOptions` is deprecated for exactly that reason.
+`Campaigns.SendWithOptions` / `SendDetailedWithOptions`, `Campaigns.ContinueSendingWithOptions`,
+`Events.SendWithOptions`, and the deprecated `Batch.SendWithOptions`. With a key,
+these calls are also retried after a generic `503`. Everywhere else the key is
+ignored (`Events.Create` included), so a retry creates a second resource.
 De-duplicate on your side instead.
 
 ### Rate limits and retries
@@ -705,9 +713,10 @@ MIT
 ## Recovery and tracking contracts
 
 Use a stable, unique operation key for each intended send, batch, reply, or
-forward. Keep the same key and payload when recovering that operation. These
-are the supported idempotent send endpoints; events do not implement this
-header. Existing calls without options still work.
+forward. Keep the same key and payload when recovering that operation. The
+calls listed under **Idempotency** are the supported idempotent endpoints;
+event send is one of them, event create is not. Existing calls without options
+still work.
 
 ```go
 mb.Emails.Receiving.ReplyWithOptions(ctx, id, reply, &senddart.RequestOptions{IdempotencyKey: "reply-operation-1"})

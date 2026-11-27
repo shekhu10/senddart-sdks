@@ -23,8 +23,9 @@ USER_AGENT = f"senddart-python/{VERSION}"
 # server trims the value -- the storage column is VARCHAR(255), so 255, not
 # 256) and rejects anything else with `invalid_idempotency_key` (400). Only
 # POST /emails, POST /emails/batch, received-email reply/forward, campaign
-# create, campaign follow-up create, campaign test sends, and inbox
-# reply/forward/draft send read the header at all; every other endpoint ignores it, so a retry there
+# create, campaign follow-up create, campaign test sends, campaign send and
+# continue, event send (/events/send), and inbox reply/forward/draft send read
+# the header at all; every other endpoint ignores it, so a retry there
 # creates a second resource.
 #
 # Exported for discoverability only -- the SDK sends the key as given and lets
@@ -54,12 +55,17 @@ _TIMEOUT_FLOORS = (
     (re.compile(r"^/automations/[^/]+/ai$"), 120.0),
     (re.compile(r"^/segments/[^/]+/move$"), 300.0),
 )
-# Sends the server deduplicates by Idempotency-Key (one send per key for 24h):
-# POST /emails, /emails/batch, received-email reply/forward, inbox
+# Writes the server deduplicates by Idempotency-Key (one answer per key for
+# 24h): POST /emails, /emails/batch, received-email reply/forward, /campaigns,
+# campaign test, follow-up create, send and continue, /events/send, inbox
 # reply/forward and inbox draft send. A generic 503 on a write is retried only
-# for these, and only when a non-blank key was sent.
+# for these, and only when a non-blank key was sent. Matched on the whole API
+# path (no base URL, no query), so POST /events (an event definition) and any
+# longer path that merely ends the same way are not retried.
 _KEYED_SEND_PATH = re.compile(
-    r"/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
+    r"^/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
+    r"|campaigns(?:/[^/]+/(?:test|followups|send|continue))?"
+    r"|events/send"
     r"|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$"
 )
 
@@ -87,7 +93,7 @@ def timeout_for(method, path, timeout):
     return timeout
 
 
-def _retry_allowed(req, status, body):
+def _retry_allowed(req, status, body, path=""):
     count = body.get("sent_count")
     if (body.get("id") or (isinstance(count, (int, float)) and count > 0)
             or body.get("sent") or body.get("reserved")
@@ -109,7 +115,7 @@ def _retry_allowed(req, status, body):
                             "sending_configuration_unavailable", "contacts_busy", "contacts_timeout"):
         return True
     return bool(req.get_method() == "POST" and (req.get_header("Idempotency-key") or "").strip()
-                and _KEYED_SEND_PATH.search(req.full_url))
+                and _KEYED_SEND_PATH.search(path))
 
 
 def path_escape(value):
@@ -308,7 +314,7 @@ def request(method, path, body=None, options=None):
     req = urllib.request.Request(
         base_url + path, data=data, headers=_headers(api_key, True, options), method=method
     )
-    raw = _send(req, timeout_for(method, path, timeout), max_retries)
+    raw = _send(req, timeout_for(method, path, timeout), max_retries, path)
     if not raw:
         return None
     try:
@@ -326,11 +332,13 @@ def request_raw(method, path, options=None):
     req = urllib.request.Request(
         base_url + path, data=None, headers=_headers(api_key, False, options), method=method
     )
-    return _send(req, timeout_for(method, path, timeout), max_retries)
+    return _send(req, timeout_for(method, path, timeout), max_retries, path)
 
 
-def _send(req, timeout, max_retries):
-    """Send with a socket timeout, retrying only 429/503 (Retry-After aware)."""
+def _send(req, timeout, max_retries, path=""):
+    """Send with a socket timeout, retrying only 429/503 (Retry-After aware).
+    ``path`` is the API path the request was built from (what the keyed-send
+    retry rule matches)."""
     attempt = 0
     while True:
         try:
@@ -361,7 +369,7 @@ def _send(req, timeout, max_retries):
             should_retry = (
                 err.code in _RETRYABLE_STATUS
                 and attempt < max_retries
-                and _retry_allowed(req, err.code, _parse_body(raw))
+                and _retry_allowed(req, err.code, _parse_body(raw), path)
                 and wait <= MAX_RETRY_WAIT
             )
             if should_retry:

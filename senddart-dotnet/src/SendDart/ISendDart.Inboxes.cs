@@ -82,8 +82,16 @@ public partial interface ISendDart
     /// <summary>Take one label off. DELETE /inboxes/:id/threads/:thread_id/labels/:label_id</summary>
     Task<InboxThread> InboxThreadRemoveLabelAsync(string inboxId, string threadId, string labelId, CancellationToken cancellationToken = default);
 
-    /// <summary>Every message of the conversation, oldest first. GET /inboxes/:id/threads/:thread_id/emails</summary>
+    /// <summary>The first page (up to 100) of the conversation's messages, oldest first. GET /inboxes/:id/threads/:thread_id/emails</summary>
     Task<ListResponse<InboxEmail>> InboxThreadListEmailsAsync(string inboxId, string threadId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// One page of the conversation's messages, oldest first: <c>Limit</c> 1–100
+    /// (default 100). While <see cref="ListResponse{T}.HasMore"/> is true, call
+    /// again with <c>After</c> = the last email's id. Pages forward only; a
+    /// <c>Before</c> is refused. GET /inboxes/:id/threads/:thread_id/emails
+    /// </summary>
+    Task<ListResponse<InboxEmail>> InboxThreadListEmailsAsync(string inboxId, string threadId, PaginationOptions? pagination, CancellationToken cancellationToken = default);
 
     /// <summary>One message. GET /inboxes/:id/threads/:thread_id/emails/:email_id</summary>
     Task<InboxEmail> InboxThreadRetrieveEmailAsync(string inboxId, string threadId, string emailId, CancellationToken cancellationToken = default);

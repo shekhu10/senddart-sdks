@@ -108,14 +108,15 @@ function register({ group, leaf, act }) {
     leaf(campaigns, 'send <id>', 'Send a campaign now, schedule it, or send its next manual batch')
       .option('--scheduled-at <when>', "ISO 8601 timestamp, or a phrase like 'in 1 min' (in the future, max 30 days ahead)")
       .option('--schedule-timezone <tz>', 'IANA timezone daily batching evaluates batch-days in')
-      .option('--recipient-limit <n>', 'send a manual batch: only the next <n> recipients not attempted yet (1-100000)'),
+      .option('--recipient-limit <n>', 'send a manual batch: only the next <n> recipients not attempted yet (1-100000)')
+      .option('--idempotency-key <key>', IDEMPOTENCY_KEY_HELP),
     ({ client, opts, args: [id] }) => {
       const payload = clean({
         scheduled_at: opts.scheduledAt,
         schedule_timezone: opts.scheduleTimezone,
         recipient_limit: toInt(opts.recipientLimit, '--recipient-limit'),
       });
-      return client.campaigns.send(id, Object.keys(payload).length ? payload : undefined);
+      return client.campaigns.send(id, Object.keys(payload).length ? payload : undefined, ...keyed(opts));
     },
   );
 
@@ -205,8 +206,9 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    leaf(campaigns, 'continue <id>', 'Resume a paused campaign once the server checks pass'),
-    ({ client, args: [id] }) => client.campaigns.continueSending(id),
+    leaf(campaigns, 'continue <id>', 'Resume a paused campaign once the server checks pass')
+      .option('--idempotency-key <key>', IDEMPOTENCY_KEY_HELP),
+    ({ client, opts, args: [id] }) => client.campaigns.continueSending(id, ...keyed(opts)),
   );
 
   act(
@@ -253,6 +255,12 @@ function register({ group, leaf, act }) {
   act(
     leaf(campaigns, 'followup-cancel <id> <followupId>', 'Cancel a follow-up (pending deliveries stop)'),
     ({ client, args: [id, followupId] }) => client.campaigns.removeFollowup(id, followupId),
+  );
+
+  // Takes no --idempotency-key: the API does not de-duplicate this call.
+  act(
+    leaf(campaigns, 'followup-retry <id> <followupId>', 'Send a failed follow-up again to the recipients it has not reached'),
+    ({ client, args: [id, followupId] }) => client.campaigns.retryFollowup(id, followupId),
   );
 
   act(

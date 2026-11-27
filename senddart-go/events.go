@@ -93,15 +93,13 @@ func (s *EventsService) Send(params *SendEventRequest) (*SendEventResponse, erro
 
 // SendWithContext sends a custom event. POST /events/send
 func (s *EventsService) SendWithContext(ctx context.Context, params *SendEventRequest) (*SendEventResponse, error) {
-	return request[SendEventResponse](ctx, s.client, http.MethodPost, "/events/send", params, nil)
+	return s.SendWithOptions(ctx, params, nil)
 }
 
-// SendWithOptions sends a custom event with per-request options.
-// POST /events/send
-//
-// Deprecated: this endpoint does not honour Idempotency-Key (see
-// RequestOptions.IdempotencyKey for the routes that do), so a retry here
-// ingests a second event. Use SendWithContext.
+// SendWithOptions sends a custom event with per-request options: an
+// IdempotencyKey (1-255 characters) makes a repeat with the same key and body
+// return the first answer instead of recording the event — and enrolling the
+// contact — a second time. POST /events/send
 func (s *EventsService) SendWithOptions(ctx context.Context, params *SendEventRequest, opts *RequestOptions) (*SendEventResponse, error) {
 	return request[SendEventResponse](ctx, s.client, http.MethodPost, "/events/send", params, opts)
 }
@@ -110,9 +108,9 @@ func (s *EventsService) SendWithOptions(ctx context.Context, params *SendEventRe
 // POST /events
 //
 // There is deliberately no CreateWithOptions: this endpoint does not honour
-// Idempotency-Key either — only POST /emails, POST /emails/batch, and received-email reply/forward read the
-// header. A duplicate event name is already rejected with a 422
-// validation_error, so a retry is safe without one.
+// Idempotency-Key (see RequestOptions.IdempotencyKey for the routes that do).
+// A duplicate event name is already rejected with a 422 validation_error, so
+// a retry is safe without one.
 func (s *EventsService) Create(params *CreateEventRequest) (*EventDefinition, error) {
 	return s.CreateWithContext(context.Background(), params)
 }

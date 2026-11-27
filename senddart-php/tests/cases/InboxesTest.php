@@ -80,6 +80,15 @@ check_same('threads.removeLabel: path', '/inboxes/7/threads/t_1/labels/l_1', $t-
 
 $mb->inboxes->threads->listEmails('7', 't_1');
 check_same('threads.listEmails: path', '/inboxes/7/threads/t_1/emails', $t->lastPath());
+$t->queue(200, ['object' => 'list', 'has_more' => true, 'data' => [['object' => 'inbox_email', 'id' => 'm_2']]]);
+$page = $mb->inboxes->threads->listEmails('7', 't_1', ['limit' => 1, 'after' => 'm_1']);
+check_same('threads.listEmails: limit + after in the query', '/inboxes/7/threads/t_1/emails?limit=1&after=m_1', $t->lastPath());
+check_same('threads.listEmails: has_more readable', true, $page['has_more']);
+check_same('threads.listEmails: page rows', 'm_2', $page['data'][0]['id']);
+$mb->inboxes->threads->listEmails('7', 't_1', ['limit' => 50]);
+check_same('threads.listEmails: limit alone', '/inboxes/7/threads/t_1/emails?limit=50', $t->lastPath());
+$mb->inboxes->threads->listEmails('7', 't_1', []);
+check_same('threads.listEmails: no params, no query', '/inboxes/7/threads/t_1/emails', $t->lastPath());
 $mb->inboxes->threads->getEmail('7', 't_1', 'm_1');
 check_same('threads.getEmail: path', '/inboxes/7/threads/t_1/emails/m_1', $t->lastPath());
 

@@ -233,6 +233,15 @@ $t->queue(200, ['object' => 'contact_import', 'imported' => 8, 'skipped' => 2, '
 $res = $mb->contacts->import(['audienceId' => 'aud_1', 'csv' => "email\na@b.com"]);
 check_same('contacts.import: bad_rows', [['row' => 7, 'reason' => 'Not a valid email address.']], $res['bad_rows']);
 check_same('contacts.import: duplicate_rows', 1, $res['duplicate_rows']);
+$t->queue(201, ['object' => 'sheet_import', 'imported' => 2, 'segment_id' => null,
+    'bad_rows' => [['row' => 3, 'reason' => 'Not a valid email.']], 'duplicate_rows' => 1]);
+$res = $mb->audiences->importSheet('aud_1', ['url' => 'https://docs.google.com/x']);
+check_same('audiences.importSheet: bad_rows', [['row' => 3, 'reason' => 'Not a valid email.']], $res['bad_rows']);
+check_same('audiences.importSheet: duplicate_rows', 1, $res['duplicate_rows']);
+$t->queue(201, ['object' => 'sheet_import', 'imported' => 2, 'segment_id' => null, 'segment_name' => null,
+    'segment_skipped' => ['reason' => 'segment_limit_reached', 'message' => 'Limit reached.']]);
+$res = $mb->audiences->importSheet('aud_1', ['url' => 'https://docs.google.com/x']);
+check_same('audiences.importSheet: no segment', [null, 'segment_limit_reached'], [$res['segment_id'], $res['segment_skipped']['reason']]);
 
 // ---- automations: insufficient_automation_runs (409, not retried) and allow_partial ----
 $t->queue(409, ['statusCode' => 409, 'name' => 'insufficient_automation_runs', 'message' => 'x', 'contacts' => 1200, 'runs_left' => 200]);

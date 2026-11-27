@@ -35,5 +35,14 @@
   {"name":"unsupported key cannot protect draft creation","method":"POST","path":"/inboxes/inb_1/drafts","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
   {"name":"keyed draft send with an empty draft id","method":"POST","path":"/inboxes/inb_1/drafts//send","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
   {"name":"keyed send with a trailing slash","method":"POST","path":"/emails/","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
-  {"name":"keyed draft send with a trailing slash","method":"POST","path":"/inboxes/inb_1/drafts/idr_1/send/","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1}
+  {"name":"keyed draft send with a trailing slash","method":"POST","path":"/inboxes/inb_1/drafts/idr_1/send/","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"keyed campaign send proxy outage","method":"POST","path":"/campaigns/c_1/send","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
+  {"name":"unkeyed campaign send proxy outage","method":"POST","path":"/campaigns/c_1/send","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"keyed campaign continue proxy outage","method":"POST","path":"/campaigns/c_1/continue","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
+  {"name":"keyed event send proxy outage","method":"POST","path":"/events/send","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
+  {"name":"keyed campaign create proxy outage","method":"POST","path":"/campaigns","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
+  {"name":"keyed campaign follow-up create proxy outage","method":"POST","path":"/campaigns/c_1/followups","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
+  {"name":"keyed campaign test proxy outage","method":"POST","path":"/campaigns/c_1/test","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
+  {"name":"keyed campaign send with an empty campaign id","method":"POST","path":"/campaigns//send","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"follow-up retry takes no key, so a key buys no retry","method":"POST","path":"/campaigns/c_1/followups/f_1/retry","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1}
 ]

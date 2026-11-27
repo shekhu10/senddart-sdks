@@ -116,3 +116,33 @@ foreach (['', '/', '?trace=1'] as $suffix) {
         check_same("recovery: {$path}{$suffix} retried like /emails{$suffix}", $expected, $attempts($path . $suffix));
     }
 }
+
+// Campaign send / continue and event send are keyed sends too: a generic 503 is
+// retried with a key, never without, and only on the exact API path — with the
+// client's own base URL path (default '/api') removed first.
+$campaignSends = [
+    'campaign send' => fn ($mb, array $o) => $mb->campaigns->send('c_1', [], $o),
+    'campaign continue' => fn ($mb, array $o) => $mb->campaigns->continueSending('c_1', $o),
+    'event send' => fn ($mb, array $o) => $mb->events->send(['event' => 'x', 'domain' => 'yourdomain.com', 'email' => 'u@example.com'], $o),
+];
+foreach ($campaignSends as $name => $send) {
+    foreach ([[['idempotencyKey' => "{$name}-1"], 2], [[], 1]] as [$options, $expected]) {
+        $t = new InboxOutageTransport();
+        try {
+            $send(\SendDart\SendDart::client('mb_test_key', ['transport' => $t]), $options);
+        } catch (\SendDart\Exceptions\SendDartException $e) {
+        }
+        check_same("recovery: {$name} attempts " . json_encode($options), $expected, count($t->requests));
+    }
+}
+foreach (['/campaigns' => 2, '/campaigns/c_1/test' => 2, '/events/send' => 2, '/events' => 1,
+    '/automations/a_1/events/send' => 1, '/audiences/a_1/campaigns' => 1, '/campaigns/c_1/cancel' => 1,
+    '/api/campaigns/c_1/send' => 2, '/api/events' => 1] as $path => $expected) {
+    check_same("recovery: keyed POST {$path}", $expected, $attempts($path));
+}
+// A client with its own base URL path passes it to the default transport.
+$custom = new \ReflectionProperty(\SendDart\Transport\CurlTransport::class, 'basePath');
+$client = \SendDart\SendDart::client('mb_test_key', ['baseUrl' => 'https://proxy.test/v2/api/']);
+$transport = (new \ReflectionProperty(\SendDart\Client::class, 'transport'))->getValue($client);
+check_same('recovery: default transport learns the base URL path', '/v2/api', $custom->getValue($transport));
+

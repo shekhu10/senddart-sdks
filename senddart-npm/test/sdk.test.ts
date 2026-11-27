@@ -100,10 +100,9 @@ test('the Idempotency-Key bound is exported, and the key is sent verbatim', asyn
   assert.equal(calls[0].headers['Idempotency-Key'], tooLong);
 });
 
-// Only POST /emails, POST /emails/batch, and received-email reply/forward honour the header. events.send still
-// ACCEPTS and forwards a key (the options bag is shared), but the API ignores
-// it there — the method's doc comment says so.
-test('events.send still forwards an idempotency key the API will ignore', async () => {
+// events.send honours the header (a retry with the same key replays the first
+// answer instead of recording the event twice), so the key goes out verbatim.
+test('events.send forwards the Idempotency-Key header', async () => {
   const { fn, calls } = mockFetch(200, { object: 'event', id: 'ev-1' });
   const mb = new SendDart('mb_test', { baseUrl: 'https://api.test', fetch: fn });
   await mb.events.send(

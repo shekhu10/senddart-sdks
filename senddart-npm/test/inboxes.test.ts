@@ -133,6 +133,22 @@ test('inboxes.threads listEmails / getEmail', async () => {
   ]);
 });
 
+test('inboxes.threads.listEmails pages with limit / after and exposes has_more', async () => {
+  const email = { object: 'inbox_email', id: 'msg_2', inbox_id: 'inb_1', thread_id: 'thr_1', direction: 'out' };
+  const { mb, calls } = stub(200, { object: 'list', has_more: true, data: [email] });
+  const page = await mb.inboxes.threads.listEmails('inb_1', 'thr_1', { limit: 1, after: 'msg_1' });
+  const more: boolean | undefined = page.data?.has_more;
+  assert.equal(more, true);
+  assert.equal(page.data?.data[0].id, 'msg_2');
+  await mb.inboxes.threads.listEmails('inb_1', 'thr_1', { limit: 50 });
+  await mb.inboxes.threads.listEmails('inb_1', 'thr_1', {});
+  assert.deepEqual(calls.map(line), [
+    'GET /inboxes/inb_1/threads/thr_1/emails?limit=1&after=msg_1',
+    'GET /inboxes/inb_1/threads/thr_1/emails?limit=50',
+    'GET /inboxes/inb_1/threads/thr_1/emails',
+  ]);
+});
+
 test('inboxes.threads reply / forward POST the body and forward the Idempotency-Key', async () => {
   const sent = { object: 'email', id: 'em_1', inbox_id: 'inb_1', thread_id: 'thr_1' };
   const { mb, calls } = stub(200, sent);

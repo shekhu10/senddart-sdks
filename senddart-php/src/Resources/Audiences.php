@@ -43,6 +43,14 @@ class Audiences extends Resource
      * contact properties (usable as {{merge_tags}}); rows land in a fresh
      * segment. POST /audiences/:id/contacts/import-sheet
      *
+     * The answer carries 'bad_rows' (the first skipped rows, at most 20, as
+     * ['row' => …, 'reason' => …] by spreadsheet row number) and
+     * 'duplicate_rows' (rows that repeated an email from an earlier row), as
+     * the CSV import does. At the plan's segment limit the contacts are still
+     * imported but no segment is made: 'segment_id' and 'segment_name' are
+     * null and 'segment_skipped' is ['reason' => 'segment_limit_reached',
+     * 'message' => …].
+     *
      * @param array $payload ['url' => sheet URL, 'segment_name' => …]
      */
     public function importSheet(string $audienceId, array $payload): array

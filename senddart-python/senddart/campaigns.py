@@ -151,7 +151,7 @@ class Campaigns:
         return http_client.request("PATCH", f"/campaigns/{_e(campaign_id)}", params)
 
     @classmethod
-    def send(cls, campaign_id, params=None):
+    def send(cls, campaign_id, params=None, options=None):
         """Send now, or schedule with ``{"scheduled_at": ...}`` — which must be
         in the future (a time at or before now is a 422 ``validation_error``).
         An optional ``"schedule_timezone"`` (IANA name) is persisted onto the
@@ -165,13 +165,13 @@ class Campaigns:
         "recipients"}``, plus ``"batch_id"`` and ``"selected_count"`` for a
         manual batch. Only ``id`` is guaranteed — read the rest with ``.get``.
 
-        No idempotency key here. A second call on a campaign already sending is
-        refused (``validation_error``), but a repeated ``recipient_limit`` call
-        after a batch finished sends the NEXT batch — after a timeout, read
-        :meth:`batches` before calling again.
+        ``options={"idempotency_key": ...}`` makes a repeat with the same key
+        and body return the first answer instead of a second send — so a
+        retried ``recipient_limit`` call cannot send the NEXT batch. Without a
+        key, read :meth:`batches` after a timeout before calling again.
         POST /campaigns/:id/send"""
         return http_client.request(
-            "POST", f"/campaigns/{_e(campaign_id)}/send", params if params is not None else {}
+            "POST", f"/campaigns/{_e(campaign_id)}/send", params if params is not None else {}, options
         )
 
     @classmethod
@@ -230,13 +230,15 @@ class Campaigns:
         return http_client.request("POST", f"/campaigns/{_e(campaign_id)}/template")
 
     @classmethod
-    def continue_sending(cls, campaign_id):
+    def continue_sending(cls, campaign_id, options=None):
         """Resume a campaign the server ``paused`` (reputation or limit pause)
         once its checks pass. Needs the send scope. Returns ``{"id", "status":
         "queued", "remaining"}``; a campaign that is not paused, changed, or has
         nothing left is a 409 ``validation_error``, and quota/plan/reputation
-        gates raise their usual names. POST /campaigns/:id/continue"""
-        return http_client.request("POST", f"/campaigns/{_e(campaign_id)}/continue")
+        gates raise their usual names. ``options={"idempotency_key": ...}``
+        makes a repeat with the same key return the first answer instead of
+        resuming twice. POST /campaigns/:id/continue"""
+        return http_client.request("POST", f"/campaigns/{_e(campaign_id)}/continue", None, options)
 
     @classmethod
     def bounced_contacts(cls, campaign_id):
@@ -321,6 +323,22 @@ class Campaigns:
         DELETE /campaigns/:id/followups/:followup_id"""
         return http_client.request(
             "DELETE", f"/campaigns/{_e(campaign_id)}/followups/{_e(followup_id)}"
+        )
+
+    @classmethod
+    def retry_followup(cls, campaign_id, followup_id):
+        """Send a ``failed`` follow-up again, once its ``failure_reason`` is
+        fixed, to the recipients it has not reached (nobody gets it twice).
+        Works for inline and managed follow-ups; write + send scope. Returns
+        ``{"object": "campaign_followup", "id", "status"}`` (``scheduled``, or
+        ``active`` for an automatic one). A 409 ``validation_error`` when it
+        is not failed, nothing is left, or the campaign can no longer send
+        follow-ups; 422 when the From domain is not verified or it needs opens
+        with open tracking off. Takes no idempotency key: after a timeout,
+        check :meth:`get` before calling again.
+        POST /campaigns/:id/followups/:followup_id/retry"""
+        return http_client.request(
+            "POST", f"/campaigns/{_e(campaign_id)}/followups/{_e(followup_id)}/retry"
         )
 
     @classmethod

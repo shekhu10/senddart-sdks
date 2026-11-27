@@ -175,6 +175,15 @@ public class ApiParityTests
         Assert.Equal("cf_1", r.Id);
     }
 
+    [Fact]
+    public async Task CampaignRetryFollowup_PostsRetryAndReadsStatus()
+    {
+        var (client, stub) = CreateClient("""{"object":"campaign_followup","id":"cf_1","status":"active"}""");
+        var r = await client.CampaignRetryFollowupAsync("cmp_1", "cf_1");
+        AssertRequest(stub, HttpMethod.Post, "/campaigns/cmp_1/followups/cf_1/retry");
+        Assert.Equal(("cf_1", "active"), (r.Id, r.Status));
+    }
+
     // ---- Automations ----
 
     [Fact]
