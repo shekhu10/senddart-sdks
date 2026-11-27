@@ -225,10 +225,32 @@ class SendDartException extends \Exception
      * The reputation-gate detail on `reputation_paused` /
      * `reputation_limit_exceeded`, else null.
      *
+     * Every enum-like field is a plain string, so a value newer than this SDK
+     * is passed through as-is. Known values:
+     * - 'reason': warming_up, top_stage, complaint_throttle, bounce_throttle,
+     *   review_throttle, paused, blocked, platform_safety, domain_unavailable,
+     *   duplicate_send
+     * - 'cause': complaints, bounces, review (null when nothing caused it)
+     * - 'limit_window': hourly, daily — which window this request ran into
+     * - 'lifted_by': next_stage, window, recovery, review, retry
+     *
+     * 'requested' is how many recipients the rejected request asked for;
+     * 'next_stage' (or null) is the next warm-up stage, in the same shape
+     * `reputation->get()` returns; 'lifts_when' says in words what clears the
+     * limit.
+     *
      * @return null|array{
      *     retryable: bool, scope?: string, status?: string, scope_key?: string,
      *     hourly_limit?: int, daily_limit?: int, hourly_used?: int, daily_used?: int,
-     *     retry_at?: string, support_email?: string
+     *     retry_at?: string, support_email?: string,
+     *     reason?: string, cause?: null|string, stage?: int, max_stage?: int,
+     *     requested?: int, limit_window?: string,
+     *     next_stage?: null|array{
+     *         stage: int, hourly_limit: int, daily_limit: int,
+     *         requires: array{days_since_first_send: int, accepted_emails: int},
+     *         progress: array{days_since_first_send: int, accepted_emails: int}
+     *     },
+     *     lifted_by?: string, lifts_when?: string
      * }
      */
     public function getReputation(): ?array

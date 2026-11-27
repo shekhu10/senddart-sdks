@@ -80,6 +80,51 @@ check_same('errors: reputation scope_key', 'acme.com', $caught?->getReputation()
 check_same('errors: reputation retry_at', '2026-08-08T12:00:00.000Z', $caught?->getReputation()['retry_at'] ?? null);
 check_same('errors: reputation is not a limit error', null, $caught?->getLimit());
 
+// ---- the documented 429 reputation body exposes every 1.3.0 field ----
+[$mb, $t] = make_client();
+$repBody = json_decode((string) file_get_contents(__DIR__ . '/../fixtures/reputation-limit-error.json'), true);
+$t->queue(429, $repBody);
+$caught = null;
+try {
+    $mb->emails->send(['from' => 'a@acme.com', 'to' => 'b@example.com', 'subject' => 's']);
+} catch (SendDartException $e) {
+    $caught = $e;
+}
+$rep = $caught?->getReputation() ?? [];
+check_same('errors: reputation 1.3 statusCode', 429, $caught?->getStatusCode());
+check_same('errors: reputation 1.3 name', 'reputation_limit_exceeded', $caught?->getName());
+check_same('errors: reputation 1.3 detail in full', $repBody['reputation'], $rep);
+check_same('errors: reputation 1.3 retryable', true, $rep['retryable'] ?? null);
+check_same('errors: reputation 1.3 scope', 'tenant', $rep['scope'] ?? null);
+check_same('errors: reputation 1.3 status', 'throttled', $rep['status'] ?? null);
+check_same('errors: reputation 1.3 reason', 'complaint_throttle', $rep['reason'] ?? null);
+check_same('errors: reputation 1.3 cause', 'complaints', $rep['cause'] ?? null);
+check_same('errors: reputation 1.3 stage', 2, $rep['stage'] ?? null);
+check_same('errors: reputation 1.3 max_stage', 4, $rep['max_stage'] ?? null);
+check_same('errors: reputation 1.3 hourly_limit', 25, $rep['hourly_limit'] ?? null);
+check_same('errors: reputation 1.3 daily_limit', 100, $rep['daily_limit'] ?? null);
+check_same('errors: reputation 1.3 hourly_used', 25, $rep['hourly_used'] ?? null);
+check_same('errors: reputation 1.3 daily_used', 60, $rep['daily_used'] ?? null);
+check_same('errors: reputation 1.3 requested', 1, $rep['requested'] ?? null);
+check_same('errors: reputation 1.3 limit_window', 'hourly', $rep['limit_window'] ?? null);
+check_same('errors: reputation 1.3 retry_at', '2026-11-18T14:05:02.000Z', $rep['retry_at'] ?? null);
+check('errors: reputation 1.3 next_stage null kept', array_key_exists('next_stage', $rep) && $rep['next_stage'] === null);
+check_same('errors: reputation 1.3 lifted_by', 'recovery', $rep['lifted_by'] ?? null);
+check('errors: reputation 1.3 lifts_when', str_starts_with((string) ($rep['lifts_when'] ?? ''), 'The limit lifts on its own'));
+
+// A next_stage, a null cause and values newer than this SDK pass through as-is.
+$nextStage = ['stage' => 3, 'hourly_limit' => 1000, 'daily_limit' => 10000,
+    'requires' => ['days_since_first_send' => 7, 'accepted_emails' => 2000],
+    'progress' => ['days_since_first_send' => 4, 'accepted_emails' => 1025]];
+$error = SendDartException::fromResponse(429, ['statusCode' => 429, 'name' => 'reputation_limit_exceeded',
+    'message' => 'x', 'reputation' => ['retryable' => true, 'reason' => 'warming_up', 'cause' => null,
+    'limit_window' => 'daily', 'next_stage' => $nextStage, 'lifted_by' => 'some_new_way']]);
+check_same('errors: reputation next_stage', $nextStage, $error->getReputation()['next_stage'] ?? null);
+check('errors: reputation cause null kept', array_key_exists('cause', $error->getReputation() ?? [])
+    && $error->getReputation()['cause'] === null);
+check_same('errors: reputation limit_window daily', 'daily', $error->getReputation()['limit_window'] ?? null);
+check_same('errors: reputation unknown lifted_by passes through', 'some_new_way', $error->getReputation()['lifted_by'] ?? null);
+
 // ---- a partial batch failure names the emails that already went out ----
 [$mb, $t] = make_client();
 $t->queue(429, [
@@ -177,7 +222,7 @@ check_same('client: custom baseUrl', 'https://api.staging.senddart.com/emails/em
 $mb->emails->get('em_1');
 check('client: default base URL', str_starts_with($t->last()['url'], 'https://www.senddart.com/api/'));
 check('client: user-agent header present', in_array('User-Agent: senddart-php/' . \SendDart\SendDart::VERSION, $t->last()['headers'], true));
-check_same('client: version', '1.2.0', \SendDart\SendDart::VERSION);
+check_same('client: version', '1.3.0', \SendDart\SendDart::VERSION);
 
 // The API rejects a blank User-Agent with a 403 before authenticating, so every
 // request — JSON and raw/binary alike — must carry a non-empty one.

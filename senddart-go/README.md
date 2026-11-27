@@ -77,7 +77,7 @@ keeps the whole parsed body in `Body` for anything not modelled yet:
 | Field | Present on | Tells you |
 | --- | --- | --- |
 | `Limit` (`*PlanLimitDetail`) | `plan_limit_reached`, `daily_quota_exceeded`, `monthly_quota_exceeded`, `contact_limit_reached`, `ai_credits_exceeded`, `automation_quota_exceeded` | WHICH allowance ran out (`Kind`), `Used` / `Limit` / `Remaining`, the rolling `Period`, the current `Plan`, the cheapest `NextPlan` that would fit (nil when only Enterprise does), and prepaid `Credits` for the email-quota kinds |
-| `Reputation` (`*ReputationDetail`) | `reputation_paused`, `reputation_limit_exceeded`, `sending_service_unavailable` | whether it is `Retryable`, the `Scope` (`tenant` / `domain` / `platform`), hourly and daily counters, and `RetryAt` |
+| `Reputation` (`*ReputationDetail`) | `reputation_paused`, `reputation_limit_exceeded`, `sending_service_unavailable` | whether it is `Retryable`, the `Scope` (`tenant` / `domain` / `platform`), hourly and daily counters, and `RetryAt`; why (`Reason`, `Cause`), the warm-up `Stage` / `MaxStage` and `NextStage`, the `Requested` count and the `LimitWindow` that ran out, and what lifts it (`LiftedBy`, `LiftsWhen`) |
 | `Sent` / `SentCount` | a `POST /emails/batch` that failed part way through, with or without an `Idempotency-Key` | the emails that DID go out, so a retry does not send them twice. `SentCount` falls back to `len(Sent)` when the server omits it |
 | `FailedIndex` / `Errors` | a `POST /emails/batch` that failed part way through (`Errors` also on the `422` when no email could be sent) | the request position of the email that stopped the batch, and the emails left out earlier because they could not be mailed (`Index`, `Name`, `Message`). A batch that succeeds with some emails left out answers `200` with those in `BatchSendResponse.Errors` |
 | `Waiting` (`*int`) / `Oldest` (`*string`) | `409 waiting_enrollments` from `Automations.Update` | how many contacts were left waiting while the automation was off, and the ISO due time of the oldest. Not retryable as-is — repeat the update with `OnWaiting` (see [Automations](#automations)) |
@@ -197,7 +197,7 @@ all with `...WithContext` variants:
 `Contacts`, `ContactProperties`, `Campaigns`, `Segments`, `Topics`,
 `Templates`, `Automations`, `Webhooks`, `Events`, `ApiKeys`, `Logs`, `Polls`,
 `Account`, `Inboxes` (with nested `Labels`, `Threads`, `Drafts`, `Agent`),
-`Suppressions`, `Usage`.
+`Suppressions`, `Usage`, `Reputation`.
 
 ```go
 // Emails
@@ -258,6 +258,8 @@ client.Domains.Claim(&senddart.ClaimDomainRequest{Name: "example.com"})
 client.Domains.VerifyClaim(id)
 client.Domains.MxCheck("example.com") // are the MX records already ours?
 client.Domains.RecordsCSV(id)         // DNS records as CSV bytes — add them at your DNS provider
+// Domain.TrackingActive is true only when open/click tracking is on AND the
+// tracking subdomain is verified — there is no shared tracking host.
 // DetectDns / ApplyCloudflareDns / ApplyGoDaddyDns / ApplyNamecheapDns are
 // DEPRECATED: automatic DNS setup was retired on 2026-10-15 and the API answers
 // 410 dns_setup_disabled. They will be removed in 2.0.
@@ -380,6 +382,10 @@ client.Suppressions.BatchRemove(&senddart.BatchRemoveSuppressionsRequest{Emails:
 
 // Usage (meters and limits; a nil Limit means unlimited)
 client.Usage.Get()
+
+// Reputation (sending capacity: warm-up stage, hourly/daily limits and what
+// lifts them, for the account and each domain; a nil Limit means no limit)
+client.Reputation.Get()
 
 // Account
 client.Account.Get() // effective Plan, StoredPlan, AccountStatus, timezone
@@ -751,8 +757,9 @@ a new key. Reconcile original IDs first, then submit only known unattempted
 items as a new operation. Recovery fields remain available in the full error
 body as well as language-specific fields/accessors.
 
-Tracking health returns `custom_host`, `status` (`shared`, `ready`, or
-`unavailable`), and `checked_at`. Configure custom tracking through the domain
+Tracking health returns `custom_host`, `status` (`none`, `ready`, or
+`unavailable`; older servers answered `shared` instead of `none`), and
+`checked_at`. `none` means no tracking subdomain is set: mail is sent untracked. Configure custom tracking through the domain
 API and check health before relying on it. A healthy endpoint cannot guarantee
 an open event: recipients may block images, and coupon redemption alone is not
 proof that the tracking pixel loaded. SDKs preserve supplied HTML/text and do

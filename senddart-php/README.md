@@ -66,6 +66,10 @@ exception and return `null` on an ordinary error:
     // Reputation gates: whether waiting helps, and until when.
     if ($rep = $e->getReputation()) {
         echo $rep['scope'], $rep['retryable'] ? " until {$rep['retry_at']}" : ' (not retryable)';
+        // Why ('reason', e.g. 'complaint_throttle'; 'cause'), which window was
+        // hit ('limit_window': hourly | daily), 'requested', 'stage' /
+        // 'max_stage', 'next_stage', and what lifts it ('lifted_by', 'lifts_when').
+        echo $rep['lifts_when'] ?? '';
     }
 
     // A batch that failed part way through — do NOT resend these.
@@ -164,7 +168,7 @@ The client exposes one property per resource, each following a consistent
 `topics`, `templates`, `automations`, `webhooks`, `logs`, `events`,
 `apiKeys`, `polls`, `account`, `inboxes` (with `inboxes->labels`,
 `inboxes->threads`, `inboxes->drafts`, `inboxes->agent`), `suppressions`,
-`usage`.
+`usage`, `reputation`.
 
 ```php
 // Emails
@@ -216,6 +220,7 @@ $senddart->domains->claim(['name' => 'example.com']);
 $senddart->domains->verifyClaim($id);
 $senddart->domains->mxCheck('example.com');   // live MX lookup
 $csv = $senddart->domains->recordsCsv($id);   // DNS records as CSV text — add them at your DNS provider
+$senddart->domains->get($id)['tracking_active']; // true only when open/click tracking is on AND the tracking subdomain is verified
 // Deprecated: detectDns(), applyCloudflareDns(), applyGoDaddyDns() and
 // applyNamecheapDns(). Automatic DNS setup was retired on 2026-10-15 and the
 // API answers 410 dns_setup_disabled; each call reports E_USER_DEPRECATED.
@@ -326,6 +331,16 @@ $senddart->suppressions->batchRemove(['ids' => ['12'], 'emails' => ['b@example.c
 
 // Usage meters and limits ('limit' => null means unlimited)
 $senddart->usage->get();
+
+// Sending capacity (reputation limits) for the account and each domain:
+// 'status' (healthy | watch | throttled | paused | blocked), 'stage' of
+// 'max_stage', 'hourly' / 'daily' windows ('limit' => null means no limit),
+// 'next_stage' (or null) and 'lifts_when' — what clears a limit, in words.
+$capacity = $senddart->reputation->get();
+$capacity['account']['hourly']['remaining'];
+foreach ($capacity['domains'] as $d) {
+    echo "{$d['domain_name']}: {$d['label']} — {$d['summary']}";
+}
 
 // The account that owns the key: effective 'plan' (lapse-aware), 'stored_plan',
 // 'plan_expires_at', 'account_status', timezone, …
@@ -742,9 +757,12 @@ a new key. Reconcile original IDs first, then submit only known unattempted
 items as a new operation. Recovery fields remain available in the full error
 body as well as language-specific fields/accessors.
 
-Tracking health returns `custom_host`, `status` (`shared`, `ready`, or
-`unavailable`), and `checked_at`. Configure custom tracking through the domain
-API and check health before relying on it. A healthy endpoint cannot guarantee
+Tracking health returns `custom_host`, `status` (`ready`, `unavailable`, or
+`none` — no tracking subdomain is set, so mail is sent untracked; older servers
+answered `shared` instead), and `checked_at`. Tracking runs only through a
+verified tracking subdomain, which a domain's `tracking_active` reports.
+Configure custom tracking through the domain API and check health before
+relying on it. A healthy endpoint cannot guarantee
 an open event: recipients may block images, and coupon redemption alone is not
 proof that the tracking pixel loaded. SDKs preserve supplied HTML/text and do
 not infer opens or rewrite editor spacing.

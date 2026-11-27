@@ -49,6 +49,16 @@ public partial interface ISendDart
     /// </summary>
     Task<Usage> UsageRetrieveAsync(CancellationToken cancellationToken = default);
 
+    // ---- Reputation ----
+
+    /// <summary>
+    /// The account's sending capacity: warm-up stage, hourly and daily limits,
+    /// any throttle and what lifts it — for the account and for each domain
+    /// with its own state. A null <c>Limit</c> means no limit. Any key that can
+    /// read. GET /reputation
+    /// </summary>
+    Task<SendingCapacity> ReputationRetrieveAsync(CancellationToken cancellationToken = default);
+
     // ---- Logs ----
 
     /// <summary>

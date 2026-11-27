@@ -67,12 +67,17 @@ pub struct Domain {
     pub custom_return_path: Option<String>,
     pub open_tracking: Option<bool>,
     pub click_tracking: Option<bool>,
-    /// Open/click tracking subdomain label (`None` ⇒ tracking on the shared host).
+    /// Open/click tracking subdomain label (`None` ⇒ no tracking subdomain;
+    /// mail is sent untracked).
     pub tracking_subdomain: Option<String>,
     pub tls: Option<Tls>,
     pub capabilities: Option<DomainCapabilities>,
     pub tracking_domain: Option<String>,
     pub tracking_verified: Option<bool>,
+    /// Read-only: `true` only when open or click tracking is on AND the
+    /// tracking subdomain is verified. Tracking runs only through a verified
+    /// tracking subdomain; there is no shared tracking host.
+    pub tracking_active: Option<bool>,
     /// When the provider status was last refreshed.
     pub aws_last_checked_at: Option<String>,
     /// Why the last provider status check failed, when it did.
@@ -350,6 +355,9 @@ pub struct DomainsSvc {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DomainTrackingHealth {
     pub custom_host: Option<String>,
+    /// `none` (no tracking subdomain; mail is sent untracked), `ready`
+    /// (tracking runs) or `unavailable` — `shared` from older servers. An
+    /// open string.
     pub status: String,
     pub checked_at: String,
 }

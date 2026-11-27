@@ -62,7 +62,12 @@ class Domains:
 
     @classmethod
     def tracking_health(cls, domain_id):
-        """Check tracking HTTPS readiness; an unavailable host schedules server-side repair."""
+        """Check tracking HTTPS readiness; an unavailable host schedules server-side repair.
+
+        ``{"custom_host", "status", "checked_at"}``. ``status`` is a plain
+        string: ``"ready"``, ``"unavailable"``, or ``"none"`` — no tracking
+        subdomain; mail is sent untracked (older servers answered
+        ``"shared"`` instead)."""
         return http_client.request("GET", f"/domains/{_e(domain_id)}/tracking-health")
 
     @classmethod
@@ -72,7 +77,12 @@ class Domains:
 
     @classmethod
     def get(cls, domain_id):
-        """Retrieve a domain (with its DNS records). GET /domains/:id"""
+        """Retrieve a domain (with its DNS records). GET /domains/:id
+
+        A domain carries read-only ``tracking_active`` (bool; ``None`` or absent
+        on older servers): ``True`` only when open/click tracking is on AND
+        the domain's tracking subdomain is verified — tracking runs only
+        through a verified tracking subdomain."""
         return http_client.request("GET", f"/domains/{_e(domain_id)}")
 
     @classmethod

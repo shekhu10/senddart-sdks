@@ -1,10 +1,10 @@
-// 1.1.0 phase-2 resources: `mb.suppressions` and `mb.usage`.
+// 1.1.0 phase-2 resources: `mb.suppressions` and `mb.usage`; 1.3.0 adds `mb.reputation`.
 import type { HttpClient } from './client';
 import type { ListResponse, Result } from './types';
 import type {
   Suppression, ListSuppressionsParams, CreateSuppressionOptions, BatchAddSuppressionsOptions,
   BatchRemoveSuppressionsOptions, SuppressionBatchAddResult, SuppressionBatchRemoveResult,
-  SuppressionRemoved, Usage,
+  SuppressionRemoved, Usage, SendingCapacity,
 } from './types_p2';
 import { addPagination, p, qs, setAll } from './query';
 
@@ -63,5 +63,17 @@ export class UsageResource {
   /** The account's meters and limits (`limit: null` = unlimited). GET /usage (read scope) */
   get(): Promise<Result<Usage>> {
     return this.http.request('GET', '/usage');
+  }
+}
+
+/** Sending capacity (warm-up stage, throttles, hourly/daily windows) — `mb.reputation`. */
+export class ReputationResource {
+  constructor(private readonly http: HttpClient) {}
+  /**
+   * How much the account and each sending domain may send now, why, and what
+   * lifts the limit (`limit: null` = no limit). GET /reputation (read scope)
+   */
+  get(): Promise<Result<SendingCapacity>> {
+    return this.http.request('GET', '/reputation');
   }
 }

@@ -13,6 +13,23 @@ check_auth('domains.create', $t->last());
 $mb->domains->get('dom_1');
 check_same('domains.get: path', '/domains/dom_1', $t->lastPath());
 
+// tracking_active: true only when tracking is on AND the subdomain is verified.
+$t->queue(200, ['object' => 'domain', 'id' => 'dom_1', 'name' => 'example.com', 'open_tracking' => true,
+    'click_tracking' => true, 'tracking_subdomain' => 'track', 'tracking_active' => true]);
+check_same('domains.get: tracking_active true', true, $mb->domains->get('dom_1')['tracking_active']);
+$t->queue(200, ['object' => 'domain', 'id' => 'dom_2', 'name' => 'example.org', 'open_tracking' => true,
+    'click_tracking' => false, 'tracking_subdomain' => null, 'tracking_active' => false]);
+check_same('domains.get: tracking_active false', false, $mb->domains->get('dom_2')['tracking_active']);
+
+// tracking-health answers 'none' when no tracking subdomain is set ('shared' on older servers).
+$t->queue(200, ['custom_host' => null, 'status' => 'none', 'checked_at' => '2026-11-27T00:00:00Z']);
+$health = $mb->domains->trackingHealth('dom_1');
+check_same('domains.trackingHealth: path', '/domains/dom_1/tracking-health', $t->lastPath());
+check_same('domains.trackingHealth: status none', 'none', $health['status']);
+check_same('domains.trackingHealth: no custom host', null, $health['custom_host']);
+$t->queue(200, ['custom_host' => null, 'status' => 'shared', 'checked_at' => '2026-11-27T00:00:00Z']);
+check_same('domains.trackingHealth: older status shared', 'shared', $mb->domains->trackingHealth('dom_1')['status']);
+
 $mb->domains->list(['limit' => 3]);
 check_same('domains.list: path', '/domains?limit=3', $t->lastPath());
 

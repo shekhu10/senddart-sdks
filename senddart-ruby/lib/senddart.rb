@@ -24,6 +24,7 @@ require "senddart/account"
 require "senddart/inboxes"
 require "senddart/suppressions"
 require "senddart/usage"
+require "senddart/reputation"
 
 # The SendDart API client.
 #

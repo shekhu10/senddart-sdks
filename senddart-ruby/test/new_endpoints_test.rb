@@ -51,6 +51,138 @@ class NewEndpointsTest < Minitest::Test
     assert_nil out["transactional"]["monthly"]["limit"]
   end
 
+  FIXTURES = File.expand_path("fixtures", __dir__)
+
+  def fixture(name)
+    JSON.parse(File.read(File.join(FIXTURES, name)))
+  end
+
+  def test_reputation_get_parses_the_fixture
+    stub_response!(200, fixture("reputation_get_example.json"))
+    out = SendDart::Reputation.get
+    assert_request :get, "/reputation"
+    assert_equal "sending_capacity", out["object"]
+    assert_equal "support@senddart.com", out["support_email"]
+
+    account = out["account"]
+    assert_equal "account", account["scope"]
+    refute account.key?("domain_id")
+    assert_equal ["healthy", "Warming up"], account.values_at("status", "label")
+    assert_equal [2, 4], [account["stage"], account["max_stage"]]
+    assert_equal "warming_up", account["reason"]
+    assert_nil account["cause"]
+    assert_equal true, account["sending"]
+    assert_equal "2026-11-14T09:00:00.000Z", account["first_send_at"]
+    assert account["summary"].start_with?("Stage 2 of 4")
+    assert_equal({ "limit" => 300, "used" => 25, "remaining" => 275, "resets_at" => "2026-11-18T09:12:40.000Z" },
+                 account["hourly"])
+    assert_equal [2000, 98, 1902], account["daily"].values_at("limit", "used", "remaining")
+    next_stage = account["next_stage"]
+    assert_equal [3, 1000, 10_000], next_stage.values_at("stage", "hourly_limit", "daily_limit")
+    assert_equal({ "days_since_first_send" => 7, "accepted_emails" => 2000 }, next_stage["requires"])
+    assert_equal({ "days_since_first_send" => 4, "accepted_emails" => 1025 }, next_stage["progress"])
+    assert_equal "next_stage", account["lifted_by"]
+    assert_includes account["lifts_when"], "Stage 3"
+
+    assert_equal 1, out["domains"].length
+    domain = out["domains"][0]
+    assert_equal "domain", domain["scope"]
+    assert_equal "4ef9a417-02e9-4d39-ad75-9611e0fcc33c", domain["domain_id"]
+    assert_equal %w[example.com example.com], domain.values_at("domain_name", "domain_key")
+    assert_equal %w[throttled complaint_throttle complaints], domain.values_at("status", "reason", "cause")
+    assert_equal [25, 0], domain["hourly"].values_at("limit", "remaining")
+    assert_equal [100, 2], domain["daily"].values_at("limit", "remaining")
+    assert domain.key?("next_stage")
+    assert_nil domain["next_stage"]
+    assert_equal "recovery", domain["lifted_by"]
+    assert_includes domain["lifts_when"], "24 hours"
+  end
+
+  def test_reputation_get_keeps_unlimited_windows_and_unknown_values
+    body = fixture("reputation_get_example.json")
+    body["account"].merge!("hourly" => { "limit" => nil, "used" => 0, "remaining" => nil, "resets_at" => nil },
+                           "status" => "some_future_status", "lifted_by" => nil, "first_send_at" => nil)
+    stub_response!(200, body)
+    account = SendDart::Reputation.get["account"]
+    assert_nil account["hourly"]["limit"]
+    assert_nil account["hourly"]["remaining"]
+    assert_equal "some_future_status", account["status"]
+    assert_nil account["lifted_by"]
+    assert_nil account["first_send_at"]
+    assert_includes SendDart::Reputation::REASONS, "duplicate_send"
+    assert_equal %w[healthy watch throttled paused blocked], SendDart::Reputation::STATUSES
+  end
+
+  def reputation_error(body)
+    stub_response!(429, body)
+    SendDart.max_retries = 0
+    assert_raises(SendDart::Error) do
+      SendDart::Emails.send({ from: "a@example.com", to: "b@y.com", subject: "s", text: "t" })
+    end
+  ensure
+    SendDart.max_retries = nil
+  end
+
+  def test_reputation_limit_error_exposes_every_new_field
+    err = reputation_error(fixture("reputation_error_example.json"))
+    assert_equal [429, "reputation_limit_exceeded"], [err.status_code, err.name]
+    rep = err.reputation
+    # 1.2.0 fields
+    assert_equal true, rep["retryable"]
+    assert_equal %w[tenant throttled], rep.values_at("scope", "status")
+    assert_equal [25, 100, 25, 60], rep.values_at("hourly_limit", "daily_limit", "hourly_used", "daily_used")
+    assert_equal "2026-11-18T14:05:02.000Z", rep["retry_at"]
+    # 1.3.0 fields
+    assert_equal "complaint_throttle", rep["reason"]
+    assert_equal "complaints", rep["cause"]
+    assert_equal [2, 4], rep.values_at("stage", "max_stage")
+    assert_equal 1, rep["requested"]
+    assert_equal "hourly", rep["limit_window"]
+    assert rep.key?("next_stage")
+    assert_nil rep["next_stage"]
+    assert_equal "recovery", rep["lifted_by"]
+    assert_includes rep["lifts_when"], "24 hours"
+    assert_includes SendDart::Reputation::REASONS, rep["reason"]
+  end
+
+  def test_reputation_error_next_stage_has_the_capacity_shape
+    body = fixture("reputation_error_example.json")
+    body["reputation"].merge!("retryable" => false, "reason" => "warming_up", "cause" => nil,
+                              "limit_window" => "daily", "lifted_by" => "next_stage",
+                              "support_email" => "support@senddart.com",
+                              "next_stage" => fixture("reputation_get_example.json")["account"]["next_stage"])
+    rep = reputation_error(body).reputation
+    assert_nil rep["cause"]
+    assert_equal "daily", rep["limit_window"]
+    assert_equal "support@senddart.com", rep["support_email"]
+    assert_equal 3, rep["next_stage"]["stage"]
+    assert_equal 2000, rep["next_stage"]["requires"]["accepted_emails"]
+    assert_equal 4, rep["next_stage"]["progress"]["days_since_first_send"]
+  end
+
+  def test_domain_tracking_active_parses
+    domain = { "object" => "domain", "id" => "d_1", "name" => "example.com", "open_tracking" => true,
+               "click_tracking" => true, "tracking_subdomain" => "email", "tracking_active" => true }
+    stub_response!(200, domain)
+    assert_equal true, SendDart::Domains.get("d_1")["tracking_active"]
+    assert_request :get, "/domains/d_1"
+
+    stub_response!(200, { "object" => "list", "data" => [domain.merge("tracking_subdomain" => nil, "tracking_active" => false)] })
+    assert_equal false, SendDart::Domains.list["data"][0]["tracking_active"]
+  end
+
+  def test_tracking_health_none_parses
+    stub_response!(200, { "custom_host" => nil, "status" => "none", "checked_at" => "2026-11-27T00:00:00.000Z" })
+    out = SendDart::Domains.tracking_health("d_1")
+    assert_request :get, "/domains/d_1/tracking-health"
+    assert_equal "none", out["status"]
+    assert_nil out["custom_host"]
+
+    # Older servers still answer "shared".
+    stub_response!(200, { "custom_host" => nil, "status" => "shared", "checked_at" => "2026-11-27T00:00:00.000Z" })
+    assert_equal "shared", SendDart::Domains.tracking_health("d_1")["status"]
+  end
+
   def test_api_key_create_update_delete
     stub_response!(201, { "id" => "42", "object" => "api_key", "token" => "mb_secret", "domain_ids" => ["d_1"] })
     out = SendDart::ApiKeys.create({ name: "Prod", permission: "sending_access", domain_ids: ["d_1"] })

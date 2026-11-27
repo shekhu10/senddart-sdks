@@ -107,9 +107,13 @@ rescue SendDart::Error => e
     cap.dig("next_plan", "name")   # => "Pro"
   end
 
-  # Reputation gates: whether waiting helps, and until when.
+  # Reputation gates: whether waiting helps, until when, why, and what lifts it.
   if (rep = e.reputation)
     rep["retryable"], rep["scope"], rep["retry_at"]
+    rep["reason"], rep["cause"]          # => "complaint_throttle", "complaints"
+    rep["limit_window"], rep["requested"] # => "hourly", 1
+    rep["stage"], rep["max_stage"], rep["next_stage"] # next_stage: SendDart::Reputation.get shape, or nil
+    rep["lifted_by"], rep["lifts_when"]  # => "recovery", "The limit lifts on its own once…"
   end
 
   # A batch that failed part way through — do NOT resend these.
@@ -208,6 +212,7 @@ SendDart::Domains.update(id, { click_tracking: true })
 SendDart::Domains.verify(id)
 SendDart::Domains.mx_check("yourdomain.com") # inspect live MX before enabling receiving
 SendDart::Domains.records_csv(id)            # => CSV text (String)
+SendDart::Domains.get(id)["tracking_active"] # true only when open/click tracking is on AND the tracking subdomain is verified
 SendDart::Domains.delete(id)
 
 # Claim a domain verified in another account
@@ -554,6 +559,12 @@ SendDart::Suppressions.batch_add({ emails: ["a@example.com", "b@example.com"] })
 SendDart::Suppressions.batch_remove({ ids: ["12"], emails: ["b@example.com"] })
 
 SendDart::Usage.get # meters and limits; a "limit" of nil means unlimited
+
+# Sending capacity: what the account and each sending domain may send right now
+# (status, warm-up stage, hourly/daily windows, why a limit applies, what lifts it)
+cap = SendDart::Reputation.get
+cap["account"]["hourly"]["remaining"] # nil = no limit
+cap["domains"][0]["next_stage"]       # { "stage", "hourly_limit", "daily_limit", "requires", "progress" } or nil
 ```
 
 ## Account, API keys, Logs & Polls
@@ -712,8 +723,11 @@ a new key. Reconcile original IDs first, then submit only known unattempted
 items as a new operation. Recovery fields remain available in the full error
 body as well as language-specific fields/accessors.
 
-Tracking health returns `custom_host`, `status` (`shared`, `ready`, or
-`unavailable`), and `checked_at`. Configure custom tracking through the domain
+Tracking health returns `custom_host`, `status` (`ready`, `unavailable`, or
+`none` — no tracking subdomain, so mail is sent untracked; older servers
+answered `shared`), and `checked_at`. Tracking runs only through a verified
+tracking subdomain: a domain's `tracking_active` is `true` only when open/click
+tracking is on and that subdomain is verified. Configure custom tracking through the domain
 API and check health before relying on it. A healthy endpoint cannot guarantee
 an open event: recipients may block images, and coupon redemption alone is not
 proof that the tracking pixel loaded. SDKs preserve supplied HTML/text and do

@@ -49,7 +49,63 @@ export interface ReputationDetail {
   /** ISO 8601 timestamp for when sending may resume. */
   retry_at?: string;
   support_email?: string;
+  /** Why sending is limited (see {@link ReputationReason}). */
+  reason?: ReputationReason;
+  /** What caused a throttle, or `null` when nothing did (e.g. warm-up). */
+  cause?: ReputationCause | null;
+  /** The warm-up stage the sender is on. */
+  stage?: number;
+  /** The last warm-up stage. */
+  max_stage?: number;
+  /** How many recipients the refused request asked for. */
+  requested?: number;
+  /** Which window ran out: `hourly` or `daily`. */
+  limit_window?: 'hourly' | 'daily' | (string & {});
+  /** The next warm-up stage and progress toward it; `null` when none applies. */
+  next_stage?: NextStage | null;
+  /** What lifts the limit (see {@link ReputationLiftedBy}). */
+  lifted_by?: ReputationLiftedBy;
+  /** One sentence saying when the limit lifts. */
+  lifts_when?: string;
   [k: string]: unknown;
+}
+
+/**
+ * Why sending is limited. Known values: `warming_up`, `top_stage`,
+ * `complaint_throttle`, `bounce_throttle`, `review_throttle`, `paused`,
+ * `blocked`, `platform_safety`, `domain_unavailable`, `duplicate_send`. Any
+ * other string a newer API sends is kept as is.
+ */
+export type ReputationReason =
+  | 'warming_up' | 'top_stage' | 'complaint_throttle' | 'bounce_throttle' | 'review_throttle'
+  | 'paused' | 'blocked' | 'platform_safety' | 'domain_unavailable' | 'duplicate_send'
+  | (string & {});
+
+/** What caused a throttle. Known values: `complaints`, `bounces`, `review`. */
+export type ReputationCause = 'complaints' | 'bounces' | 'review' | (string & {});
+
+/**
+ * What lifts a limit. Known values: `next_stage`, `window`, `recovery`,
+ * `review`, `retry`. The matching `lifts_when` says it in a sentence.
+ */
+export type ReputationLiftedBy = 'next_stage' | 'window' | 'recovery' | 'review' | 'retry' | (string & {});
+
+/** Days since the first send and accepted emails — required for, or reached toward, the next stage. */
+export interface NextStageCounts {
+  days_since_first_send: number;
+  accepted_emails: number;
+}
+
+/**
+ * The next warm-up stage: its limits, what it requires and how far the sender
+ * has got. On `reputation.get()` and on {@link ReputationDetail.next_stage}.
+ */
+export interface NextStage {
+  stage: number;
+  hourly_limit: number;
+  daily_limit: number;
+  requires: NextStageCounts;
+  progress: NextStageCounts;
 }
 
 /**
@@ -452,8 +508,14 @@ export interface Domain {
   custom_return_path?: string;
   open_tracking?: boolean;
   click_tracking?: boolean;
-  /** Open/click tracking subdomain label (null ⇒ tracking on the shared host). */
+  /** Open/click tracking subdomain label (null ⇒ no tracking subdomain; mail is sent untracked). */
   tracking_subdomain?: string | null;
+  /**
+   * Read-only. `true` only when open or click tracking is on AND the tracking
+   * subdomain is verified — tracking runs only through a verified tracking
+   * subdomain (there is no shared tracking host).
+   */
+  tracking_active?: boolean;
   /** Outbound TLS policy. */
   tls?: 'opportunistic' | 'enforced';
   /** Sending/receiving capabilities. */
@@ -1962,7 +2024,13 @@ export interface EventDefinition {
 /** HTTPS tracking readiness, separate from sending-domain DNS verification. */
 export interface DomainTrackingHealth {
   custom_host: string | null;
-  status: 'shared' | 'ready' | 'unavailable';
+  /**
+   * `none` = no tracking subdomain is set; mail is sent untracked. `ready` =
+   * the tracking subdomain serves HTTPS. `unavailable` = it does not yet (a
+   * repair is scheduled). `shared` is what servers before 1.3.0 answered
+   * instead of `none`.
+   */
+  status: 'none' | 'shared' | 'ready' | 'unavailable';
   checked_at: string;
 }
 

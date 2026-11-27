@@ -479,6 +479,8 @@ pub struct SendDart {
     pub suppressions: SuppressionsSvc,
     /// Usage meters and limits (`GET /usage`).
     pub usage: UsageSvc,
+    /// Sending capacity of the account and each domain (`GET /reputation`).
+    pub reputation: ReputationSvc,
     config: Arc<Config>,
 }
 
@@ -690,6 +692,7 @@ impl SendDartBuilder {
             inboxes: InboxesSvc::new(Arc::clone(&config)),
             suppressions: SuppressionsSvc::new(Arc::clone(&config)),
             usage: UsageSvc::new(Arc::clone(&config)),
+            reputation: ReputationSvc::new(Arc::clone(&config)),
             config,
         }
     }

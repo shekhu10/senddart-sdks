@@ -34,6 +34,11 @@ public partial class SendDartClient
     public Task<Usage> UsageRetrieveAsync(CancellationToken cancellationToken = default)
         => RequestAsync<Usage>(HttpMethod.Get, "/usage", null, null, cancellationToken);
 
+    // ---- Reputation ----
+
+    public Task<SendingCapacity> ReputationRetrieveAsync(CancellationToken cancellationToken = default)
+        => RequestAsync<SendingCapacity>(HttpMethod.Get, "/reputation", null, null, cancellationToken);
+
     // ---- Logs ----
 
     public Task<ListResponse<LogEntry>> LogListAsync(LogListOptions? options = null, CancellationToken cancellationToken = default)

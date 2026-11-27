@@ -65,6 +65,13 @@ catch (SendDartException ex)
     {
         Console.Error.WriteLine($"paused on {rep.Scope} until {rep.RetryAt}");
     }
+    // Why (Reason: warming_up, complaint_throttle, …), which window ran out
+    // (LimitWindow: hourly / daily) and what lifts it (LiftedBy, LiftsWhen,
+    // NextStage — the same shapes as ReputationRetrieveAsync).
+    if (ex.Reputation is { } why)
+    {
+        Console.Error.WriteLine($"{why.Reason} ({why.LimitWindow}): {why.LiftsWhen}");
+    }
 
     // A batch that failed part way through — do NOT resend these.
     if (ex.Sent is { } sent)
@@ -220,7 +227,7 @@ emails (incl. batch, attachments and inbound `ReceivedEmail*`), domains
 CSV/Sheet import + import preview + segment membership + topics), contact
 properties, campaigns (incl. test sends, duplicate, follow-ups, batches),
 segments (incl. move), topics, templates, automations, webhooks (incl. event
-history and replay), events, account, api keys, usage, suppressions, inboxes
+history and replay), events, account, api keys, usage, reputation, suppressions, inboxes
 (labels, threads, thread emails, drafts, agent), logs, polls.
 
 ```csharp
@@ -282,6 +289,8 @@ await senddart.DomainClaimAsync(new DomainClaimOptions { Name = "example.com" })
 await senddart.DomainVerifyClaimAsync(domain.Id);
 await senddart.DomainMxCheckAsync("example.com");            // MX preflight for inbound
 string csv = await senddart.DomainRetrieveRecordsCsvAsync(domain.Id);
+// TrackingActive: true only when open/click tracking is on AND the tracking subdomain is verified
+bool? tracked = (await senddart.DomainRetrieveAsync(domain.Id)).TrackingActive;
 ```
 
 Automatic DNS setup was retired on 2026-10-15: `DomainDetectDnsAsync`,
@@ -689,7 +698,7 @@ Inbox-rule refusals are a 422 `validation_error` (or 404 `not_found`) with a
 machine-readable `code`, e.g. `receiving_choice_required` — read it from
 `ex.Extra["code"]`.
 
-### Account, logs, API keys, usage, polls
+### Account, logs, API keys, usage, reputation, polls
 
 ```csharp
 Account me = await senddart.AccountRetrieveAsync();             // GET /user: plan, status, timezone
@@ -702,6 +711,10 @@ ApiKeyCreated key = await senddart.ApiKeyCreateAsync(new ApiKeyCreateOptions
 await senddart.ApiKeyUpdateAsync(key.Id, new ApiKeyUpdateOptions { Name = "CI (old)" });
 await senddart.ApiKeyDeleteAsync(key.Id);
 Usage usage = await senddart.UsageRetrieveAsync();               // meters; a null Limit = unlimited
+SendingCapacity cap = await senddart.ReputationRetrieveAsync();  // GET /reputation: sending capacity
+// cap.Account.Status: healthy / watch / throttled / paused / blocked;
+// cap.Account.Hourly.Remaining (a null Limit = no limit); cap.Account.LiftsWhen;
+// cap.Account.NextStage (Requires / Progress); cap.Domains: one entry per domain with its own state
 await senddart.PollListAsync();
 await senddart.PollRetrieveAsync(emailId);
 ```
@@ -826,8 +839,10 @@ a new key. Reconcile original IDs first, then submit only known unattempted
 items as a new operation. Recovery fields remain available in the full error
 body as well as language-specific fields/accessors.
 
-Tracking health returns `custom_host`, `status` (`shared`, `ready`, or
-`unavailable`), and `checked_at`. Configure custom tracking through the domain
+Tracking health returns `custom_host`, `status` (`none`, `ready`, or
+`unavailable`; older servers answer `shared` instead of `none`), and
+`checked_at`. `none` means the domain has no tracking subdomain, so its mail is
+sent untracked. Configure custom tracking through the domain
 API and check health before relying on it. A healthy endpoint cannot guarantee
 an open event: recipients may block images, and coupon redemption alone is not
 proof that the tracking pixel loaded. SDKs preserve supplied HTML/text and do

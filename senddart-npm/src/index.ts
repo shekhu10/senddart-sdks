@@ -43,7 +43,7 @@ import type {
 } from './types_p2';
 import { p, seg, addPagination, qs, paginate, setAll } from './query';
 import { Inboxes } from './inboxes';
-import { Suppressions, UsageResource } from './resources_p2';
+import { Suppressions, UsageResource, ReputationResource } from './resources_p2';
 
 export * from './types';
 export * from './types_p2';
@@ -1503,6 +1503,7 @@ export class SendDart {
   readonly inboxes: Inboxes;
   readonly suppressions: Suppressions;
   readonly usage: UsageResource;
+  readonly reputation: ReputationResource;
 
   constructor(apiKey: string, options: SendDartOptions = {}) {
     const http = new HttpClient(apiKey, options);
@@ -1526,6 +1527,7 @@ export class SendDart {
     this.inboxes = new Inboxes(http);
     this.suppressions = new Suppressions(http);
     this.usage = new UsageResource(http);
+    this.reputation = new ReputationResource(http);
   }
 }
 

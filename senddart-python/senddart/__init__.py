@@ -49,6 +49,7 @@ from .account import Account
 from .inboxes import Inboxes
 from .suppressions import Suppressions
 from .usage import Usage
+from .reputation import Reputation
 
 # ---- Module-level configuration ----
 
@@ -89,6 +90,7 @@ __all__ = [
     "Inboxes",
     "Suppressions",
     "Usage",
+    "Reputation",
     "DEFAULT_BASE_URL",
     "IDEMPOTENCY_KEY_MAX_LENGTH",
     "USER_AGENT",

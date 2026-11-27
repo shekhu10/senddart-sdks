@@ -8,6 +8,8 @@ namespace SendDart.Tests;
 /// Phase-2 (1.1.0) additions outside inboxes: email metrics + share,
 /// suppressions, API-key lifecycle, usage, event retrieve, campaign recipients
 /// and clicked links, run cancel, webhook events, and the new list filters.
+/// Plus 1.3.0: reputation retrieve, the wider reputation error detail,
+/// <c>tracking_active</c> on a domain and tracking-health <c>none</c>.
 /// </summary>
 public class Phase2ApiTests
 {
@@ -160,6 +162,184 @@ public class Phase2ApiTests
         Assert.Null(u.Transactional.WebhookEndpoints);
         Assert.Equal("unlimited", u.Marketing.Broadcasts);
         Assert.Equal((3L, 30), (u.Team.Inboxes.Limit!.Value, u.Team.RetentionDays!.Value));
+    }
+
+    // ---- 1.3.0: GET /reputation, the wider reputation error detail, tracking_active, tracking-health none ----
+
+    private const string NextStageJson = """{"stage":3,"hourly_limit":1000,"daily_limit":10000,"requires":{"days_since_first_send":7,"accepted_emails":2000},"progress":{"days_since_first_send":4,"accepted_emails":1025}}""";
+
+    /// <summary>The shared GET /reputation fixture (sdk13 spec).</summary>
+    private const string SendingCapacityJson = """
+        {
+          "object": "sending_capacity",
+          "account": {
+            "scope": "account", "status": "healthy", "stage": 2, "max_stage": 4,
+            "first_send_at": "2026-11-14T09:00:00.000Z", "label": "Warming up",
+            "summary": "Stage 2 of 4: 300 recipients an hour and 2,000 a day. Limits rise automatically as you send.",
+            "reason": "warming_up", "cause": null, "sending": true,
+            "hourly": { "limit": 300, "used": 25, "remaining": 275, "resets_at": "2026-11-18T09:12:40.000Z" },
+            "daily": { "limit": 2000, "used": 98, "remaining": 1902, "resets_at": "2026-11-18T10:02:11.000Z" },
+            "next_stage": {
+              "stage": 3, "hourly_limit": 1000, "daily_limit": 10000,
+              "requires": { "days_since_first_send": 7, "accepted_emails": 2000 },
+              "progress": { "days_since_first_send": 4, "accepted_emails": 1025 }
+            },
+            "lifted_by": "next_stage",
+            "lifts_when": "Stage 3 (1,000 recipients an hour and 10,000 a day) starts automatically once the sender is 7 days past its first send and has 2,000 accepted emails (now 4 days and 1,025)."
+          },
+          "domains": [
+            {
+              "domain_id": "4ef9a417-02e9-4d39-ad75-9611e0fcc33c", "domain_name": "example.com", "domain_key": "example.com",
+              "scope": "domain", "status": "throttled", "stage": 2, "max_stage": 4,
+              "first_send_at": "2026-11-14T09:00:00.000Z", "label": "Limited",
+              "summary": "Limited to 25 recipients an hour and 100 a day because of a recent spam complaint.",
+              "reason": "complaint_throttle", "cause": "complaints", "sending": true,
+              "hourly": { "limit": 25, "used": 25, "remaining": 0, "resets_at": "2026-11-18T09:12:40.000Z" },
+              "daily": { "limit": 100, "used": 98, "remaining": 2, "resets_at": "2026-11-18T10:02:11.000Z" },
+              "next_stage": null,
+              "lifted_by": "recovery",
+              "lifts_when": "The limit lifts on its own once no spam complaint has come in for 24 hours and, at 1,000 or more emails a week, the 7-day complaint rate is under 0.05%."
+            }
+          ],
+          "support_email": "support@senddart.com"
+        }
+        """;
+
+    /// <summary>The shared 429 reputation_limit_exceeded fixture (sdk13 spec).</summary>
+    private const string ReputationErrorJson = """
+        {
+          "statusCode": 429,
+          "name": "reputation_limit_exceeded",
+          "message": "Your account is limited to 25 recipients an hour and 100 a day because of a recent spam complaint. All 25 in the last hour are used. No email was sent. More can be sent from 14:05 UTC on 18 Nov. The limit lifts on its own once no spam complaint has come in for 24 hours and, at 1,000 or more emails a week, the 7-day complaint rate is under 0.05%.",
+          "reputation": {
+            "retryable": true, "scope": "tenant", "status": "throttled",
+            "reason": "complaint_throttle", "cause": "complaints", "stage": 2, "max_stage": 4,
+            "hourly_limit": 25, "daily_limit": 100, "hourly_used": 25, "daily_used": 60,
+            "requested": 1, "limit_window": "hourly", "retry_at": "2026-11-18T14:05:02.000Z",
+            "next_stage": null, "lifted_by": "recovery",
+            "lifts_when": "The limit lifts on its own once no spam complaint has come in for 24 hours and, at 1,000 or more emails a week, the 7-day complaint rate is under 0.05%."
+          }
+        }
+        """;
+
+    [Fact]
+    public async Task ReputationRetrieve_ParsesAccountAndDomainCapacity()
+    {
+        var (client, stub) = CreateClient(SendingCapacityJson);
+        var cap = await client.ReputationRetrieveAsync();
+        AssertRequest(stub, HttpMethod.Get, "/reputation");
+        Assert.Null(stub.LastRequestBody);
+        Assert.Equal(("sending_capacity", "support@senddart.com"), (cap.Object, cap.SupportEmail));
+
+        var a = cap.Account;
+        Assert.Equal(("account", "healthy", "Warming up"), (a.Scope, a.Status, a.Label));
+        Assert.StartsWith("Stage 2 of 4", a.Summary);
+        Assert.Null(a.DomainId);
+        Assert.Null(a.DomainName);
+        Assert.Null(a.DomainKey);
+        Assert.Equal("warming_up", a.Reason);
+        Assert.Null(a.Cause);
+        Assert.Equal((2, 4, true), (a.Stage, a.MaxStage, a.Sending));
+        Assert.Equal("2026-11-14T09:00:00.000Z", a.FirstSendAt);
+        Assert.Equal((300L, 25L, 275L, "2026-11-18T09:12:40.000Z"), (a.Hourly.Limit!.Value, a.Hourly.Used, a.Hourly.Remaining!.Value, a.Hourly.ResetsAt));
+        Assert.Equal((2000L, 98L, 1902L, "2026-11-18T10:02:11.000Z"), (a.Daily.Limit!.Value, a.Daily.Used, a.Daily.Remaining!.Value, a.Daily.ResetsAt));
+        Assert.NotNull(a.NextStage);
+        Assert.Equal((3, 1000L, 10000L), (a.NextStage!.Stage, a.NextStage.HourlyLimit, a.NextStage.DailyLimit));
+        Assert.Equal((7, 2000L), (a.NextStage.Requires.DaysSinceFirstSend, a.NextStage.Requires.AcceptedEmails));
+        Assert.Equal((4, 1025L), (a.NextStage.Progress.DaysSinceFirstSend, a.NextStage.Progress.AcceptedEmails));
+        Assert.Equal("next_stage", a.LiftedBy);
+        Assert.StartsWith("Stage 3 (1,000 recipients", a.LiftsWhen);
+
+        var d = Assert.Single(cap.Domains);
+        Assert.Equal(("domain", "4ef9a417-02e9-4d39-ad75-9611e0fcc33c", "example.com", "example.com"), (d.Scope, d.DomainId, d.DomainName, d.DomainKey));
+        Assert.Equal(("throttled", "Limited", "complaint_throttle", "complaints"), (d.Status, d.Label, d.Reason, d.Cause));
+        Assert.Equal((2, 4, true), (d.Stage, d.MaxStage, d.Sending));
+        Assert.Equal((25L, 25L, 0L), (d.Hourly.Limit!.Value, d.Hourly.Used, d.Hourly.Remaining!.Value));
+        Assert.Equal((100L, 98L, 2L), (d.Daily.Limit!.Value, d.Daily.Used, d.Daily.Remaining!.Value));
+        Assert.Null(d.NextStage);
+        Assert.Equal("recovery", d.LiftedBy);
+        Assert.Contains("24 hours", d.LiftsWhen);
+    }
+
+    [Fact]
+    public async Task ReputationRetrieve_NullLimitsAndUnknownValuesDecode()
+    {
+        var (client, _) = CreateClient("""{"object":"sending_capacity","account":{"scope":"account","status":"some_future_status","label":"x","summary":"x","reason":"some_future_reason","cause":null,"stage":4,"max_stage":4,"sending":true,"hourly":{"limit":null,"used":3,"remaining":null,"resets_at":null},"daily":{"limit":null,"used":3,"remaining":null,"resets_at":null},"next_stage":null,"lifted_by":"some_future_lift","lifts_when":null,"first_send_at":null},"domains":[],"support_email":"support@senddart.com"}""");
+        var cap = await client.ReputationRetrieveAsync();
+        Assert.Null(cap.Account.Hourly.Limit);
+        Assert.Null(cap.Account.Hourly.Remaining);
+        Assert.Null(cap.Account.Daily.ResetsAt);
+        Assert.Equal(("some_future_status", "some_future_reason", "some_future_lift"), (cap.Account.Status, cap.Account.Reason, cap.Account.LiftedBy));
+        Assert.Null(cap.Account.FirstSendAt);
+        Assert.Null(cap.Account.LiftsWhen);
+        Assert.Empty(cap.Domains);
+    }
+
+    [Fact]
+    public async Task ReputationError_ExposesEveryNewDetailField()
+    {
+        var (client, _) = CreateClient(ReputationErrorJson, HttpStatusCode.TooManyRequests);
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.EmailRetrieveAsync("em_1"));
+        Assert.Equal((429, "reputation_limit_exceeded"), (ex.StatusCode, ex.Name));
+        var rep = ex.Reputation;
+        Assert.NotNull(rep);
+        Assert.True(rep!.Retryable);
+        Assert.Equal(("tenant", "throttled"), (rep.Scope, rep.Status));
+        Assert.Equal(("complaint_throttle", "complaints"), (rep.Reason, rep.Cause));
+        Assert.Equal((2, 4), (rep.Stage!.Value, rep.MaxStage!.Value));
+        Assert.Equal((25L, 100L, 25L, 60L), (rep.HourlyLimit!.Value, rep.DailyLimit!.Value, rep.HourlyUsed!.Value, rep.DailyUsed!.Value));
+        Assert.Equal(1L, rep.Requested);
+        Assert.Equal("hourly", rep.LimitWindow);
+        Assert.Equal("2026-11-18T14:05:02.000Z", rep.RetryAt);
+        Assert.Null(rep.NextStage);
+        Assert.Equal("recovery", rep.LiftedBy);
+        Assert.Contains("24 hours", rep.LiftsWhen);
+        // The new fields are typed now, so they no longer land in the overflow bag.
+        Assert.True(rep.Extra is null || rep.Extra.Count == 0);
+        Assert.Null(ex.Limit);
+    }
+
+    [Fact]
+    public async Task ReputationError_NextStageHasTheCapacityShape()
+    {
+        var body = ReputationErrorJson
+            .Replace("\"next_stage\": null", "\"next_stage\": " + NextStageJson)
+            .Replace("\"reason\": \"complaint_throttle\"", "\"reason\": \"warming_up\"")
+            .Replace("\"limit_window\": \"hourly\"", "\"limit_window\": \"daily\"");
+        var (client, _) = CreateClient(body, HttpStatusCode.TooManyRequests);
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.EmailRetrieveAsync("em_1"));
+        var rep = ex.Reputation!;
+        Assert.Equal(("warming_up", "daily"), (rep.Reason, rep.LimitWindow));
+        Assert.NotNull(rep.NextStage);
+        Assert.Equal((3, 1000L, 10000L), (rep.NextStage!.Stage, rep.NextStage.HourlyLimit, rep.NextStage.DailyLimit));
+        Assert.Equal((7, 2000L), (rep.NextStage.Requires.DaysSinceFirstSend, rep.NextStage.Requires.AcceptedEmails));
+        Assert.Equal((4, 1025L), (rep.NextStage.Progress.DaysSinceFirstSend, rep.NextStage.Progress.AcceptedEmails));
+    }
+
+    [Fact]
+    public async Task DomainRetrieve_DecodesTrackingActive()
+    {
+        var (client, stub) = CreateClient("""{"object":"domain","id":"d_1","name":"example.com","status":"verified","created_at":"2026-11-01T00:00:00.000Z","records":[],"open_tracking":true,"click_tracking":true,"tracking_subdomain":"links","tracking_domain":"links.example.com","tracking_verified":true,"tracking_active":true}""");
+        var on = await client.DomainRetrieveAsync("d_1");
+        AssertRequest(stub, HttpMethod.Get, "/domains/d_1");
+        Assert.True(on.TrackingActive);
+
+        stub.ResponseBody = """{"object":"domain","id":"d_2","name":"example.org","status":"verified","created_at":"2026-11-01T00:00:00.000Z","records":[],"open_tracking":true,"tracking_subdomain":null,"tracking_active":false}""";
+        Assert.False((await client.DomainRetrieveAsync("d_2")).TrackingActive);
+
+        // A server that predates the field leaves it null.
+        stub.ResponseBody = """{"object":"domain","id":"d_3","name":"example.net","status":"verified","created_at":"2026-11-01T00:00:00.000Z","records":[]}""";
+        Assert.Null((await client.DomainRetrieveAsync("d_3")).TrackingActive);
+    }
+
+    [Fact]
+    public async Task DomainTrackingHealth_AcceptsNone()
+    {
+        var (client, stub) = CreateClient("""{"custom_host":null,"status":"none","checked_at":"2026-11-27T00:00:00.000Z"}""");
+        var health = await client.DomainTrackingHealthAsync("d_2");
+        AssertRequest(stub, HttpMethod.Get, "/domains/d_2/tracking-health");
+        Assert.Equal("none", health.Status);
+        Assert.Null(health.CustomHost);
     }
 
     [Fact]

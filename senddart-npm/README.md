@@ -53,6 +53,9 @@ does not send them twice:
 if (error?.reputation?.retryable) {
   console.log(`${error.reputation.scope} paused; retry at ${error.reputation.retry_at}`);
 }
+// Why (`reason`, e.g. 'warming_up' | 'complaint_throttle'), which window ran out
+// (`limit_window`), and what lifts it (`lifted_by`, `lifts_when`, `next_stage`).
+console.log(error?.reputation?.reason, error?.reputation?.lifts_when);
 console.log('already sent, do not resend:', error?.sent_count ?? 0);
 ```
 
@@ -171,6 +174,8 @@ await mb.batch.send([ /* up to 100 emails */ ]);
 // Domains (incl. claiming a domain verified elsewhere)
 await mb.domains.create({ name: 'example.com' });
 await mb.domains.verify(id);
+// tracking_active: true only when open/click tracking is on AND the tracking subdomain is verified
+const { data: domain } = await mb.domains.get(id);   // domain?.tracking_active
 await mb.domains.recordsCsv(id);   // DNS records as CSV text
 await mb.domains.claim({ name: 'example.com' });
 await mb.domains.verifyClaim(id);
@@ -258,6 +263,9 @@ await mb.apiKeys.list();             // rows include total_uses and created_by
 await mb.account.get();
 // Usage meters and limits (`limit: null` = unlimited)
 await mb.usage.get();
+// Sending capacity: warm-up stage, throttles and hourly/daily windows for the
+// account and each sending domain, why, and what lifts the limit (`limit: null` = no limit)
+await mb.reputation.get();
 
 // Suppression list — addresses SendDart will not send to
 await mb.suppressions.create({ email: 'ada@example.com' });         // 201 new, 200 already listed
@@ -585,8 +593,11 @@ a new key. Reconcile original IDs first, then submit only known unattempted
 items as a new operation. Recovery fields remain available in the full error
 body as well as language-specific fields/accessors.
 
-Tracking health returns `custom_host`, `status` (`shared`, `ready`, or
-`unavailable`), and `checked_at`. Configure custom tracking through the domain
+Tracking health returns `custom_host`, `status` (`none`, `ready`, or
+`unavailable`; `none` = no tracking subdomain, so mail is sent untracked —
+servers before 1.3.0 answered `shared` instead), and `checked_at`. Tracking runs
+only through a verified tracking subdomain; a domain's `tracking_active` says
+whether it does. Configure custom tracking through the domain
 API and check health before relying on it. A healthy endpoint cannot guarantee
 an open event: recipients may block images, and coupon redemption alone is not
 proof that the tracking pixel loaded. SDKs preserve supplied HTML/text and do

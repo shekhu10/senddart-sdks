@@ -101,6 +101,48 @@ pub struct ReputationDetail {
     /// ISO 8601 timestamp for when sending may resume.
     pub retry_at: Option<String>,
     pub support_email: Option<String>,
+    /// Why the send was refused — one of [`REPUTATION_REASONS`](crate::REPUTATION_REASONS);
+    /// an open string, new reasons may appear.
+    pub reason: Option<String>,
+    /// `complaints` | `bounces` | `review`; `None` when absent or `null`.
+    pub cause: Option<String>,
+    /// The sender's warm-up stage, of `max_stage`.
+    pub stage: Option<i64>,
+    pub max_stage: Option<i64>,
+    /// How many recipients the refused call asked for.
+    pub requested: Option<i64>,
+    /// The window that ran out: `hourly` | `daily`.
+    pub limit_window: Option<String>,
+    /// The next warm-up stage and what it takes; `None` when absent or `null`.
+    pub next_stage: Option<NextStage>,
+    /// What lifts the limit: `next_stage` | `window` | `recovery` | `review` | `retry`.
+    pub lifted_by: Option<String>,
+    /// In words, when the limit lifts.
+    pub lifts_when: Option<String>,
+}
+
+/// The next warm-up stage, its limits, and what it takes to get there — on
+/// [`SendingCapacityScope::next_stage`](crate::SendingCapacityScope::next_stage)
+/// and [`ReputationDetail::next_stage`].
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct NextStage {
+    pub stage: i64,
+    pub hourly_limit: i64,
+    pub daily_limit: i64,
+    /// What the stage needs.
+    pub requires: NextStageCounts,
+    /// Where the sender is now.
+    pub progress: NextStageCounts,
+}
+
+/// The sender's age and accepted volume, as required for or reached towards
+/// the next warm-up stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct NextStageCounts {
+    pub days_since_first_send: i64,
+    pub accepted_emails: i64,
 }
 
 /// A non-2xx API response, parsed from the standard SendDart error envelope

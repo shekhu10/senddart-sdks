@@ -96,9 +96,17 @@ public class Domain
     [JsonPropertyName("click_tracking")]
     public bool? ClickTracking { get; set; }
 
-    /// <summary>Open/click tracking subdomain label (null ⇒ tracking on the shared host).</summary>
+    /// <summary>Open/click tracking subdomain label (null ⇒ no tracking subdomain; mail is sent untracked).</summary>
     [JsonPropertyName("tracking_subdomain")]
     public string? TrackingSubdomain { get; set; }
+
+    /// <summary>
+    /// Read-only: <c>true</c> only when open/click tracking is on AND the
+    /// domain's tracking subdomain is verified — tracking runs only through a
+    /// verified tracking subdomain. <c>null</c> from servers that predate it.
+    /// </summary>
+    [JsonPropertyName("tracking_active")]
+    public bool? TrackingActive { get; set; }
 
     /// <summary>Outbound TLS policy: <c>opportunistic</c> | <c>enforced</c>.</summary>
     [JsonPropertyName("tls")]
@@ -310,6 +318,11 @@ public class DomainTrackingHealth
 {
     [JsonPropertyName("custom_host")]
     public string? CustomHost { get; set; }
+    /// <summary>
+    /// <c>none</c> (no tracking subdomain; mail is sent untracked), <c>ready</c>
+    /// or <c>unavailable</c>; older servers answer <c>shared</c> instead of
+    /// <c>none</c>. Treat it as an open set.
+    /// </summary>
     [JsonPropertyName("status")]
     public string Status { get; set; } = null!;
     [JsonPropertyName("checked_at")]

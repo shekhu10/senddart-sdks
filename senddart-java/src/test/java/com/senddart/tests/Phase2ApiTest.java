@@ -24,9 +24,183 @@ import java.util.Map;
 /**
  * Phase-2 (1.1.0) additions outside inboxes: email metrics + share,
  * suppressions, API-key lifecycle, usage, event get, campaign recipients and
- * clicked links, run cancel, webhook events, and the new list filters.
+ * clicked links, run cancel, webhook events, and the new list filters. Plus
+ * 1.3.0: {@code reputation().get()}, the wider reputation error detail,
+ * {@code tracking_active} on a domain and tracking-health {@code none}.
  */
 public final class Phase2ApiTest {
+    /** JSON written with single quotes for readability (no fixture text holds an apostrophe). */
+    private static String j(String s) { return s.replace('\'', '"'); }
+
+    private static final String NEXT_STAGE = "{'stage':3,'hourly_limit':1000,'daily_limit':10000,"
+            + "'requires':{'days_since_first_send':7,'accepted_emails':2000},"
+            + "'progress':{'days_since_first_send':4,'accepted_emails':1025}}";
+
+    /** The shared GET /reputation fixture (sdk13 spec). */
+    private static final String SENDING_CAPACITY = j("{'object':'sending_capacity',"
+            + "'account':{'scope':'account','status':'healthy','stage':2,'max_stage':4,"
+            + "'first_send_at':'2026-11-14T09:00:00.000Z','label':'Warming up',"
+            + "'summary':'Stage 2 of 4: 300 recipients an hour and 2,000 a day. Limits rise automatically as you send.',"
+            + "'reason':'warming_up','cause':null,'sending':true,"
+            + "'hourly':{'limit':300,'used':25,'remaining':275,'resets_at':'2026-11-18T09:12:40.000Z'},"
+            + "'daily':{'limit':2000,'used':98,'remaining':1902,'resets_at':'2026-11-18T10:02:11.000Z'},"
+            + "'next_stage':" + NEXT_STAGE + ",'lifted_by':'next_stage',"
+            + "'lifts_when':'Stage 3 (1,000 recipients an hour and 10,000 a day) starts automatically once the sender "
+            + "is 7 days past its first send and has 2,000 accepted emails (now 4 days and 1,025).'},"
+            + "'domains':[{'domain_id':'4ef9a417-02e9-4d39-ad75-9611e0fcc33c','domain_name':'example.com',"
+            + "'domain_key':'example.com','scope':'domain','status':'throttled','stage':2,'max_stage':4,"
+            + "'first_send_at':'2026-11-14T09:00:00.000Z','label':'Limited',"
+            + "'summary':'Limited to 25 recipients an hour and 100 a day because of a recent spam complaint.',"
+            + "'reason':'complaint_throttle','cause':'complaints','sending':true,"
+            + "'hourly':{'limit':25,'used':25,'remaining':0,'resets_at':'2026-11-18T09:12:40.000Z'},"
+            + "'daily':{'limit':100,'used':98,'remaining':2,'resets_at':'2026-11-18T10:02:11.000Z'},"
+            + "'next_stage':null,'lifted_by':'recovery',"
+            + "'lifts_when':'The limit lifts on its own once no spam complaint has come in for 24 hours and, "
+            + "at 1,000 or more emails a week, the 7-day complaint rate is under 0.05%.'}],"
+            + "'support_email':'support@senddart.com'}");
+
+    /** The shared 429 reputation_limit_exceeded fixture (sdk13 spec), plus a next_stage. */
+    private static final String REPUTATION_ERROR = j("{'statusCode':429,'name':'reputation_limit_exceeded',"
+            + "'message':'Your account is limited to 25 recipients an hour and 100 a day because of a recent spam "
+            + "complaint. All 25 in the last hour are used. No email was sent. More can be sent from 14:05 UTC on 18 Nov. "
+            + "The limit lifts on its own once no spam complaint has come in for 24 hours and, at 1,000 or more emails "
+            + "a week, the 7-day complaint rate is under 0.05%.',"
+            + "'reputation':{'retryable':true,'scope':'tenant','status':'throttled','reason':'complaint_throttle',"
+            + "'cause':'complaints','stage':2,'max_stage':4,'hourly_limit':25,'daily_limit':100,'hourly_used':25,"
+            + "'daily_used':60,'requested':1,'limit_window':'hourly','retry_at':'2026-11-18T14:05:02.000Z',"
+            + "'next_stage':null,'lifted_by':'recovery','lifts_when':'The limit lifts on its own once no spam "
+            + "complaint has come in for 24 hours and, at 1,000 or more emails a week, the 7-day complaint rate "
+            + "is under 0.05%.'}}");
+
+    /** 1.3.0: GET /reputation, the wider reputation error detail, tracking_active, tracking-health none. */
+    private static void reputation(SendDart mb, StubTransport t) {
+        t.respond(200, SENDING_CAPACITY);
+        SendDartResponse cap = mb.reputation().get();
+        Check.eq("reputation method", "GET", t.lastMethod);
+        Check.eq("reputation url", "https://api.test/reputation", t.lastUrl);
+        Check.isNull("reputation has no body", t.lastBody);
+        Check.eq("reputation object", "sending_capacity", cap.getString("object"));
+        Check.eq("reputation support_email", "support@senddart.com", cap.getString("support_email"));
+        // account scope
+        Check.eq("account scope", "account", cap.getString("account.scope"));
+        Check.isNull("account scope has no domain_id", cap.get("account.domain_id"));
+        Check.eq("account status", "healthy", cap.getString("account.status"));
+        Check.eq("account label", "Warming up", cap.getString("account.label"));
+        Check.contains("account summary", cap.getString("account.summary"), "Stage 2 of 4");
+        Check.eq("account reason", "warming_up", cap.getString("account.reason"));
+        Check.isNull("account cause null", cap.get("account.cause"));
+        Check.eq("account stage", Integer.valueOf(2), cap.getInt("account.stage"));
+        Check.eq("account max_stage", Integer.valueOf(4), cap.getInt("account.max_stage"));
+        Check.eq("account sending", Boolean.TRUE, cap.getBoolean("account.sending"));
+        Check.eq("account first_send_at", "2026-11-14T09:00:00.000Z", cap.getString("account.first_send_at"));
+        Check.eq("account hourly limit", Integer.valueOf(300), cap.getInt("account.hourly.limit"));
+        Check.eq("account hourly used", Integer.valueOf(25), cap.getInt("account.hourly.used"));
+        Check.eq("account hourly remaining", Integer.valueOf(275), cap.getInt("account.hourly.remaining"));
+        Check.eq("account hourly resets_at", "2026-11-18T09:12:40.000Z", cap.getString("account.hourly.resets_at"));
+        Check.eq("account daily limit", Integer.valueOf(2000), cap.getInt("account.daily.limit"));
+        Check.eq("account daily remaining", Integer.valueOf(1902), cap.getInt("account.daily.remaining"));
+        Check.eq("next_stage stage", Integer.valueOf(3), cap.getInt("account.next_stage.stage"));
+        Check.eq("next_stage hourly_limit", Integer.valueOf(1000), cap.getInt("account.next_stage.hourly_limit"));
+        Check.eq("next_stage daily_limit", Integer.valueOf(10000), cap.getInt("account.next_stage.daily_limit"));
+        Check.eq("next_stage requires days", Integer.valueOf(7),
+                cap.getInt("account.next_stage.requires.days_since_first_send"));
+        Check.eq("next_stage requires accepted", Integer.valueOf(2000),
+                cap.getInt("account.next_stage.requires.accepted_emails"));
+        Check.eq("next_stage progress days", Integer.valueOf(4),
+                cap.getInt("account.next_stage.progress.days_since_first_send"));
+        Check.eq("next_stage progress accepted", Integer.valueOf(1025),
+                cap.getInt("account.next_stage.progress.accepted_emails"));
+        Check.eq("account lifted_by", "next_stage", cap.getString("account.lifted_by"));
+        Check.contains("account lifts_when", cap.getString("account.lifts_when"), "Stage 3");
+        // one domain scope
+        Check.eq("domains size", 1, cap.getList("domains").size());
+        Check.eq("domain scope", "domain", cap.getString("domains.0.scope"));
+        Check.eq("domain id", "4ef9a417-02e9-4d39-ad75-9611e0fcc33c", cap.getString("domains.0.domain_id"));
+        Check.eq("domain name", "example.com", cap.getString("domains.0.domain_name"));
+        Check.eq("domain key", "example.com", cap.getString("domains.0.domain_key"));
+        Check.eq("domain status", "throttled", cap.getString("domains.0.status"));
+        Check.eq("domain label", "Limited", cap.getString("domains.0.label"));
+        Check.eq("domain reason", "complaint_throttle", cap.getString("domains.0.reason"));
+        Check.eq("domain cause", "complaints", cap.getString("domains.0.cause"));
+        Check.eq("domain hourly remaining", Integer.valueOf(0), cap.getInt("domains.0.hourly.remaining"));
+        Check.eq("domain daily used", Integer.valueOf(98), cap.getInt("domains.0.daily.used"));
+        Check.isNull("domain next_stage null", cap.get("domains.0.next_stage"));
+        Check.eq("domain lifted_by", "recovery", cap.getString("domains.0.lifted_by"));
+        Check.contains("domain lifts_when", cap.getString("domains.0.lifts_when"), "24 hours");
+
+        // A null limit means no limit; unknown enum values pass through as strings.
+        t.respond(200, j("{'object':'sending_capacity','account':{'scope':'account','status':'some_future_status',"
+                + "'label':'x','summary':'x','reason':null,'cause':null,'stage':4,'max_stage':4,'sending':true,"
+                + "'hourly':{'limit':null,'used':3,'remaining':null,'resets_at':null},"
+                + "'daily':{'limit':null,'used':3,'remaining':null,'resets_at':null},"
+                + "'next_stage':null,'lifted_by':null,'lifts_when':null,'first_send_at':null},"
+                + "'domains':[],'support_email':'support@senddart.com'}"));
+        SendDartResponse top = mb.reputation().get();
+        Check.isNull("no hourly limit", top.get("account.hourly.limit"));
+        Check.isNull("no hourly remaining", top.get("account.hourly.remaining"));
+        Check.eq("unknown status passes through", "some_future_status", top.getString("account.status"));
+        Check.eq("no domains", 0, top.getList("domains").size());
+
+        // 429 reputation_limit_exceeded: every new detail field is on the error.
+        t.respond(429, REPUTATION_ERROR);
+        try {
+            mb.emails().sources();
+            Check.isTrue("reputation 429 throws", false);
+        } catch (SendDartException e) {
+            Check.eq("rep429 status", 429, e.getStatusCode());
+            Check.eq("rep429 name", "reputation_limit_exceeded", e.getName());
+            Check.isTrue("rep429 detail present", e.getReputation() != null);
+            Check.eq("rep429 retryable", Boolean.TRUE, e.get("reputation.retryable"));
+            Check.eq("rep429 scope", "tenant", e.get("reputation.scope"));
+            Check.eq("rep429 status field", "throttled", e.get("reputation.status"));
+            Check.eq("rep429 reason", "complaint_throttle", e.get("reputation.reason"));
+            Check.eq("rep429 cause", "complaints", e.get("reputation.cause"));
+            Check.eq("rep429 stage", Long.valueOf(2), e.get("reputation.stage"));
+            Check.eq("rep429 max_stage", Long.valueOf(4), e.get("reputation.max_stage"));
+            Check.eq("rep429 hourly_limit", Long.valueOf(25), e.get("reputation.hourly_limit"));
+            Check.eq("rep429 daily_used", Long.valueOf(60), e.get("reputation.daily_used"));
+            Check.eq("rep429 requested", Long.valueOf(1), e.get("reputation.requested"));
+            Check.eq("rep429 limit_window", "hourly", e.get("reputation.limit_window"));
+            Check.eq("rep429 retry_at", "2026-11-18T14:05:02.000Z", e.get("reputation.retry_at"));
+            Check.isTrue("rep429 next_stage key present and null",
+                    e.getReputation().containsKey("next_stage") && e.getReputation().get("next_stage") == null);
+            Check.eq("rep429 lifted_by", "recovery", e.get("reputation.lifted_by"));
+            Check.contains("rep429 lifts_when", (String) e.get("reputation.lifts_when"), "24 hours");
+            Check.isNull("rep429 has no limit", e.getLimit());
+        }
+        // The same error while warming up carries a next_stage of the same shape.
+        t.respond(429, REPUTATION_ERROR.replace("\"next_stage\":null", "\"next_stage\":" + j(NEXT_STAGE))
+                .replace("\"reason\":\"complaint_throttle\"", "\"reason\":\"warming_up\"")
+                .replace("\"limit_window\":\"hourly\"", "\"limit_window\":\"daily\""));
+        try {
+            mb.emails().sources();
+            Check.isTrue("warming 429 throws", false);
+        } catch (SendDartException e) {
+            Check.eq("warming reason", "warming_up", e.get("reputation.reason"));
+            Check.eq("warming limit_window", "daily", e.get("reputation.limit_window"));
+            Check.eq("warming next_stage stage", Long.valueOf(3), e.get("reputation.next_stage.stage"));
+            Check.eq("warming next_stage requires", Long.valueOf(2000),
+                    e.get("reputation.next_stage.requires.accepted_emails"));
+            Check.eq("warming next_stage progress", Long.valueOf(4),
+                    e.get("reputation.next_stage.progress.days_since_first_send"));
+        }
+
+        // Domain: read-only tracking_active.
+        t.respond(200, j("{'object':'domain','id':'d_1','name':'example.com','status':'verified',"
+                + "'open_tracking':true,'click_tracking':true,'tracking_subdomain':'links',"
+                + "'tracking_verified':true,'tracking_active':true}"));
+        Check.eq("domain tracking_active", Boolean.TRUE, mb.domains().get("d_1").getBoolean("tracking_active"));
+        t.respond(200, j("{'object':'domain','id':'d_2','name':'example.org','status':'verified',"
+                + "'open_tracking':true,'tracking_subdomain':null,'tracking_active':false}"));
+        Check.eq("domain tracking_active false", Boolean.FALSE, mb.domains().get("d_2").getBoolean("tracking_active"));
+
+        // Tracking health answers none when no tracking subdomain is set.
+        t.respond(200, j("{'custom_host':null,'status':'none','checked_at':'2026-11-27T00:00:00Z'}"));
+        SendDartResponse health = mb.domains().trackingHealth("d_2");
+        Check.eq("tracking health url", "https://api.test/domains/d_2/tracking-health", t.lastUrl);
+        Check.eq("tracking health none", "none", health.getString("status"));
+        Check.isNull("tracking health no host", health.get("custom_host"));
+    }
     public static void run() {
         Check.suite("Phase2ApiTest");
         StubTransport t = new StubTransport();
@@ -166,6 +340,8 @@ public final class Phase2ApiTest {
         Check.isNull("usage null limit = unlimited", usage.get("transactional.daily.limit"));
         Check.eq("usage broadcasts", "unlimited", usage.getString("marketing.broadcasts"));
         Check.eq("usage retention", Integer.valueOf(30), usage.getInt("team.retention_days"));
+
+        reputation(mb, t);
 
         // --- events: get by id or name ---
         t.respond(200, "{\"object\":\"event\",\"id\":\"ev_1\",\"name\":\"signup.completed\",\"schema\":null,"

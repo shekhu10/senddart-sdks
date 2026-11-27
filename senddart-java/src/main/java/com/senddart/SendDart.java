@@ -17,6 +17,7 @@ import com.senddart.resources.Events;
 import com.senddart.resources.Inboxes;
 import com.senddart.resources.Logs;
 import com.senddart.resources.Polls;
+import com.senddart.resources.Reputation;
 import com.senddart.resources.Segments;
 import com.senddart.resources.Suppressions;
 import com.senddart.resources.Templates;
@@ -52,7 +53,7 @@ import java.time.Duration;
  */
 public class SendDart {
     public static final String DEFAULT_BASE_URL = "https://www.senddart.com/api";
-    public static final String VERSION = "1.2.0";
+    public static final String VERSION = "1.3.0";
     public static final String USER_AGENT = "senddart-java/" + VERSION;
 
     /**
@@ -94,6 +95,7 @@ public class SendDart {
     private final Suppressions suppressions;
     private final Inboxes inboxes;
     private final Usage usage;
+    private final Reputation reputation;
     private final ApiClient api;
 
     public SendDart(String apiKey) {
@@ -151,6 +153,7 @@ public class SendDart {
         this.suppressions = new Suppressions(api);
         this.inboxes = new Inboxes(api);
         this.usage = new Usage(api);
+        this.reputation = new Reputation(api);
     }
 
     /** Sent email (send / batch / list / get / attachments / reschedule / cancel) + {@code emails().receiving()}. */
@@ -210,6 +213,9 @@ public class SendDart {
 
     /** The account's usage meters and limits. */
     public Usage usage() { return usage; }
+
+    /** The account's sending capacity: warm-up stage, hourly/daily limits and any throttle. */
+    public Reputation reputation() { return reputation; }
 
     /**
      * Status and headers ({@code RateLimit-*}, {@code Retry-After}, …) of the

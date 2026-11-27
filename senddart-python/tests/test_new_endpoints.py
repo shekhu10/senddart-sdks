@@ -1,10 +1,13 @@
 """Phase-2 endpoints: suppressions, usage, email metrics/share, webhook events,
-campaign recipients/clicked links, event get, run cancel, and new filters."""
+campaign recipients/clicked links, event get, run cancel, and new filters.
+1.3.0: reputation (sending capacity + error detail), tracking_active and the
+"none" tracking-health status."""
 
 import io
 import json
 import unittest
 import urllib.error
+from pathlib import Path
 from unittest import mock
 
 import senddart
@@ -63,6 +66,28 @@ class TestUsage(RecordingTestCase):
         out = senddart.Usage.get()
         self.assertCall("GET", "/usage")
         self.assertIsNone(out["transactional"]["monthly"]["limit"])
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _fixture(name):
+    return json.loads((FIXTURES / name).read_text())
+
+
+class TestReputation(RecordingTestCase):
+    def test_get(self):
+        self.response = {"object": "sending_capacity", "domains": []}
+        out = senddart.Reputation.get()
+        self.assertCall("GET", "/reputation")
+        self.assertEqual(out["object"], "sending_capacity")
+
+    def test_known_values_are_plain_strings(self):
+        self.assertIn("complaint_throttle", senddart.Reputation.REASONS)
+        self.assertIn("duplicate_send", senddart.Reputation.REASONS)
+        self.assertEqual(senddart.Reputation.STATUSES,
+                         ("healthy", "watch", "throttled", "paused", "blocked"))
+        self.assertTrue(all(isinstance(v, str) for v in senddart.Reputation.LIFTED_BY))
 
 
 class TestEmailsPhase2(RecordingTestCase):
@@ -248,3 +273,139 @@ class TestWireLevel(unittest.TestCase):
                 senddart.ApiKeys.create({"name": "x"})
         self.assertEqual(ctx.exception.status_code, 401)
         self.assertEqual(ctx.exception.name, "restricted_api_key")
+
+    def _get(self, body, call):
+        captured = {}
+
+        def fake_open(req, **kwargs):
+            captured["req"] = req
+            return _FakeResponse(json.dumps(body).encode())
+
+        with mock.patch("senddart.http_client._opener.open", side_effect=fake_open):
+            out = call()
+        self.assertEqual(captured["req"].get_method(), "GET")
+        return out, captured["req"].full_url
+
+    def test_reputation_get_parses_the_fixture(self):
+        out, url = self._get(_fixture("reputation_get_example.json"), senddart.Reputation.get)
+        self.assertEqual(url, "https://www.senddart.com/api/reputation")
+        self.assertEqual(out["object"], "sending_capacity")
+        self.assertEqual(out["support_email"], "support@senddart.com")
+
+        account = out["account"]
+        self.assertEqual(account["scope"], "account")
+        self.assertNotIn("domain_id", account)
+        self.assertEqual((account["status"], account["label"]), ("healthy", "Warming up"))
+        self.assertEqual((account["stage"], account["max_stage"]), (2, 4))
+        self.assertEqual(account["reason"], "warming_up")
+        self.assertIsNone(account["cause"])
+        self.assertIs(account["sending"], True)
+        self.assertEqual(account["first_send_at"], "2026-11-14T09:00:00.000Z")
+        self.assertTrue(account["summary"].startswith("Stage 2 of 4"))
+        self.assertEqual(account["hourly"], {"limit": 300, "used": 25, "remaining": 275,
+                                             "resets_at": "2026-11-18T09:12:40.000Z"})
+        self.assertEqual((account["daily"]["limit"], account["daily"]["used"],
+                          account["daily"]["remaining"]), (2000, 98, 1902))
+        nxt = account["next_stage"]
+        self.assertEqual((nxt["stage"], nxt["hourly_limit"], nxt["daily_limit"]), (3, 1000, 10000))
+        self.assertEqual(nxt["requires"], {"days_since_first_send": 7, "accepted_emails": 2000})
+        self.assertEqual(nxt["progress"], {"days_since_first_send": 4, "accepted_emails": 1025})
+        self.assertEqual(account["lifted_by"], "next_stage")
+        self.assertIn("Stage 3", account["lifts_when"])
+
+        self.assertEqual(len(out["domains"]), 1)
+        domain = out["domains"][0]
+        self.assertEqual(domain["scope"], "domain")
+        self.assertEqual(domain["domain_id"], "4ef9a417-02e9-4d39-ad75-9611e0fcc33c")
+        self.assertEqual((domain["domain_name"], domain["domain_key"]), ("example.com", "example.com"))
+        self.assertEqual((domain["status"], domain["reason"], domain["cause"]),
+                         ("throttled", "complaint_throttle", "complaints"))
+        self.assertEqual((domain["hourly"]["limit"], domain["hourly"]["remaining"]), (25, 0))
+        self.assertEqual((domain["daily"]["limit"], domain["daily"]["remaining"]), (100, 2))
+        self.assertIsNone(domain["next_stage"])
+        self.assertEqual(domain["lifted_by"], "recovery")
+        self.assertIn("24 hours", domain["lifts_when"])
+
+    def test_reputation_get_keeps_unlimited_windows_and_unknown_values(self):
+        body = _fixture("reputation_get_example.json")
+        body["account"]["hourly"] = {"limit": None, "used": 0, "remaining": None, "resets_at": None}
+        body["account"]["status"] = "some_future_status"
+        body["account"]["lifted_by"] = None
+        body["account"]["lifts_when"] = None
+        body["account"]["first_send_at"] = None
+        out, _ = self._get(body, senddart.Reputation.get)
+        self.assertIsNone(out["account"]["hourly"]["limit"])
+        self.assertIsNone(out["account"]["hourly"]["remaining"])
+        self.assertEqual(out["account"]["status"], "some_future_status")
+        self.assertIsNone(out["account"]["lifted_by"])
+        self.assertIsNone(out["account"]["first_send_at"])
+
+    def _reputation_error(self, body):
+        senddart.max_retries = 0
+        self.addCleanup(setattr, senddart, "max_retries", None)
+        raw = json.dumps(body).encode()
+
+        def fake_open(req, **kwargs):
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO(raw))
+
+        with mock.patch("senddart.http_client._opener.open", side_effect=fake_open):
+            with self.assertRaises(senddart.SendDartError) as ctx:
+                senddart.Emails.send({"from": "a@example.com", "to": "b@y.com", "subject": "s", "text": "t"})
+        return ctx.exception
+
+    def test_reputation_limit_error_exposes_every_new_field(self):
+        e = self._reputation_error(_fixture("reputation_error_example.json"))
+        self.assertEqual((e.status_code, e.name), (429, "reputation_limit_exceeded"))
+        rep = e.reputation
+        # 1.2.0 fields
+        self.assertIs(rep["retryable"], True)
+        self.assertEqual((rep["scope"], rep["status"]), ("tenant", "throttled"))
+        self.assertEqual((rep["hourly_limit"], rep["daily_limit"]), (25, 100))
+        self.assertEqual((rep["hourly_used"], rep["daily_used"]), (25, 60))
+        self.assertEqual(rep["retry_at"], "2026-11-18T14:05:02.000Z")
+        # 1.3.0 fields
+        self.assertEqual(rep["reason"], "complaint_throttle")
+        self.assertEqual(rep["cause"], "complaints")
+        self.assertEqual((rep["stage"], rep["max_stage"]), (2, 4))
+        self.assertEqual(rep["requested"], 1)
+        self.assertEqual(rep["limit_window"], "hourly")
+        self.assertIn("next_stage", rep)
+        self.assertIsNone(rep["next_stage"])
+        self.assertEqual(rep["lifted_by"], "recovery")
+        self.assertIn("24 hours", rep["lifts_when"])
+        self.assertIn(rep["reason"], senddart.Reputation.REASONS)
+
+    def test_reputation_error_next_stage_has_the_capacity_shape(self):
+        body = _fixture("reputation_error_example.json")
+        body["reputation"].update({
+            "retryable": False, "reason": "warming_up", "cause": None, "limit_window": "daily",
+            "lifted_by": "next_stage", "support_email": "support@senddart.com",
+            "next_stage": _fixture("reputation_get_example.json")["account"]["next_stage"],
+        })
+        rep = self._reputation_error(body).reputation
+        self.assertIsNone(rep["cause"])
+        self.assertEqual(rep["limit_window"], "daily")
+        self.assertEqual(rep["support_email"], "support@senddart.com")
+        self.assertEqual(rep["next_stage"]["stage"], 3)
+        self.assertEqual(rep["next_stage"]["requires"]["accepted_emails"], 2000)
+        self.assertEqual(rep["next_stage"]["progress"]["days_since_first_send"], 4)
+
+    def test_domain_tracking_active_parses(self):
+        body = {"object": "domain", "id": "d_1", "name": "example.com", "open_tracking": True,
+                "click_tracking": True, "tracking_subdomain": "email", "tracking_active": True}
+        out, url = self._get(body, lambda: senddart.Domains.get("d_1"))
+        self.assertEqual(url, "https://www.senddart.com/api/domains/d_1")
+        self.assertIs(out["tracking_active"], True)
+        body.update(tracking_subdomain=None, tracking_active=False)
+        out, _ = self._get({"object": "list", "data": [body]}, senddart.Domains.list)
+        self.assertIs(out["data"][0]["tracking_active"], False)
+
+    def test_tracking_health_none_parses(self):
+        body = {"custom_host": None, "status": "none", "checked_at": "2026-11-27T00:00:00.000Z"}
+        out, url = self._get(body, lambda: senddart.Domains.tracking_health("d_1"))
+        self.assertEqual(url, "https://www.senddart.com/api/domains/d_1/tracking-health")
+        self.assertEqual(out["status"], "none")
+        self.assertIsNone(out["custom_host"])
+        # Older servers still answer "shared".
+        out, _ = self._get(dict(body, status="shared"), lambda: senddart.Domains.tracking_health("d_1"))
+        self.assertEqual(out["status"], "shared")

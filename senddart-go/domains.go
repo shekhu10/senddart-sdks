@@ -47,13 +47,17 @@ type Domain struct {
 	OpenTracking     bool   `json:"open_tracking,omitempty"`
 	ClickTracking    bool   `json:"click_tracking,omitempty"`
 	// TrackingSubdomain is the open/click tracking subdomain label (empty =>
-	// tracking on the shared host).
+	// no tracking subdomain; mail is sent untracked).
 	TrackingSubdomain string `json:"tracking_subdomain,omitempty"`
 	// Tls is the outbound TLS policy: "opportunistic" | "enforced".
 	Tls              string              `json:"tls,omitempty"`
 	Capabilities     *DomainCapabilities `json:"capabilities,omitempty"`
 	TrackingDomain   string              `json:"tracking_domain,omitempty"`
 	TrackingVerified bool                `json:"tracking_verified,omitempty"`
+	// TrackingActive (read-only) is true only when open or click tracking is
+	// on AND the tracking subdomain is verified. Tracking runs only through a
+	// verified tracking subdomain; there is no shared tracking host.
+	TrackingActive bool `json:"tracking_active,omitempty"`
 	// AwsLastCheckedAt is when the mail service last re-checked this domain's
 	// identity; empty when it never has.
 	AwsLastCheckedAt string `json:"aws_last_checked_at,omitempty"`
@@ -391,11 +395,25 @@ func (s *DomainsService) RemoveWithContext(ctx context.Context, id string) (*Rem
 	return request[RemovedResponse](ctx, s.client, http.MethodDelete, "/domains/"+esc(id), nil, nil)
 }
 
+// Tracking-health states reported by DomainTrackingHealth.Status. Treat the
+// field as an open string.
+const (
+	// TrackingHealthNone: no tracking subdomain is set; mail is sent untracked.
+	TrackingHealthNone = "none"
+	// TrackingHealthShared is what older servers answered instead of "none".
+	TrackingHealthShared      = "shared"
+	TrackingHealthReady       = "ready"
+	TrackingHealthUnavailable = "unavailable"
+)
+
 // DomainTrackingHealth is HTTPS readiness, separate from sending DNS verification.
 type DomainTrackingHealth struct {
 	CustomHost *string `json:"custom_host"`
-	Status     string  `json:"status"`
-	CheckedAt  string  `json:"checked_at"`
+	// Status is "none" (no tracking subdomain; mail is sent untracked),
+	// "ready" (tracking runs) or "unavailable" — "shared" from older
+	// servers. See the TrackingHealth* constants.
+	Status    string `json:"status"`
+	CheckedAt string `json:"checked_at"`
 }
 
 // TrackingHealth checks HTTPS readiness and schedules server-side repair when unavailable.

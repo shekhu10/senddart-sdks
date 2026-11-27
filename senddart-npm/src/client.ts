@@ -4,7 +4,7 @@ import { REFUSED_ID } from './query';
 export const DEFAULT_BASE_URL = 'https://www.senddart.com/api';
 
 /** Keep in sync with package.json "version". */
-export const VERSION = '1.2.0';
+export const VERSION = '1.3.0';
 export const USER_AGENT = `senddart-node/${VERSION}`;
 
 /**

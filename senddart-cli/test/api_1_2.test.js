@@ -280,7 +280,7 @@ test('a command group run on its own is a cli_error naming its commands; --help 
     + 'attachments, attachment, receiving. Run `senddart emails --help` for details.');
 
   error = failure(await cli([]), 'cli_error');
-  assert.match(error.message, /^Missing command\. Available: emails, domains, contacts, .*, inboxes, suppressions, usage\. Run `senddart --help` for details\.$/);
+  assert.match(error.message, /^Missing command\. Available: emails, domains, contacts, .*, inboxes, suppressions, usage, reputation\. Run `senddart --help` for details\.$/);
 
   // A nested group names its own commands and its own help.
   error = failure(await cli(['inboxes', 'threads']), 'cli_error');

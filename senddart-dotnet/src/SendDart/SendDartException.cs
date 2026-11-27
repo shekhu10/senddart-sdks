@@ -389,6 +389,53 @@ public class ReputationDetail
     [JsonPropertyName("support_email")]
     public string? SupportEmail { get; set; }
 
+    /// <summary>
+    /// Why sending is limited: <c>warming_up</c>, <c>top_stage</c>,
+    /// <c>complaint_throttle</c>, <c>bounce_throttle</c>, <c>review_throttle</c>,
+    /// <c>paused</c>, <c>blocked</c>, <c>platform_safety</c>,
+    /// <c>domain_unavailable</c> or <c>duplicate_send</c>. Treat it as an open set.
+    /// </summary>
+    [JsonPropertyName("reason")]
+    public string? Reason { get; set; }
+
+    /// <summary><c>complaints</c>, <c>bounces</c> or <c>review</c>, or <c>null</c>.</summary>
+    [JsonPropertyName("cause")]
+    public string? Cause { get; set; }
+
+    /// <summary>The warm-up stage the sender is on.</summary>
+    [JsonPropertyName("stage")]
+    public int? Stage { get; set; }
+
+    /// <summary>The highest warm-up stage.</summary>
+    [JsonPropertyName("max_stage")]
+    public int? MaxStage { get; set; }
+
+    /// <summary>How many recipients this request asked for.</summary>
+    [JsonPropertyName("requested")]
+    public long? Requested { get; set; }
+
+    /// <summary>The window that ran out: <c>hourly</c> or <c>daily</c>.</summary>
+    [JsonPropertyName("limit_window")]
+    public string? LimitWindow { get; set; }
+
+    /// <summary>
+    /// The next warm-up stage and the progress towards it, or <c>null</c> —
+    /// the same shape as on <see cref="ISendDart.ReputationRetrieveAsync"/>.
+    /// </summary>
+    [JsonPropertyName("next_stage")]
+    public NextStage? NextStage { get; set; }
+
+    /// <summary>
+    /// What lifts the limit: <c>next_stage</c>, <c>window</c>, <c>recovery</c>,
+    /// <c>review</c> or <c>retry</c>.
+    /// </summary>
+    [JsonPropertyName("lifted_by")]
+    public string? LiftedBy { get; set; }
+
+    /// <summary>A sentence saying when the limit lifts.</summary>
+    [JsonPropertyName("lifts_when")]
+    public string? LiftsWhen { get; set; }
+
     /// <summary>Any reputation field newer than this SDK version.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }

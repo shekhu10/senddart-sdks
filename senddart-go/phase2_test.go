@@ -2,7 +2,9 @@ package senddart
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"os"
 	"testing"
 )
 
@@ -103,6 +105,165 @@ func TestUsageGet(t *testing.T) {
 	}
 	if u.Marketing.Broadcasts != "unlimited" || u.Marketing.Segments.Limit != nil || *u.Team.Inboxes.Limit != 3 || *u.Team.RetentionDays != 30 {
 		t.Errorf("usage = %+v", u)
+	}
+}
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestReputationGet(t *testing.T) {
+	body := readFixture(t, "reputation_get.json")
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		expectCall(t, r, http.MethodGet, "/reputation")
+		if r.URL.RawQuery != "" {
+			t.Errorf("query = %q, want none", r.URL.RawQuery)
+		}
+		w.Write(body)
+	})
+
+	c, err := client.Reputation.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Object != "sending_capacity" || c.SupportEmail != "support@senddart.com" || len(c.Domains) != 1 {
+		t.Fatalf("capacity = %+v", c)
+	}
+
+	a := c.Account
+	if a.Scope != "account" || a.DomainId != "" || a.Status != SendingCapacityStatusHealthy || a.Label != "Warming up" || a.Summary == "" {
+		t.Errorf("account = %+v", a)
+	}
+	if a.Reason == nil || *a.Reason != ReputationReasonWarmingUp || a.Cause != nil || a.Stage != 2 || a.MaxStage != 4 || !a.Sending {
+		t.Errorf("account reason/stage = %+v", a)
+	}
+	if *a.Hourly.Limit != 300 || a.Hourly.Used != 25 || *a.Hourly.Remaining != 275 || *a.Hourly.ResetsAt != "2026-11-18T09:12:40.000Z" {
+		t.Errorf("account hourly = %+v", a.Hourly)
+	}
+	if *a.Daily.Limit != 2000 || a.Daily.Used != 98 || *a.Daily.Remaining != 1902 || *a.Daily.ResetsAt != "2026-11-18T10:02:11.000Z" {
+		t.Errorf("account daily = %+v", a.Daily)
+	}
+	n := a.NextStage
+	if n == nil || n.Stage != 3 || n.HourlyLimit != 1000 || n.DailyLimit != 10000 ||
+		n.Requires != (NextStageCounts{DaysSinceFirstSend: 7, AcceptedEmails: 2000}) ||
+		n.Progress != (NextStageCounts{DaysSinceFirstSend: 4, AcceptedEmails: 1025}) {
+		t.Errorf("account next_stage = %+v", n)
+	}
+	if *a.LiftedBy != ReputationLiftedByNextStage || a.LiftsWhen == nil || *a.FirstSendAt != "2026-11-14T09:00:00.000Z" {
+		t.Errorf("account lift = %+v", a)
+	}
+
+	d := c.Domains[0]
+	if d.Scope != "domain" || d.DomainId != "4ef9a417-02e9-4d39-ad75-9611e0fcc33c" || d.DomainName != "example.com" || d.DomainKey != "example.com" {
+		t.Errorf("domain ids = %+v", d)
+	}
+	if d.Status != SendingCapacityStatusThrottled || d.Label != "Limited" || *d.Reason != ReputationReasonComplaintThrottle || *d.Cause != ReputationCauseComplaints {
+		t.Errorf("domain status = %+v", d)
+	}
+	if *d.Hourly.Limit != 25 || *d.Hourly.Remaining != 0 || *d.Daily.Limit != 100 || *d.Daily.Remaining != 2 {
+		t.Errorf("domain windows = %+v / %+v", d.Hourly, d.Daily)
+	}
+	if d.NextStage != nil || *d.LiftedBy != ReputationLiftedByRecovery || d.LiftsWhen == nil || d.FirstSendAt == nil {
+		t.Errorf("domain lift = %+v", d)
+	}
+}
+
+// A null limit (no limit applies) reads as nil, never 0.
+func TestReputationGetNullWindow(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"object":"sending_capacity","account":{"scope":"account","status":"healthy","label":"No limit","summary":"x","reason":null,"cause":null,"stage":0,"max_stage":4,"sending":true,"hourly":{"limit":null,"used":3,"remaining":null,"resets_at":null},"daily":{"limit":null,"used":3,"remaining":null,"resets_at":null},"next_stage":null,"lifted_by":null,"lifts_when":null,"first_send_at":null,"new_field":1},"domains":[],"support_email":"support@senddart.com"}`))
+	})
+	c, err := client.Reputation.GetWithContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := c.Account
+	if a.Hourly.Limit != nil || a.Hourly.Remaining != nil || a.Hourly.ResetsAt != nil || a.Hourly.Used != 3 || a.Daily.Limit != nil {
+		t.Errorf("windows = %+v / %+v", a.Hourly, a.Daily)
+	}
+	if a.Reason != nil || a.LiftedBy != nil || a.LiftsWhen != nil || a.FirstSendAt != nil || a.NextStage != nil || len(c.Domains) != 0 {
+		t.Errorf("account = %+v", a)
+	}
+}
+
+// The documented 429 body exposes every 1.3.0 reputation field on the error.
+func TestReputationLimitErrorDetail(t *testing.T) {
+	body := readFixture(t, "reputation_limit_exceeded.json")
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write(body)
+	})
+	client.MaxRetries = 0
+
+	_, err := client.Emails.Send(&SendEmailRequest{From: "a@b.com", To: []string{"c@d.com"}, Subject: "x"})
+	var apiErr *SendDartError
+	if !errors.As(err, &apiErr) || apiErr.Name != "reputation_limit_exceeded" || apiErr.Reputation == nil {
+		t.Fatalf("err = %T %v", err, err)
+	}
+	rep := apiErr.Reputation
+	if !rep.Retryable || rep.Scope != ReputationScopeTenant || rep.Status != SendingCapacityStatusThrottled {
+		t.Errorf("reputation = %+v", rep)
+	}
+	if rep.Reason != ReputationReasonComplaintThrottle || rep.Cause == nil || *rep.Cause != ReputationCauseComplaints {
+		t.Errorf("reason/cause = %q/%v", rep.Reason, rep.Cause)
+	}
+	if rep.Stage != 2 || rep.MaxStage != 4 || rep.Requested != 1 || rep.LimitWindow != ReputationLimitWindowHourly {
+		t.Errorf("stage/requested/window = %+v", rep)
+	}
+	if rep.HourlyLimit != 25 || rep.DailyLimit != 100 || rep.HourlyUsed != 25 || rep.DailyUsed != 60 || rep.RetryAt != "2026-11-18T14:05:02.000Z" {
+		t.Errorf("counters = %+v", rep)
+	}
+	if rep.NextStage != nil || rep.LiftedBy != ReputationLiftedByRecovery || rep.LiftsWhen == "" {
+		t.Errorf("lift = %+v", rep)
+	}
+}
+
+// A warming-up refusal carries the next stage on the error too.
+func TestReputationErrorNextStage(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"statusCode":429,"name":"reputation_limit_exceeded","message":"x","reputation":{"retryable":true,"scope":"domain","reason":"warming_up","cause":null,"stage":1,"max_stage":4,"limit_window":"daily","next_stage":{"stage":2,"hourly_limit":300,"daily_limit":2000,"requires":{"days_since_first_send":3,"accepted_emails":500},"progress":{"days_since_first_send":1,"accepted_emails":20}},"lifted_by":"next_stage","lifts_when":"Stage 2 starts automatically."}}`))
+	})
+	client.MaxRetries = 0
+
+	_, err := client.Emails.Send(&SendEmailRequest{From: "a@b.com", To: []string{"c@d.com"}, Subject: "x"})
+	var apiErr *SendDartError
+	if !errors.As(err, &apiErr) || apiErr.Reputation == nil {
+		t.Fatalf("err = %T %v", err, err)
+	}
+	rep := apiErr.Reputation
+	if rep.Cause != nil || rep.LimitWindow != ReputationLimitWindowDaily || rep.LiftedBy != ReputationLiftedByNextStage {
+		t.Errorf("reputation = %+v", rep)
+	}
+	if n := rep.NextStage; n == nil || n.Stage != 2 || n.Requires.AcceptedEmails != 500 || n.Progress.DaysSinceFirstSend != 1 {
+		t.Errorf("next_stage = %+v", rep.NextStage)
+	}
+}
+
+func TestDomainTrackingActiveAndHealthNone(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/domains/d_1":
+			w.Write([]byte(`{"object":"domain","id":"d_1","name":"example.com","status":"verified","region":"us-east-1","created_at":"2026-11-01T00:00:00.000Z","records":[],"open_tracking":true,"click_tracking":false,"tracking_subdomain":"email","tracking_verified":true,"tracking_active":true}`))
+		case "/domains/d_1/tracking-health":
+			w.Write([]byte(`{"custom_host":null,"status":"none","checked_at":"2026-11-27T00:00:00.000Z"}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.EscapedPath())
+		}
+	})
+
+	d, err := client.Domains.Get("d_1")
+	if err != nil || !d.TrackingActive || !d.TrackingVerified || d.TrackingSubdomain != "email" {
+		t.Fatalf("Get = %+v, %v", d, err)
+	}
+	h, err := client.Domains.TrackingHealth("d_1")
+	if err != nil || h.Status != TrackingHealthNone || h.CustomHost != nil || h.CheckedAt == "" {
+		t.Fatalf("TrackingHealth = %+v, %v", h, err)
 	}
 }
 

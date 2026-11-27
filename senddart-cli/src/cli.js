@@ -25,6 +25,7 @@ const RESOURCES = [
   require('./commands/inboxes'),
   require('./commands/suppressions'),
   require('./commands/usage'),
+  require('./commands/reputation'),
 ];
 
 /**

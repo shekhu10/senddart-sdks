@@ -16,7 +16,7 @@ from .exceptions import SendDartError
 DEFAULT_BASE_URL = "https://www.senddart.com/api"
 
 # Keep in sync with pyproject.toml "version".
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 USER_AGENT = f"senddart-python/{VERSION}"
 
 # The API accepts an Idempotency-Key of 1-255 characters (measured after the

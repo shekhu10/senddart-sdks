@@ -13,14 +13,14 @@ Official Java SDK for the [SendDart](https://www.senddart.com) email API — sen
 <dependency>
   <groupId>com.senddart</groupId>
   <artifactId>senddart</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation 'com.senddart:senddart:1.2.0'
+implementation 'com.senddart:senddart:1.3.0'
 ```
 
 The jar is plain JVM bytecode compiled for **Java 11**, so it is consumable
@@ -89,6 +89,11 @@ try {
     if (e.getLimit() != null) {                       // plan / quota rejection
         System.out.println("used " + e.get("limit.used") + " of " + e.get("limit.limit"));
         System.out.println("upgrade to " + e.get("limit.next_plan.name"));
+    }
+    if (e.getReputation() != null) {                  // reputation gate
+        // reason (e.g. warming_up, complaint_throttle), limit_window (hourly / daily),
+        // lifted_by, next_stage — the same shapes as reputation().get()
+        System.out.println(e.get("reputation.reason") + ": " + e.get("reputation.lifts_when"));
     }
     // Any partial batch failure carries `sent` and `sent_count`, key or not —
     // the key only changes the status (a keyless partial is downgraded to 422
@@ -201,10 +206,11 @@ One accessor per resource, each following a consistent
 `audiences()`, `contacts()`, `contactProperties()`, `campaigns()`,
 `segments()`, `topics()`, `templates()`, `automations()`, `webhooks()`,
 `logs()`, `events()`, `apiKeys()`, `polls()`, `account()`, `suppressions()`,
-`inboxes()` (with `labels()`, `threads()`, `drafts()`, `agent()`), `usage()`.
+`inboxes()` (with `labels()`, `threads()`, `drafts()`, `agent()`), `usage()`,
+`reputation()`.
 
 Read-only resources expose only the verbs they support — `polls()` is
-list/get, and `account()` and `usage()` are get-only.
+list/get, and `account()`, `usage()` and `reputation()` are get-only.
 
 ```java
 // Emails
@@ -274,6 +280,8 @@ senddart.domains().claim(ClaimDomainRequest.builder().name("example.com").build(
 senddart.domains().verifyClaim(id);
 senddart.domains().mxCheck("example.com");   // inbound MX pre-flight
 String csv = senddart.domains().recordsCsv(id); // DNS records as text/csv
+// tracking_active: true only when open/click tracking is on AND the tracking subdomain is verified
+Boolean tracked = senddart.domains().get(id).getBoolean("tracking_active");
 
 // Account behind the API key
 SendDartResponse me = senddart.account().get();
@@ -655,7 +663,7 @@ Inbox-rule refusals are a `422 validation_error` (or `404 not_found`) with a
 machine-readable `code`, e.g. `receiving_choice_required` — read it with
 `e.get("code")`.
 
-### Logs, API keys, usage, polls
+### Logs, API keys, usage, reputation, polls
 
 ```java
 senddart.logs().list(ListLogsParams.builder().limit(100).method("POST").status(429).build());
@@ -670,6 +678,12 @@ senddart.apiKeys().update(key.getString("id"), UpdateApiKeyRequest.builder().nam
 senddart.apiKeys().remove(key.getString("id"));
 
 senddart.usage().get();      // plan meters and limits; a null limit = unlimited
+
+SendDartResponse cap = senddart.reputation().get();   // sending capacity
+cap.getString("account.status");         // healthy / watch / throttled / paused / blocked
+cap.getInt("account.hourly.remaining");  // a null limit/remaining = no limit
+cap.getString("account.lifts_when");     // when a throttle or warm-up stage lifts
+cap.getString("domains.0.domain_name");  // one entry per domain with its own state
 
 senddart.polls().list();
 senddart.polls().get(emailId);
@@ -845,8 +859,10 @@ a new key. Reconcile original IDs first, then submit only known unattempted
 items as a new operation. Recovery fields remain available in the full error
 body as well as language-specific fields/accessors.
 
-Tracking health returns `custom_host`, `status` (`shared`, `ready`, or
-`unavailable`), and `checked_at`. Configure custom tracking through the domain
+Tracking health returns `custom_host`, `status` (`none`, `ready`, or
+`unavailable`; older servers answer `shared` instead of `none`), and
+`checked_at`. `none` means the domain has no tracking subdomain, so its mail is
+sent untracked. Configure custom tracking through the domain
 API and check health before relying on it. A healthy endpoint cannot guarantee
 an open event: recipients may block images, and coupon redemption alone is not
 proof that the tracking pixel loaded. SDKs preserve supplied HTML/text and do

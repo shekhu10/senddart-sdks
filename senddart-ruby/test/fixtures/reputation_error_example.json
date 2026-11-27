@@ -1,0 +1,24 @@
+{
+  "statusCode": 429,
+  "name": "reputation_limit_exceeded",
+  "message": "Your account is limited to 25 recipients an hour and 100 a day because of a recent spam complaint. All 25 in the last hour are used. No email was sent. More can be sent from 14:05 UTC on 18 Nov. The limit lifts on its own once no spam complaint has come in for 24 hours and, at 1,000 or more emails a week, the 7-day complaint rate is under 0.05%.",
+  "reputation": {
+    "retryable": true,
+    "scope": "tenant",
+    "status": "throttled",
+    "reason": "complaint_throttle",
+    "cause": "complaints",
+    "stage": 2,
+    "max_stage": 4,
+    "hourly_limit": 25,
+    "daily_limit": 100,
+    "hourly_used": 25,
+    "daily_used": 60,
+    "requested": 1,
+    "limit_window": "hourly",
+    "retry_at": "2026-11-18T14:05:02.000Z",
+    "next_stage": null,
+    "lifted_by": "recovery",
+    "lifts_when": "The limit lifts on its own once no spam complaint has come in for 24 hours and, at 1,000 or more emails a week, the 7-day complaint rate is under 0.05%."
+  }
+}

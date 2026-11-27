@@ -1,7 +1,10 @@
 // 1.1.0 phase-2 types: suppressions, email metrics and share links, webhook
 // event history, API-key lifecycle, campaign recipients and clicked links,
 // automation run cancel and account usage. Inbox types are in ./inbox_types.
-import type { ApiKey, PaginationParams } from './types';
+// 1.3.0 adds the sending capacity read (`reputation.get()`).
+import type {
+  ApiKey, PaginationParams, NextStage, ReputationReason, ReputationCause, ReputationLiftedBy,
+} from './types';
 
 // ---- Emails ----
 
@@ -280,4 +283,58 @@ export interface Usage {
     inboxes: UsageMeter;
     retention_days: number;
   };
+}
+
+// ---- Reputation (1.3.0) ----
+
+/** An hourly or daily sending window. `limit: null` means no limit (then `remaining` is `null` too). */
+export interface CapacityWindow {
+  limit: number | null;
+  used: number;
+  remaining: number | null;
+  /** When the window frees up again (ISO 8601), or `null`. */
+  resets_at: string | null;
+}
+
+/** A capacity status. Known values: `healthy`, `watch`, `throttled`, `paused`, `blocked`. */
+export type SendingCapacityStatus = 'healthy' | 'watch' | 'throttled' | 'paused' | 'blocked' | (string & {});
+
+/** The sending capacity of the account (`scope: 'account'`) or one sending domain (`scope: 'domain'`). */
+export interface SendingCapacityScope {
+  scope: 'account' | 'domain' | (string & {});
+  /** Present only for `scope: 'domain'`. */
+  domain_id?: string;
+  /** Present only for `scope: 'domain'`. */
+  domain_name?: string;
+  /** Present only for `scope: 'domain'`. */
+  domain_key?: string;
+  status: SendingCapacityStatus;
+  /** Short label, e.g. `Warming up`. */
+  label: string;
+  /** One sentence describing the current limits. */
+  summary: string;
+  reason: ReputationReason | null;
+  cause: ReputationCause | null;
+  /** The warm-up stage. */
+  stage: number;
+  max_stage: number;
+  /** Whether mail can be sent right now. */
+  sending: boolean;
+  hourly: CapacityWindow;
+  daily: CapacityWindow;
+  /** The next warm-up stage and progress toward it; `null` when none applies. */
+  next_stage: NextStage | null;
+  lifted_by: ReputationLiftedBy | null;
+  /** One sentence saying when the limit lifts. */
+  lifts_when: string | null;
+  /** ISO 8601 time of the first send; `null` before it. */
+  first_send_at: string | null;
+}
+
+/** `reputation.get()`: how much the account and each sending domain may send now. */
+export interface SendingCapacity {
+  object: 'sending_capacity';
+  account: SendingCapacityScope;
+  domains: SendingCapacityScope[];
+  support_email: string;
 }

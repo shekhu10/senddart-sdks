@@ -1,5 +1,5 @@
 //! Tests for the SDK phase-2 endpoints outside inboxes: suppressions, usage,
-//! email metrics / share, webhook events, campaign recipients / links, event
+//! reputation (and its error detail), domain tracking, email metrics / share, webhook events, campaign recipients / links, event
 //! get, run cancel, API key writes and the new list params and fields.
 
 mod common;
@@ -11,7 +11,8 @@ use senddart::{
     BatchAddSuppressionsOptions, BatchRemoveSuppressionsOptions, CreateSuppressionOptions,
     EmailMetricsParams, ImportCsvOptions, ListAutomationRunsParams, ListCampaignRecipientsParams,
     ListEmailsParams, ListReceivedEmailsParams, ListSuppressionsParams, ListTemplatesParams,
-    ListWebhookEventsParams, TEMPLATE_FOLDER_ROOT,
+    ListWebhookEventsParams, NextStageCounts, SendDart, SendEmailOptions, REPUTATION_CAUSES,
+    REPUTATION_LIFTED_BY, REPUTATION_REASONS, SENDING_CAPACITY_STATUSES, TEMPLATE_FOLDER_ROOT,
 };
 use serde_json::json;
 
@@ -115,6 +116,241 @@ async fn usage_get_decodes_null_limits() {
         ("unlimited", Some(30))
     );
     assert_line(&h.join().unwrap(), "GET /usage");
+}
+
+#[tokio::test]
+async fn reputation_get_decodes_account_and_domain() {
+    let (url, h) = stub(200, include_str!("fixtures/reputation_get.json"), "");
+    let c = client(url).reputation.get().await.unwrap();
+    assert_line(&h.join().unwrap(), "GET /reputation");
+    assert_eq!(
+        (c.object.as_str(), c.support_email.as_str(), c.domains.len()),
+        ("sending_capacity", "support@senddart.com", 1)
+    );
+
+    let a = &c.account;
+    assert_eq!(
+        (a.scope.as_str(), a.status.as_str(), a.label.as_str()),
+        ("account", "healthy", "Warming up")
+    );
+    assert!(a.domain_id.is_none() && a.domain_name.is_none() && a.domain_key.is_none());
+    assert!(!a.summary.is_empty() && a.sending);
+    assert_eq!(
+        (a.reason.as_deref(), a.cause.as_deref()),
+        (Some("warming_up"), None)
+    );
+    assert_eq!((a.stage, a.max_stage), (2, 4));
+    assert_eq!(
+        (a.hourly.limit, a.hourly.used, a.hourly.remaining),
+        (Some(300), 25, Some(275))
+    );
+    assert_eq!(
+        a.hourly.resets_at.as_deref(),
+        Some("2026-11-18T09:12:40.000Z")
+    );
+    assert_eq!(
+        (a.daily.limit, a.daily.used, a.daily.remaining),
+        (Some(2000), 98, Some(1902))
+    );
+    assert_eq!(
+        a.daily.resets_at.as_deref(),
+        Some("2026-11-18T10:02:11.000Z")
+    );
+    let next = a.next_stage.as_ref().expect("next_stage while warming up");
+    assert_eq!(
+        (next.stage, next.hourly_limit, next.daily_limit),
+        (3, 1000, 10000)
+    );
+    assert_eq!(
+        next.requires,
+        NextStageCounts {
+            days_since_first_send: 7,
+            accepted_emails: 2000
+        }
+    );
+    assert_eq!(
+        next.progress,
+        NextStageCounts {
+            days_since_first_send: 4,
+            accepted_emails: 1025
+        }
+    );
+    assert_eq!(a.lifted_by.as_deref(), Some("next_stage"));
+    assert!(a
+        .lifts_when
+        .as_deref()
+        .is_some_and(|s| s.starts_with("Stage 3")));
+    assert_eq!(a.first_send_at.as_deref(), Some("2026-11-14T09:00:00.000Z"));
+
+    let d = &c.domains[0];
+    assert_eq!(
+        (
+            d.scope.as_str(),
+            d.domain_id.as_deref(),
+            d.domain_name.as_deref(),
+            d.domain_key.as_deref()
+        ),
+        (
+            "domain",
+            Some("4ef9a417-02e9-4d39-ad75-9611e0fcc33c"),
+            Some("example.com"),
+            Some("example.com")
+        )
+    );
+    assert_eq!(
+        (
+            d.status.as_str(),
+            d.label.as_str(),
+            d.reason.as_deref(),
+            d.cause.as_deref()
+        ),
+        (
+            "throttled",
+            "Limited",
+            Some("complaint_throttle"),
+            Some("complaints")
+        )
+    );
+    assert_eq!((d.hourly.limit, d.hourly.remaining), (Some(25), Some(0)));
+    assert_eq!((d.daily.limit, d.daily.remaining), (Some(100), Some(2)));
+    assert!(d.next_stage.is_none() && d.lifts_when.is_some() && d.first_send_at.is_some());
+    assert_eq!(d.lifted_by.as_deref(), Some("recovery"));
+    assert!(SENDING_CAPACITY_STATUSES.contains(&d.status.as_str()));
+    assert!(REPUTATION_REASONS.contains(&d.reason.as_deref().unwrap()));
+    assert!(
+        REPUTATION_CAUSES.contains(&"complaints") && REPUTATION_LIFTED_BY.contains(&"recovery")
+    );
+}
+
+/// A `null` limit (no limit applies) reads as `None`, never `0`; unknown
+/// fields are ignored.
+#[tokio::test]
+async fn reputation_get_decodes_null_windows() {
+    let body = r#"{"object":"sending_capacity","account":{"scope":"account","status":"healthy","label":"No limit","summary":"x","reason":null,"cause":null,"stage":0,"max_stage":4,"sending":true,"hourly":{"limit":null,"used":3,"remaining":null,"resets_at":null},"daily":{"limit":null,"used":3,"remaining":null,"resets_at":null},"next_stage":null,"lifted_by":null,"lifts_when":null,"first_send_at":null,"new_field":1},"domains":[],"support_email":"support@senddart.com"}"#;
+    let (url, _h) = stub(200, body, "");
+    let a = client(url).reputation.get().await.unwrap().account;
+    assert_eq!(
+        (a.hourly.limit, a.hourly.remaining, a.hourly.used),
+        (None, None, 3)
+    );
+    assert!(a.hourly.resets_at.is_none() && a.daily.limit.is_none());
+    assert!(a.reason.is_none() && a.lifted_by.is_none() && a.lifts_when.is_none());
+    assert!(a.next_stage.is_none() && a.first_send_at.is_none());
+}
+
+/// The documented `429 reputation_limit_exceeded` body exposes every 1.3.0
+/// reputation field on the error.
+#[tokio::test]
+async fn reputation_limit_error_exposes_every_field() {
+    let (url, _h) = stub(
+        429,
+        include_str!("fixtures/reputation_limit_exceeded.json"),
+        "",
+    );
+    let mb = SendDart::builder("mb_test_key")
+        .base_url(url)
+        .max_retries(0)
+        .build();
+    let err = mb
+        .emails
+        .send(SendEmailOptions::new("a@b.com", ["c@d.com"], "x"))
+        .await
+        .expect_err("429");
+    let api = err.api().expect("ApiError");
+    assert_eq!(
+        (api.status_code, api.name.as_str()),
+        (429, "reputation_limit_exceeded")
+    );
+    let rep = api.reputation.as_ref().expect("reputation detail");
+    assert!(rep.retryable);
+    assert_eq!(
+        (rep.scope.as_str(), rep.status.as_deref()),
+        ("tenant", Some("throttled"))
+    );
+    assert_eq!(
+        (rep.reason.as_deref(), rep.cause.as_deref()),
+        (Some("complaint_throttle"), Some("complaints"))
+    );
+    assert_eq!(
+        (rep.stage, rep.max_stage, rep.requested),
+        (Some(2), Some(4), Some(1))
+    );
+    assert_eq!(rep.limit_window.as_deref(), Some("hourly"));
+    assert_eq!(
+        (
+            rep.hourly_limit,
+            rep.daily_limit,
+            rep.hourly_used,
+            rep.daily_used
+        ),
+        (Some(25), Some(100), Some(25), Some(60))
+    );
+    assert_eq!(rep.retry_at.as_deref(), Some("2026-11-18T14:05:02.000Z"));
+    assert!(rep.next_stage.is_none());
+    assert_eq!(rep.lifted_by.as_deref(), Some("recovery"));
+    assert!(rep
+        .lifts_when
+        .as_deref()
+        .is_some_and(|s| s.contains("24 hours")));
+}
+
+/// A warming-up refusal carries the next stage on the error too.
+#[tokio::test]
+async fn reputation_error_carries_next_stage() {
+    let body = r#"{"statusCode":429,"name":"reputation_limit_exceeded","message":"x","reputation":{"retryable":true,"scope":"domain","reason":"warming_up","cause":null,"stage":1,"max_stage":4,"limit_window":"daily","next_stage":{"stage":2,"hourly_limit":300,"daily_limit":2000,"requires":{"days_since_first_send":3,"accepted_emails":500},"progress":{"days_since_first_send":1,"accepted_emails":20}},"lifted_by":"next_stage","lifts_when":"Stage 2 starts automatically."}}"#;
+    let (url, _h) = stub(429, body, "");
+    let mb = SendDart::builder("mb_test_key")
+        .base_url(url)
+        .max_retries(0)
+        .build();
+    let err = mb
+        .emails
+        .send(SendEmailOptions::new("a@b.com", ["c@d.com"], "x"))
+        .await
+        .expect_err("429");
+    let rep = err
+        .api()
+        .and_then(|a| a.reputation.clone())
+        .expect("reputation");
+    assert!(rep.cause.is_none());
+    assert_eq!(
+        (rep.limit_window.as_deref(), rep.lifted_by.as_deref()),
+        (Some("daily"), Some("next_stage"))
+    );
+    let next = rep.next_stage.expect("next_stage");
+    assert_eq!(
+        (
+            next.stage,
+            next.requires.accepted_emails,
+            next.progress.days_since_first_send
+        ),
+        (2, 500, 1)
+    );
+}
+
+#[tokio::test]
+async fn domain_tracking_active_and_health_none_decode() {
+    let domain = r#"{"object":"domain","id":"d_1","name":"example.com","status":"verified","region":"us-east-1","created_at":"2026-11-01T00:00:00.000Z","records":[],"open_tracking":true,"click_tracking":false,"tracking_subdomain":"email","tracking_verified":true,"tracking_active":true}"#;
+    let (url, h) = stub(200, domain, "");
+    let d = client(url).domains.get("d_1").await.unwrap();
+    assert_line(&h.join().unwrap(), "GET /domains/d_1");
+    assert_eq!(
+        (
+            d.tracking_active,
+            d.tracking_verified,
+            d.tracking_subdomain.as_deref()
+        ),
+        (Some(true), Some(true), Some("email"))
+    );
+
+    let (url, h) = stub(
+        200,
+        r#"{"custom_host":null,"status":"none","checked_at":"2026-11-27T00:00:00.000Z"}"#,
+        "",
+    );
+    let health = client(url).domains.tracking_health("d_1").await.unwrap();
+    assert_line(&h.join().unwrap(), "GET /domains/d_1/tracking-health");
+    assert_eq!((health.status.as_str(), health.custom_host), ("none", None));
 }
 
 #[tokio::test]

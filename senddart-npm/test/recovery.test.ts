@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { HttpClient } from '../src/client';
-import { SendDart } from '../src/index';
+import { SendDart, type DomainTrackingHealth } from '../src/index';
 
 const corpus = JSON.parse(readFileSync(new URL('../../scripts/http-recovery-corpus.json', import.meta.url), 'utf8')) as Array<{
   name: string; method: string; path: string; status: number; body: unknown; key?: string; attempts: number;
@@ -71,11 +71,16 @@ test('default transport does not forward email bodies through redirects', async 
 });
 
 test('tracking health and recovery metadata use the actual HTTP status', async () => {
-  const mb = new SendDart('mb_test', { fetch: async (url) => {
-    assert.ok(String(url).endsWith('/domains/domain%20one/tracking-health'));
-    return Response.json({custom_host: null, status: 'shared', checked_at: '2026-09-10T00:00:00Z'});
-  }});
-  assert.equal((await mb.domains.trackingHealth('domain one')).data?.status, 'shared');
+  // 1.3.0 servers answer `none` with no tracking subdomain; older ones `shared`.
+  for (const status of ['none', 'shared'] as const) {
+    const mb = new SendDart('mb_test', { fetch: async (url) => {
+      assert.ok(String(url).endsWith('/domains/domain%20one/tracking-health'));
+      return Response.json({custom_host: null, status, checked_at: '2026-09-10T00:00:00Z'});
+    }});
+    const health: DomainTrackingHealth | null = (await mb.domains.trackingHealth('domain one')).data;
+    assert.equal(health?.status, status);
+    assert.equal(health?.custom_host, null);
+  }
   const client = new HttpClient('mb_test', { fetch: async () => Response.json({statusCode: 503, name: 'validation_error', id: 'em_one', reserved: [{id: 'em_one'}], unsent_count: 0}, {status: 422}) });
   const error = (await client.request('POST', '/emails', {})).error;
   assert.equal(error?.statusCode, 422); assert.equal(error?.id, 'em_one');

@@ -17,7 +17,7 @@ use SendDart\Transport\TransportInterface;
  * `campaigns`, `segments`, `topics`, `templates`, `automations`, `webhooks`,
  * `logs`, `events`, `apiKeys`, `polls`, `account`, `inboxes` (with
  * `inboxes->labels`, `->threads`, `->drafts`, `->agent`), `suppressions`,
- * `usage`.
+ * `usage`, `reputation`.
  *
  * Successful calls return the decoded JSON response as an associative array.
  * Every non-2xx response throws {@see SendDartException} carrying the API
@@ -71,6 +71,7 @@ class Client
     public readonly Resources\Inboxes $inboxes;
     public readonly Resources\Suppressions $suppressions;
     public readonly Resources\Usage $usage;
+    public readonly Resources\Reputation $reputation;
 
     /**
      * @param string $apiKey  Your API key, e.g. 'mb_xxxxxxxxx'.
@@ -123,6 +124,7 @@ class Client
         $this->inboxes = new Resources\Inboxes($this);
         $this->suppressions = new Resources\Suppressions($this);
         $this->usage = new Resources\Usage($this);
+        $this->reputation = new Resources\Reputation($this);
     }
 
     /**

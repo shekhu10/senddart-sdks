@@ -348,6 +348,7 @@ senddart api-keys update key_123 --name 'CI (prod)'   # or --permission, --domai
 senddart api-keys delete key_123 --yes                # revoke
 senddart account get            # the account this key belongs to (plan, status, timezone)
 senddart usage get              # usage meters and limits (limit null = unlimited)
+senddart reputation get         # sending capacity: warm-up stage, throttles, hourly/daily windows per account and domain, and what lifts the limit (limit null = no limit)
 
 senddart logs list --limit 100 --method POST --status 429
 senddart logs get log_123
@@ -485,8 +486,12 @@ a new key. Reconcile original IDs first, then submit only known unattempted
 items as a new operation. Recovery fields remain available in the full error
 body as well as language-specific fields/accessors.
 
-Tracking health returns `custom_host`, `status` (`shared`, `ready`, or
-`unavailable`), and `checked_at`. Configure custom tracking through the domain
+Tracking health returns `custom_host`, `status` (`none`, `ready`, or
+`unavailable`; `none` = no tracking subdomain, so mail is sent untracked —
+servers before 1.3.0 answered `shared` instead), and `checked_at`. Tracking runs
+only through a verified tracking subdomain; `domains get` prints
+`tracking_active`, true only when open/click tracking is on and that subdomain
+is verified. Configure custom tracking through the domain
 API and check health before relying on it. A healthy endpoint cannot guarantee
 an open event: recipients may block images, and coupon redemption alone is not
 proof that the tracking pixel loaded. SDKs preserve supplied HTML/text and do

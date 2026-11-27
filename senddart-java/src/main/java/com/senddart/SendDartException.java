@@ -182,7 +182,38 @@ public class SendDartException extends RuntimeException {
      * The reputation-gate detail on {@code reputation_paused} /
      * {@code reputation_limit_exceeded}, else {@code null}. Carries at least
      * {@code retryable} and {@code scope}
-     * ({@code "tenant"} | {@code "domain"} | {@code "platform"}).
+     * ({@code "tenant"} | {@code "domain"} | {@code "platform"}), and may carry
+     * {@code status}, {@code scope_key}, {@code hourly_limit},
+     * {@code daily_limit}, {@code hourly_used}, {@code daily_used},
+     * {@code retry_at} (ISO 8601), {@code support_email}, and:
+     *
+     * <ul>
+     *   <li>{@code reason} — why sending is limited: {@code warming_up},
+     *       {@code top_stage}, {@code complaint_throttle},
+     *       {@code bounce_throttle}, {@code review_throttle}, {@code paused},
+     *       {@code blocked}, {@code platform_safety},
+     *       {@code domain_unavailable} or {@code duplicate_send}.</li>
+     *   <li>{@code cause} — {@code complaints}, {@code bounces},
+     *       {@code review}, or {@code null}.</li>
+     *   <li>{@code stage} / {@code max_stage} — the warm-up stage and the
+     *       highest one.</li>
+     *   <li>{@code requested} — how many recipients this request asked for.</li>
+     *   <li>{@code limit_window} — the window that ran out:
+     *       {@code hourly} or {@code daily}.</li>
+     *   <li>{@code next_stage} — {@code stage}, {@code hourly_limit},
+     *       {@code daily_limit}, {@code requires} and {@code progress} (each
+     *       {@code days_since_first_send}, {@code accepted_emails}), or
+     *       {@code null} — the same shape as on
+     *       {@code reputation().get()}.</li>
+     *   <li>{@code lifted_by} — {@code next_stage}, {@code window},
+     *       {@code recovery}, {@code review} or {@code retry}.</li>
+     *   <li>{@code lifts_when} — a sentence saying when the limit lifts.</li>
+     * </ul>
+     *
+     * <p>Every value above is a plain string, number, boolean or map: treat the
+     * listed values as open sets. Read one with {@link #get(String)}, e.g.
+     * {@code e.get("reputation.reason")} or
+     * {@code e.get("reputation.next_stage.requires.accepted_emails")}.
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> getReputation() {

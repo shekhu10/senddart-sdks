@@ -123,6 +123,19 @@ class SendDartError(Exception):
     def reputation(self):
         """The ``reputation`` object on reputation errors, else ``None``.
 
+        Every key is optional (read with ``.get``): ``retryable``, ``scope``
+        (``tenant`` | ``domain`` | ``platform``), ``status``, ``scope_key``,
+        ``hourly_limit``, ``daily_limit``, ``hourly_used``, ``daily_used``,
+        ``retry_at``, ``support_email`` and, from 1.3.0, ``reason`` (e.g.
+        ``warming_up``, ``complaint_throttle``; see
+        ``senddart.Reputation.REASONS``), ``cause`` (``complaints`` |
+        ``bounces`` | ``review`` | ``None``), ``stage``, ``max_stage``,
+        ``requested``, ``limit_window`` (``hourly`` | ``daily``),
+        ``next_stage`` (the :meth:`senddart.Reputation.get` shape, or
+        ``None``), ``lifted_by`` and ``lifts_when``. Enum-like values are
+        plain strings, so a value newer than this SDK reads through. Typed as
+        ``senddart.Reputation.ReputationDetail``.
+
         Same shape tolerance as :attr:`limit`."""
         value = self.body.get("reputation")
         return value if isinstance(value, dict) else None

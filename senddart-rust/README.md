@@ -54,7 +54,7 @@ Some errors are a superset of `{ statusCode, name, message }`. `ApiError` models
 | Field | Present on | Tells you |
 | --- | --- | --- |
 | `limit` | `plan_limit_reached`, `daily_quota_exceeded`, `monthly_quota_exceeded`, `contact_limit_reached`, `ai_credits_exceeded`, `automation_quota_exceeded` | WHICH allowance ran out (`kind`), `used` / `limit` / `remaining`, the rolling `period`, the current `plan`, the cheapest `next_plan` that would fit (`None` when only Enterprise does), and prepaid `credits` for the email-quota kinds |
-| `reputation` | `reputation_paused`, `reputation_limit_exceeded`, `sending_service_unavailable` | whether it is `retryable`, the `scope` (`tenant` / `domain` / `platform`), hourly and daily counters, and `retry_at` |
+| `reputation` | `reputation_paused`, `reputation_limit_exceeded`, `sending_service_unavailable` | whether it is `retryable`, the `scope` (`tenant` / `domain` / `platform`), hourly and daily counters, and `retry_at`; why (`reason`, `cause`), the warm-up `stage` / `max_stage` and `next_stage`, the `requested` count and the `limit_window` that ran out, and what lifts it (`lifted_by`, `lifts_when`) |
 | `sent` / `sent_count` | any `POST /emails/batch` that failed part way through, with or without an `Idempotency-Key` | the emails that DID go out, so a retry does not send them twice. The key changes only the status — a keyless partial is downgraded to `422` so nothing auto-retries it. `sent_count` falls back to `sent.len()` when the server omits it |
 | `failed_index()` / `errors()` | a `POST /emails/batch` that failed part way through (`errors()` also on the `422` when no email could be sent) | the request position of the email that stopped the batch, and the emails left out because they could not be mailed (`index`, `name`, `message`). A batch that succeeds with some left out answers `200` with those in `SendEmailBatchResponse::errors` |
 | `waiting()` / `oldest()` | `409 waiting_enrollments` from `automations.update` when enabling an automation whose contacts waited more than an hour | how many contacts are waiting and since when. Not retryable as-is — repeat the update with `.with_on_waiting(OnWaiting::Resume)` or `OnWaiting::SkipWaiting` |
@@ -161,7 +161,7 @@ SendDart is **domain-first**: each verified sending domain owns its own contact 
 
 One client field per resource, each following a consistent `create` / `get` / `list` / `update` / `remove` shape plus resource-specific verbs:
 
-`emails` (with nested `emails.receiving`), `batch`, `domains`, `audiences`, `contacts`, `contact_properties`, `campaigns`, `segments`, `topics`, `templates`, `automations`, `webhooks`, `logs`, `events`, `api_keys`, `polls`, `account`, `inboxes` (with nested `labels`, `threads`, `drafts`, `agent`), `suppressions`, `usage`.
+`emails` (with nested `emails.receiving`), `batch`, `domains`, `audiences`, `contacts`, `contact_properties`, `campaigns`, `segments`, `topics`, `templates`, `automations`, `webhooks`, `logs`, `events`, `api_keys`, `polls`, `account`, `inboxes` (with nested `labels`, `threads`, `drafts`, `agent`), `suppressions`, `usage`, `reputation`.
 
 ```rust
 use senddart::*;
@@ -233,6 +233,8 @@ senddart.domains.claim(ClaimDomainOptions::new("example.com")).await?;
 senddart.domains.verify_claim(id).await?;
 senddart.domains.mx_check("example.com").await?;
 let csv: Vec<u8> = senddart.domains.records_csv(id).await?; // add these at your DNS provider
+// Domain.tracking_active is true only when open/click tracking is on AND the
+// tracking subdomain is verified — there is no shared tracking host.
 // detect_dns / apply_cloudflare_dns / apply_godaddy_dns / apply_namecheap_dns are
 // #[deprecated]: automatic DNS setup was retired on 2026-10-15 and the API answers
 // 410 dns_setup_disabled. They will be removed in 2.0.
@@ -376,6 +378,10 @@ senddart.suppressions.batch_remove(BatchRemoveSuppressionsOptions::new(emails)).
 
 // Usage — meters and limits; `limit: None` means unlimited
 senddart.usage.get().await?;
+
+// Reputation — sending capacity: warm-up stage, hourly/daily limits and what
+// lifts them, for the account and each domain; `limit: None` means no limit
+senddart.reputation.get().await?;
 
 // Account — the plan in force (lapse-aware), stored plan, status, timezone
 let account = senddart.account.get().await?;
@@ -687,8 +693,9 @@ a new key. Reconcile original IDs first, then submit only known unattempted
 items as a new operation. Recovery fields remain available in the full error
 body as well as language-specific fields/accessors.
 
-Tracking health returns `custom_host`, `status` (`shared`, `ready`, or
-`unavailable`), and `checked_at`. Configure custom tracking through the domain
+Tracking health returns `custom_host`, `status` (`none`, `ready`, or
+`unavailable`; older servers answered `shared` instead of `none`), and
+`checked_at`. `none` means no tracking subdomain is set: mail is sent untracked. Configure custom tracking through the domain
 API and check health before relying on it. A healthy endpoint cannot guarantee
 an open event: recipients may block images, and coupon redemption alone is not
 proof that the tracking pixel loaded. SDKs preserve supplied HTML/text and do

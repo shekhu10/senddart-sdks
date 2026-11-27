@@ -17,7 +17,16 @@ class Domains extends Resource
         . '410 dns_setup_disabled. Add the records from domains.get / recordsCsv at your DNS provider. '
         . 'This method will be removed in 2.0.';
 
-    /** HTTPS readiness; an unavailable host schedules server-side repair. */
+    /**
+     * HTTPS readiness; an unavailable host schedules server-side repair.
+     * GET /domains/:id/tracking-health
+     *
+     * @return array ['custom_host' => string|null, 'status' => string,
+     *               'checked_at' => string]. 'status' is a plain string:
+     *               'ready', 'unavailable', or 'none' — no tracking subdomain
+     *               is set, so mail is sent untracked. Older servers answered
+     *               'shared' instead of 'none'.
+     */
     public function trackingHealth(string $id): array
     {
         return $this->client->request('GET', '/domains/' . Client::e($id) . '/tracking-health');
@@ -36,7 +45,14 @@ class Domains extends Resource
         return $this->client->request('POST', '/domains', $payload);
     }
 
-    /** Retrieve a domain (status + DNS records). GET /domains/:id */
+    /**
+     * Retrieve a domain (status + DNS records). GET /domains/:id
+     *
+     * The read-only 'tracking_active' (bool) is true only when open/click
+     * tracking is on AND the domain's tracking subdomain is verified:
+     * tracking runs only through a verified tracking subdomain (there is no
+     * shared tracking host), so otherwise mail is sent untracked.
+     */
     public function get(string $id): array
     {
         return $this->client->request('GET', '/domains/' . Client::e($id));

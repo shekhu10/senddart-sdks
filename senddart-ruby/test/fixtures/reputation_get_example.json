@@ -1,0 +1,75 @@
+{
+  "object": "sending_capacity",
+  "account": {
+    "scope": "account",
+    "status": "healthy",
+    "stage": 2,
+    "max_stage": 4,
+    "first_send_at": "2026-11-14T09:00:00.000Z",
+    "label": "Warming up",
+    "summary": "Stage 2 of 4: 300 recipients an hour and 2,000 a day. Limits rise automatically as you send.",
+    "reason": "warming_up",
+    "cause": null,
+    "sending": true,
+    "hourly": {
+      "limit": 300,
+      "used": 25,
+      "remaining": 275,
+      "resets_at": "2026-11-18T09:12:40.000Z"
+    },
+    "daily": {
+      "limit": 2000,
+      "used": 98,
+      "remaining": 1902,
+      "resets_at": "2026-11-18T10:02:11.000Z"
+    },
+    "next_stage": {
+      "stage": 3,
+      "hourly_limit": 1000,
+      "daily_limit": 10000,
+      "requires": {
+        "days_since_first_send": 7,
+        "accepted_emails": 2000
+      },
+      "progress": {
+        "days_since_first_send": 4,
+        "accepted_emails": 1025
+      }
+    },
+    "lifted_by": "next_stage",
+    "lifts_when": "Stage 3 (1,000 recipients an hour and 10,000 a day) starts automatically once the sender is 7 days past its first send and has 2,000 accepted emails (now 4 days and 1,025)."
+  },
+  "domains": [
+    {
+      "domain_id": "4ef9a417-02e9-4d39-ad75-9611e0fcc33c",
+      "domain_name": "example.com",
+      "domain_key": "example.com",
+      "scope": "domain",
+      "status": "throttled",
+      "stage": 2,
+      "max_stage": 4,
+      "first_send_at": "2026-11-14T09:00:00.000Z",
+      "label": "Limited",
+      "summary": "Limited to 25 recipients an hour and 100 a day because of a recent spam complaint.",
+      "reason": "complaint_throttle",
+      "cause": "complaints",
+      "sending": true,
+      "hourly": {
+        "limit": 25,
+        "used": 25,
+        "remaining": 0,
+        "resets_at": "2026-11-18T09:12:40.000Z"
+      },
+      "daily": {
+        "limit": 100,
+        "used": 98,
+        "remaining": 2,
+        "resets_at": "2026-11-18T10:02:11.000Z"
+      },
+      "next_stage": null,
+      "lifted_by": "recovery",
+      "lifts_when": "The limit lifts on its own once no spam complaint has come in for 24 hours and, at 1,000 or more emails a week, the 7-day complaint rate is under 0.05%."
+    }
+  ],
+  "support_email": "support@senddart.com"
+}

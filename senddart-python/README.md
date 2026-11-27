@@ -167,6 +167,13 @@ Inbox replies, forwards and draft sends answer with `suppressed` (recipients
 left out because they are on the suppression list) and, for a forward,
 `skipped_attachments`.
 
+A reputation gate (`reputation_paused`, `reputation_limit_exceeded`) puts its
+detail on `e.reputation`: `retryable`, `scope`, `status`, the hourly/daily
+limits and use, `retry_at`, and why and what lifts it — `reason` (e.g.
+`warming_up`, `complaint_throttle`), `cause`, `stage` / `max_stage`,
+`requested`, `limit_window` (`hourly` | `daily`), `next_stage`, `lifted_by`,
+`lifts_when`. Values are plain strings; read with `.get` (every key is optional).
+
 A key without the scope a call needs answers `401 restricted_api_key` (for
 example a sending-only key calling `ApiKeys.create`). Inbox refusals also carry
 a machine `code` in `e.body["code"]` (e.g. `receiving_choice_required`).
@@ -239,7 +246,7 @@ Each resource is a class with methods following a consistent
 `Segments`, `Topics`, `Templates`, `Automations`, `Webhooks`, `Events`,
 `ApiKeys`, `Logs`, `Polls`, `Account`, `Inboxes` (with nested
 `Inboxes.Labels`, `Inboxes.Threads`, `Inboxes.Drafts`, `Inboxes.Agent`),
-`Suppressions`, `Usage`.
+`Suppressions`, `Usage`, `Reputation`.
 
 ```python
 # Emails
@@ -284,6 +291,7 @@ senddart.Domains.claim({"name": "yourdomain.com"})
 senddart.Domains.verify_claim(domain_id)
 senddart.Domains.mx_check("yourdomain.com")   # live MX lookup
 senddart.Domains.records_csv(domain_id)       # -> bytes (text/csv)
+senddart.Domains.get(domain_id)["tracking_active"]  # True only when open/click tracking is on AND the tracking subdomain is verified
 # Deprecated: detect_dns, apply_cloudflare_dns, apply_godaddy_dns and
 # apply_namecheap_dns raise a DeprecationWarning. Automatic DNS setup was retired
 # on 2026-10-15 and the API answers 410 dns_setup_disabled — add the records from
@@ -387,6 +395,12 @@ senddart.Suppressions.batch_remove({"ids": ["12"], "emails": ["b@example.com"]})
 
 # Usage meters and limits (limit None = unlimited)
 senddart.Usage.get()
+
+# Sending capacity: what the account and each sending domain may send right now
+# (status, warm-up stage, hourly/daily windows, why a limit applies, what lifts it)
+cap = senddart.Reputation.get()
+cap["account"]["hourly"]["remaining"]   # None = no limit
+cap["domains"][0]["next_stage"]         # {"stage", "hourly_limit", "daily_limit", "requires", "progress"} or None
 
 # Account the key belongs to (plan, status, timezone)
 senddart.Account.get()
@@ -669,8 +683,11 @@ a new key. Reconcile original IDs first, then submit only known unattempted
 items as a new operation. Recovery fields remain available in the full error
 body as well as language-specific fields/accessors.
 
-Tracking health returns `custom_host`, `status` (`shared`, `ready`, or
-`unavailable`), and `checked_at`. Configure custom tracking through the domain
+Tracking health returns `custom_host`, `status` (`ready`, `unavailable`, or
+`none` — no tracking subdomain, so mail is sent untracked; older servers
+answered `shared`), and `checked_at`. Tracking runs only through a verified
+tracking subdomain: a domain's `tracking_active` is `True` only when open/click
+tracking is on and that subdomain is verified. Configure custom tracking through the domain
 API and check health before relying on it. A healthy endpoint cannot guarantee
 an open event: recipients may block images, and coupon redemption alone is not
 proof that the tracking pixel loaded. SDKs preserve supplied HTML/text and do

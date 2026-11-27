@@ -18,7 +18,7 @@ public partial class SendDartClient : ISendDart, IDisposable
     public const string DefaultBaseUrl = "https://www.senddart.com/api";
 
     /// <summary>SDK version. Keep in sync with the csproj &lt;Version&gt;.</summary>
-    public const string Version = "1.2.0";
+    public const string Version = "1.3.0";
 
     /// <summary>
     /// Sent as <c>User-Agent</c> on every request. The API rejects a request with

@@ -9,6 +9,9 @@ module SendDart
 
     class << self
       # HTTPS readiness; an unavailable host schedules server-side repair.
+      # { "custom_host", "status", "checked_at" }; "status" is a plain String:
+      # "ready", "unavailable", or "none" — no tracking subdomain; mail is
+      # sent untracked (older servers answered "shared" instead).
       def tracking_health(domain_id)
         Client.request(:get, "/domains/#{Client.path_escape(domain_id)}/tracking-health")
       end
@@ -18,7 +21,10 @@ module SendDart
         Client.request(:post, "/domains", body: params)
       end
 
-      # GET /domains/:id
+      # GET /domains/:id. A domain carries read-only "tracking_active" (true /
+      # false; nil or absent on older servers): true only when open/click
+      # tracking is on AND the domain's tracking subdomain is verified —
+      # tracking runs only through a verified tracking subdomain.
       def get(domain_id)
         Client.request(:get, "/domains/#{Client.path_escape(domain_id)}")
       end

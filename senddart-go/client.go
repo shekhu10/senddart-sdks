@@ -37,7 +37,7 @@ import (
 
 const (
 	// Version is the SDK version, sent in the User-Agent header.
-	Version = "1.2.0"
+	Version = "1.3.0"
 	// DefaultBaseURL is the production SendDart API host.
 	DefaultBaseURL = "https://www.senddart.com/api"
 
@@ -190,6 +190,26 @@ type ReputationDetail struct {
 	// RetryAt is an ISO 8601 timestamp for when sending may resume.
 	RetryAt      string `json:"retry_at,omitempty"`
 	SupportEmail string `json:"support_email,omitempty"`
+	// Reason says why the send was refused: one of the ReputationReason*
+	// constants (an open string — new reasons may appear).
+	Reason string `json:"reason,omitempty"`
+	// Cause is complaints, bounces or review (ReputationCause* constants);
+	// nil when absent or JSON null.
+	Cause *string `json:"cause,omitempty"`
+	// Stage is the sender's warm-up stage, of MaxStage.
+	Stage    int `json:"stage,omitempty"`
+	MaxStage int `json:"max_stage,omitempty"`
+	// Requested is how many recipients the refused call asked for.
+	Requested int `json:"requested,omitempty"`
+	// LimitWindow is the window that ran out: "hourly" or "daily".
+	LimitWindow string `json:"limit_window,omitempty"`
+	// NextStage is the next warm-up stage and what it takes; nil when absent
+	// or JSON null.
+	NextStage *NextStage `json:"next_stage,omitempty"`
+	// LiftedBy is what lifts the limit (ReputationLiftedBy* constants).
+	LiftedBy string `json:"lifted_by,omitempty"`
+	// LiftsWhen says in words when the limit lifts.
+	LiftsWhen string `json:"lifts_when,omitempty"`
 }
 
 // SendDartError is the error type returned for any non-2xx API response. It
@@ -538,6 +558,9 @@ type Client struct {
 	Suppressions *SuppressionsService
 	// Usage reads the account's usage meters and limits (GET /usage).
 	Usage *UsageService
+	// Reputation reads the account's and each domain's sending capacity
+	// (GET /reputation).
+	Reputation *ReputationService
 	// Account reads the authenticated account (GET /user).
 	Account *AccountService
 }
@@ -573,6 +596,7 @@ func NewClient(apiKey string) *Client {
 	c.Inboxes = newInboxesService(c)
 	c.Suppressions = &SuppressionsService{client: c}
 	c.Usage = &UsageService{client: c}
+	c.Reputation = &ReputationService{client: c}
 	return c
 }
 

@@ -21,12 +21,23 @@ public final class Domains extends Resource {
         return api.request("POST", "/domains", request);
     }
 
-    /** {@code GET /domains/:id} */
-    /** HTTPS readiness; an unavailable host schedules server-side repair. */
+    /**
+     * HTTPS readiness; an unavailable host schedules server-side repair.
+     * {@code { custom_host, status, checked_at }}, where {@code status} is
+     * {@code none} (no tracking subdomain; mail is sent untracked),
+     * {@code ready} or {@code unavailable} — older servers answer
+     * {@code shared} instead of {@code none}. {@code GET /domains/:id/tracking-health}
+     */
     public SendDartResponse trackingHealth(String id) {
         return api.request("GET", "/domains/" + enc(id) + "/tracking-health");
     }
 
+    /**
+     * Read-only {@code tracking_active} is {@code true} only when open/click
+     * tracking is on AND the domain's tracking subdomain is verified —
+     * tracking runs only through a verified tracking subdomain.
+     * {@code GET /domains/:id}
+     */
     public SendDartResponse get(String id) {
         return api.request("GET", "/domains/" + enc(id));
     }

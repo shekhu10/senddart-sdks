@@ -1,7 +1,45 @@
 # SendDart SDKs
 
-<!-- Set the date when v1.2.0 is tagged. -->
-## 1.2.0 (unreleased)
+<!-- Set the date when v1.3.0 is tagged. -->
+## 1.3.0 (unreleased)
+
+Sending-capacity and tracking release. All packages (npm, Python, Ruby, Go,
+Rust, Java, .NET, PHP, CLI) move in lock-step. Everything is additive except
+the two .NET notes under "Check before upgrading".
+
+### New
+- `GET /reputation`: the account's sending capacity — for the account and each
+  domain, its status (`healthy`, `watch`, `throttled`, `paused`, `blocked`),
+  warm-up stage of `max_stage`, the hourly and 24-hour limits with what is used
+  and when room frees up (`limit: null` = no limit), why a limit applies
+  (`reason`, `cause`), what lifts it (`lifted_by`, `lifts_when`) and what the
+  next warm-up stage needs. npm `senddart.reputation.get()`, Python
+  `senddart.Reputation.get()`, Ruby `SendDart::Reputation.get`, Go
+  `client.Reputation.Get()`, Rust `senddart.reputation.get()`, Java
+  `senddart.reputation().get()`, .NET `ReputationRetrieveAsync()`, PHP
+  `$senddart->reputation->get()`, CLI `senddart reputation get`.
+- Reputation refusals (`429 reputation_limit_exceeded`, `403
+  reputation_paused`, `503 sending_service_unavailable`) now say why: the
+  error's reputation detail gains `reason`, `cause`, `stage`, `max_stage`,
+  `requested`, `limit_window`, `next_stage`, `lifted_by` and `lifts_when`.
+  Every enum-like field is a plain string, so a value newer than the SDK still
+  reads.
+- Domains carry a read-only `tracking_active`: true only when open/click
+  tracking is on **and** the domain's tracking subdomain is verified. SendDart
+  no longer tracks through a shared host: without a verified tracking subdomain
+  mail is sent untracked.
+- `GET /domains/:id/tracking-health` answers status `none` when no tracking
+  subdomain is set (it answered `shared`); typed SDKs accept both.
+
+### Check before upgrading
+- .NET: `ISendDart` gains `ReputationRetrieveAsync` — a class that implements
+  the interface itself must add it (as in 1.2.0).
+- .NET: the new reputation fields are typed properties on `ReputationDetail`,
+  so they no longer appear in `ReputationDetail.Extra`.
+- Rust: new public fields on `Domain` and `ReputationDetail` — struct literals
+  need `..Default::default()` (they already did since 1.2.0).
+
+## 1.2.0 (2026-11-27)
 
 Safety release. All packages (npm, Python, Ruby, Go, Rust, Java, .NET, PHP,
 CLI) move in lock-step. No method was removed and every new parameter is

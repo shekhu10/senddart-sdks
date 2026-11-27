@@ -127,7 +127,15 @@ module SendDart
 
     # The reputation-gate detail on reputation_paused /
     # reputation_limit_exceeded, else nil. Carries at least "retryable" and
-    # "scope" ("tenant" | "domain" | "platform").
+    # "scope" ("tenant" | "domain" | "platform"); every other key is
+    # optional: "status", "scope_key", "hourly_limit", "daily_limit",
+    # "hourly_used", "daily_used", "retry_at", "support_email" and, from
+    # 1.3.0, "reason" (see SendDart::Reputation::REASONS), "cause"
+    # ("complaints" | "bounces" | "review" | nil), "stage", "max_stage",
+    # "requested", "limit_window" ("hourly" | "daily"), "next_stage" (the
+    # SendDart::Reputation.get shape, or nil), "lifted_by" and "lifts_when".
+    # Enum-like values are plain Strings, so a value newer than this SDK
+    # reads through.
     def reputation
       hash_field("reputation")
     end
