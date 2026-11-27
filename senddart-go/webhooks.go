@@ -131,18 +131,23 @@ type UpdateWebhookRequest struct {
 }
 
 // WebhookTestResult is the endpoint's live result from a synchronous test
-// delivery.
+// delivery that the endpoint accepted.
 //
-// A failed delivery still comes back as HTTP 200 — inspect Ok, not the error
-// return of Webhooks.Test.
+// A delivery that failed is not a result: Webhooks.Test returns a
+// *SendDartError (422) named "webhook_delivery_failed" whose Body carries the
+// same fields ("delivered": false, "ok", "status", "error"). Testing a
+// disabled endpoint is a 422 validation_error.
 type WebhookTestResult struct {
 	Object string `json:"object"`
 	Id     string `json:"id"`
-	// Ok reports whether the endpoint accepted the test delivery.
+	// Ok reports whether the endpoint accepted the test delivery — always
+	// true on a returned result.
 	Ok bool `json:"ok"`
-	// Status is the HTTP status the endpoint returned (0 when Ok is false).
+	// Delivered is the same answer as Ok, under the name the replay uses.
+	Delivered bool `json:"delivered"`
+	// Status is the HTTP status the endpoint returned.
 	Status int `json:"status,omitempty"`
-	// Error is the failure reason when Ok is false, e.g. "lookup_failed".
+	// Error is a failure reason; empty on a returned result.
 	Error string `json:"error,omitempty"`
 }
 
@@ -223,8 +228,9 @@ func (s *WebhooksService) RotateWithContext(ctx context.Context, id string) (*Cr
 }
 
 // Test sends a synchronous test delivery and returns the endpoint's live
-// result. A failed delivery is still HTTP 200 — check the result's Ok field.
-// POST /webhooks/:id/test
+// result. A delivery that failed comes back as an error: a *SendDartError
+// (422) named "webhook_delivery_failed", its Body holding "delivered": false
+// and the endpoint's "status" / "error". POST /webhooks/:id/test
 func (s *WebhooksService) Test(id string) (*WebhookTestResult, error) {
 	return s.TestWithContext(context.Background(), id)
 }

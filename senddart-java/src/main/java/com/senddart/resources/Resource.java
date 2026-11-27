@@ -11,8 +11,11 @@ public abstract class Resource {
 
     protected Resource(ApiClient api) { this.api = api; }
 
-    /** Percent-encode a path segment (ids, emails, …). */
-    protected static String enc(String segment) { return Urls.encode(segment); }
+    /**
+     * Percent-encode a path segment (ids, emails, …). An empty id, {@code "."}
+     * or {@code ".."} throws a {@code validation_error} before anything is sent.
+     */
+    protected static String enc(String segment) { return Urls.segment(segment); }
 
     /** Build a {@code ?limit=&after=&before=} query string from pagination params. */
     protected static String paginate(ListParams params) {

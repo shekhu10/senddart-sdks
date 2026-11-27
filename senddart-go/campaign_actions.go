@@ -249,10 +249,21 @@ func (s *CampaignsService) CreateFollowup(id string, params *CampaignFollowupReq
 // CreateFollowupWithContext adds a follow-up to a campaign.
 // POST /campaigns/:id/followups
 func (s *CampaignsService) CreateFollowupWithContext(ctx context.Context, id string, params *CampaignFollowupRequest) (*CampaignFollowupWriteResult, error) {
-	return request[CampaignFollowupWriteResult](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/followups", params, nil)
+	return s.CreateFollowupWithOptions(ctx, id, params, nil)
 }
 
-// GetFollowup retrieves one follow-up of a campaign.
+// CreateFollowupWithOptions adds a follow-up with per-request options: an
+// IdempotencyKey (1-255 characters) makes a repeat with the same key and body
+// return the first answer instead of adding a second follow-up to the same
+// people. POST /campaigns/:id/followups
+func (s *CampaignsService) CreateFollowupWithOptions(ctx context.Context, id string, params *CampaignFollowupRequest, opts *RequestOptions) (*CampaignFollowupWriteResult, error) {
+	return request[CampaignFollowupWriteResult](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/followups", params, opts)
+}
+
+// GetFollowup retrieves one follow-up of a campaign. Only follow-ups created
+// with CreateFollowup (CampaignFollowup.Mode "manual" or "auto") can be
+// addressed here, in UpdateFollowup and in RemoveFollowup; one created inline
+// with the campaign (Mode "legacy") answers 404 not_found.
 // GET /campaigns/:id/followups/:followupId
 func (s *CampaignsService) GetFollowup(id, followupId string) (*CampaignFollowup, error) {
 	return s.GetFollowupWithContext(context.Background(), id, followupId)

@@ -6,7 +6,12 @@ namespace SendDart;
 /// <summary>An attachment of a RECEIVED (inbound) email.</summary>
 public class ReceivedAttachment
 {
+    /// <summary>
+    /// The attachment id. Older received emails stored it as a number; it is
+    /// read either way and always exposed as a string.
+    /// </summary>
     [JsonPropertyName("id")]
+    [JsonConverter(typeof(StringOrNumberConverter))]
     public string? Id { get; set; }
 
     [JsonPropertyName("filename")]

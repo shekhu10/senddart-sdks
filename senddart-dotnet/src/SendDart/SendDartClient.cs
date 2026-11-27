@@ -18,7 +18,7 @@ public partial class SendDartClient : ISendDart, IDisposable
     public const string DefaultBaseUrl = "https://www.senddart.com/api";
 
     /// <summary>SDK version. Keep in sync with the csproj &lt;Version&gt;.</summary>
-    public const string Version = "1.1.1";
+    public const string Version = "1.2.0";
 
     /// <summary>
     /// Sent as <c>User-Agent</c> on every request. The API rejects a request with
@@ -33,10 +33,12 @@ public partial class SendDartClient : ISendDart, IDisposable
     /// 256. A key outside 1–255 is rejected by the API with
     /// 400 <c>invalid_idempotency_key</c>.
     /// <para>
-    /// The header is honoured by <c>POST /emails</c>, <c>POST /emails/batch</c>, received-email reply/forward
-    /// and the inbox sends (thread reply/forward, draft send)
-    /// ONLY; every other endpoint ignores it, so a retry there creates a second
-    /// resource.
+    /// The header is honoured by <c>POST /emails</c>, <c>POST /emails/batch</c>,
+    /// received-email reply/forward, campaign test sends, the inbox sends
+    /// (thread reply/forward, draft send), campaign create and campaign
+    /// follow-up create. Do not rely on it elsewhere: an endpoint that ignores
+    /// it (<c>POST /events/send</c>, for one) creates a second resource on a
+    /// retry.
     /// </para>
     /// <para>
     /// This client does not check the length itself — the server is the
@@ -58,6 +60,42 @@ public partial class SendDartClient : ISendDart, IDisposable
         @"/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
         + @"|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Requests the server works on for longer than the default 30 s timeout,
+    /// with the shortest time the client waits on each. A request to one of
+    /// these runs under the larger of <see cref="SendDartClientOptions.Timeout"/>
+    /// and its floor, so a slow but successful import or batch is not abandoned
+    /// half way (and then repeated by the caller). POST only; a disabled
+    /// timeout (<see cref="TimeSpan.Zero"/>) stays disabled.
+    /// </summary>
+    private static readonly (System.Text.RegularExpressions.Regex Route, TimeSpan Floor)[] TimeoutFloors =
+    {
+        (Route(@"/emails/batch$"), TimeSpan.FromSeconds(120)),
+        (Route(@"/contacts/batch$"), TimeSpan.FromSeconds(120)), // flat and /audiences/:id/contacts/batch
+        (Route(@"/audiences/[^/]+/contacts/import(?:/preview)?$"), TimeSpan.FromSeconds(300)),
+        (Route(@"/audiences/[^/]+/contacts/import-sheet$"), TimeSpan.FromSeconds(120)),
+        (Route(@"/automations/[^/]+/ai$"), TimeSpan.FromSeconds(120)),
+        (Route(@"/segments/[^/]+/move$"), TimeSpan.FromSeconds(300)),
+    };
+
+    private static System.Text.RegularExpressions.Regex Route(string pattern)
+        => new(pattern, System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The timeout one attempt runs under: <paramref name="configured"/>, raised
+    /// to the route's floor on a long-running POST (see <see cref="TimeoutFloors"/>).
+    /// <see cref="TimeSpan.Zero"/> (no timeout) stays zero.
+    /// </summary>
+    private static TimeSpan EffectiveTimeout(TimeSpan configured, HttpMethod method, string absolutePath)
+    {
+        if (configured <= TimeSpan.Zero || method != HttpMethod.Post) return configured;
+        foreach (var (route, floor) in TimeoutFloors)
+        {
+            if (route.IsMatch(absolutePath)) return floor > configured ? floor : configured;
+        }
+        return configured;
+    }
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttpClient;
@@ -154,13 +192,18 @@ public partial class SendDartClient : ISendDart, IDisposable
             var value = JsonSerializer.Deserialize<T>(text, SendDartJson.Options);
             if (value is null)
             {
-                throw new SendDartException((int)response.StatusCode, "invalid_response", "The API returned an empty response body.");
+                throw new SendDartException((int)response.StatusCode, "invalid_response", "The API returned an empty response body.")
+                    .WithRawBody(text).WithResponse(SendDartResponseInfo.From(response));
             }
             return value;
         }
         catch (JsonException ex)
         {
-            throw new SendDartException((int)response.StatusCode, "invalid_response", $"Failed to parse the API response as JSON: {ex.Message}", ex);
+            // The request SUCCEEDED (2xx) — a send went out — but its answer
+            // could not be read. Keep the body so the caller can see that
+            // (and recover the id) instead of repeating the send.
+            throw new SendDartException((int)response.StatusCode, "invalid_response", $"Failed to parse the API response as JSON: {ex.Message}", ex)
+                .WithRawBody(text).WithResponse(SendDartResponseInfo.From(response));
         }
     }
 
@@ -195,9 +238,17 @@ public partial class SendDartClient : ISendDart, IDisposable
 
     /// <summary>
     /// The single send chokepoint shared by the JSON and raw-bytes paths. Applies
-    /// the per-attempt timeout and the bounded 429/503 retry loop. The factory is
-    /// invoked once per attempt because an <see cref="HttpRequestMessage"/> can only
-    /// be sent a single time.
+    /// the per-attempt timeout (with the per-route floors) and the bounded
+    /// 429/503 retry loop. The factory is invoked once per attempt because an
+    /// <see cref="HttpRequestMessage"/> can only be sent a single time.
+    /// <para>
+    /// A timeout or connection failure is never retried — the request may
+    /// already have been applied — and surfaces as <c>network_error</c>
+    /// (<see cref="SendDartException.IsTimeout"/> tells a timeout apart). A
+    /// <c>Retry-After</c> longer than 30 s is not waited out and not retried
+    /// early: the response is returned as it is, so the caller gets the error
+    /// with the real wait on <see cref="SendDartException.RateLimit"/>.
+    /// </para>
     /// </summary>
     private async Task<HttpResponseMessage> SendWithRetriesAsync(Func<HttpRequestMessage> requestFactory, CancellationToken cancellationToken)
     {
@@ -213,19 +264,24 @@ public partial class SendDartClient : ISendDart, IDisposable
                 protectedSend = request.Method == HttpMethod.Post
                     && KeyedSendPath.IsMatch(request.RequestUri!.AbsolutePath)
                     && request.Headers.TryGetValues("Idempotency-Key", out var keys) && keys.Any(key => !string.IsNullOrWhiteSpace(key));
-                if (_timeout > TimeSpan.Zero)
+                var timeout = EffectiveTimeout(_timeout, request.Method, request.RequestUri!.AbsolutePath);
+                if (timeout > TimeSpan.Zero)
                 {
-                    timeoutCts.CancelAfter(_timeout);
+                    timeoutCts.CancelAfter(timeout);
                 }
                 try
                 {
                     response = await _http.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException ex) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
-                    // The per-attempt timeout fired (not the caller's cancellation). Not retried.
-                    throw new SendDartException(0, "timeout",
-                        $"The request timed out after {_timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s.");
+                    // The per-attempt timeout fired (not the caller's cancellation).
+                    // Not retried. Reported as network_error like every other
+                    // SendDart SDK; the TimeoutException inside keeps it
+                    // distinguishable (SendDartException.IsTimeout).
+                    var seconds = timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture);
+                    throw new SendDartException(0, "network_error", $"The request timed out after {seconds}s.",
+                        new TimeoutException($"The request timed out after {seconds}s.", ex));
                 }
                 catch (HttpRequestException ex)
                 {
@@ -243,7 +299,15 @@ public partial class SendDartClient : ISendDart, IDisposable
                 return response;
             }
 
-            var wait = RetryAfterDelay(response.Headers.RetryAfter) ?? ExponentialBackoff(attempt);
+            var retryAfter = RetryAfterDelay(response.Headers.RetryAfter);
+            if (retryAfter > MaxRetryWait)
+            {
+                // Longer than we are willing to sleep, and retrying sooner would
+                // only be refused again: hand the response back now.
+                Volatile.Write(ref _lastResponse, SendDartResponseInfo.From(response));
+                return response;
+            }
+            var wait = retryAfter ?? ExponentialBackoff(attempt);
             response.Dispose();
             if (wait > TimeSpan.Zero)
             {
@@ -263,14 +327,29 @@ public partial class SendDartClient : ISendDart, IDisposable
             && count.ValueKind == JsonValueKind.Number && count.TryGetDouble(out var number) && number > 0;
         if (!string.IsNullOrEmpty(error.Id) || progress || HasItems("sent")
             || HasItems("reserved") || error.Name == "batch_incomplete") return false;
+        if (status == 429)
+        {
+            // Only a rate limit clears by waiting. Every other 429 is a quota or
+            // cap (daily_quota_exceeded, monthly_quota_exceeded,
+            // contact_limit_reached, automation_quota_exceeded,
+            // ai_credits_exceeded, max_active_keys …) the same request would
+            // only hit again.
+            return error.Name == "rate_limit_exceeded"
+                || (error.Name == "reputation_limit_exceeded"
+                    && error.Extra.TryGetValue("reputation", out var reputation)
+                    && reputation.ValueKind == JsonValueKind.Object
+                    && reputation.TryGetProperty("retryable", out var retryable)
+                    && retryable.ValueKind == JsonValueKind.True);
+        }
         return status != 503 || isRead || protectedSend || error.Name is "service_unavailable"
             or "sending_service_unavailable" or "sending_configuration_unavailable" or "contacts_busy" or "contacts_timeout";
     }
 
     /// <summary>
     /// Parse the <c>Retry-After</c> header into a wait duration: a delta-seconds
-    /// value, or an HTTP-date to wait until. Negative is clamped to zero, the wait
-    /// is capped at 30s, and an absent/unparseable header yields <c>null</c>.
+    /// value, or an HTTP-date to wait until. Negative is clamped to zero, and an
+    /// absent/unparseable header yields <c>null</c>. Not capped: a wait over 30s
+    /// is not retried at all (see <see cref="SendWithRetriesAsync"/>).
     /// </summary>
     private static TimeSpan? RetryAfterDelay(System.Net.Http.Headers.RetryConditionHeaderValue? retryAfter)
     {
@@ -294,7 +373,6 @@ public partial class SendDartClient : ISendDart, IDisposable
         }
 
         if (wait < TimeSpan.Zero) wait = TimeSpan.Zero;
-        if (wait > MaxRetryWait) wait = MaxRetryWait;
         return wait;
     }
 
@@ -344,10 +422,22 @@ public partial class SendDartClient : ISendDart, IDisposable
 
     // ---- URL helpers ----
 
-    /// <summary>Percent-encode an id-bearing path segment so it cannot traverse the URL path.</summary>
+    /// <summary>
+    /// Percent-encode an id-bearing path segment so it cannot traverse the URL path.
+    /// An empty id, <c>.</c> and <c>..</c> are refused before any request: none
+    /// of them survives as a segment (<c>/campaigns/</c> is the collection,
+    /// <c>/campaigns/..</c> the parent resource), so the call would land on a
+    /// different endpoint. Throws <see cref="SendDartException"/>
+    /// <c>validation_error</c> with <c>StatusCode</c> 0 (nothing was sent).
+    /// </summary>
     private static string E(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
+        if (value.Length == 0 || value == "." || value == "..")
+        {
+            throw new SendDartException(0, "validation_error",
+                $"SendDart: \"{value}\" is not a usable id — a URL path segment cannot be empty, \".\" or \"..\".");
+        }
         return Uri.EscapeDataString(value);
     }
 

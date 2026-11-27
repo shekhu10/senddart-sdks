@@ -158,6 +158,13 @@ impl CampaignFollowup {
 }
 
 /// A follow-up as returned on retrieve.
+///
+/// Check [`mode`](Self::mode) before passing an `id` to
+/// `campaigns.get_followup`, `update_followup` or `remove_followup`: those
+/// address `manual` and `auto` follow-ups only. A `legacy` one — created
+/// inline through [`CampaignFollowup`] on create or update — is listed here
+/// but answers `404 not_found` there; change it by sending the whole list
+/// again with `UpdateCampaignOptions::with_followups`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CampaignFollowupInfo {
     pub id: String,
@@ -171,6 +178,11 @@ pub struct CampaignFollowupInfo {
     #[serde(default)]
     pub sent_count: u64,
     pub created_at: Option<String>,
+    /// `manual` or `auto` (made with `campaigns.create_followup`) or `legacy`
+    /// (made inline with the campaign; not addressable through the
+    /// follow-up methods). `None` from a server that does not report it.
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 /// Recurrence cadence as returned on retrieve. `interval` is `None` on a
@@ -217,7 +229,8 @@ pub struct Campaign {
     /// Why the last send attempt failed, when it did.
     pub failure_reason: Option<String>,
     pub ab_test: Option<CampaignAbTestInfo>,
-    /// Engagement follow-ups (retrieve only).
+    /// Engagement follow-ups (retrieve only), inline (`legacy`) and managed
+    /// alike — see [`CampaignFollowupInfo::mode`].
     pub followups: Option<Vec<CampaignFollowupInfo>>,
     /// Generated mailing-list To address (retrieve only).
     pub list_address: Option<String>,
@@ -296,7 +309,10 @@ pub struct CreateCampaignOptions {
     pub recurrence_every: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ab_test: Option<CampaignAbTestOptions>,
-    /// Engagement follow-ups (max 5).
+    /// Engagement follow-ups (max 5). They come back with `mode` `legacy`
+    /// and are not addressable through `campaigns.get_followup` /
+    /// `update_followup` / `remove_followup` (`404`); replace the list with
+    /// `UpdateCampaignOptions::with_followups` instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub followups: Option<Vec<CampaignFollowup>>,
     /// Show a generated mailing-list address as the visible To (delivery
@@ -617,6 +633,11 @@ pub struct SendCampaignOptions {
     /// batch-days in that zone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schedule_timezone: Option<String>,
+    /// Send a manual batch: only the next `recipient_limit` recipients not
+    /// sent this campaign yet (1–100000). See
+    /// [`with_recipient_limit`](Self::with_recipient_limit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient_limit: Option<u32>,
 }
 
 impl SendCampaignOptions {
@@ -631,6 +652,18 @@ impl SendCampaignOptions {
 
     pub fn with_schedule_timezone(mut self, timezone: impl Into<String>) -> Self {
         self.schedule_timezone = Some(timezone.into());
+        self
+    }
+
+    /// Send a manual batch of at most `limit` recipients (1–100000) who have
+    /// not been sent this campaign yet, instead of the whole audience. It is
+    /// accepted on a draft and again once the previous batch has finished;
+    /// `campaigns.batches` shows what remains. One-time campaigns without
+    /// A/B testing only. There is no `Idempotency-Key` on this route: after a
+    /// timeout, read `campaigns.batches` before calling again, because a
+    /// repeat once the batch has finished sends the NEXT batch.
+    pub fn with_recipient_limit(mut self, limit: u32) -> Self {
+        self.recipient_limit = Some(limit);
         self
     }
 }

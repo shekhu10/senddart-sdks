@@ -41,9 +41,10 @@ class Inboxes extends Resource
      *                       'from_name', 'receiving' ('domain' | 'forward',
      *                       asked only when the domain cannot receive yet).
      * @return array The 'inbox': id, address, name, from_name, view_mode,
-     *               domain_id, domain, receiving ('forward' | 'ready' |
-     *               'pending' | 'off'), forward_address, unread, drafts,
-     *               last_received_at, created_at.
+     *               domain_id, domain, domain_status (the domain's
+     *               verification status, or null), receiving ('forward' |
+     *               'ready' | 'pending' | 'off'), forward_address, unread,
+     *               drafts, last_received_at, created_at.
      */
     public function create(array $payload): array
     {
@@ -81,5 +82,23 @@ class Inboxes extends Resource
     public function remove(string $id): array
     {
         return $this->client->request('DELETE', '/inboxes/' . Client::e($id));
+    }
+
+    /**
+     * File mail sent to the inbox's address that is not in it yet (mail from
+     * before the inbox existed, anything the live filing missed) into its
+     * conversations. Each call files what fits in a few seconds; call again
+     * while 'more' is true. Safe to repeat: mail already in the inbox is
+     * skipped. Needs a full-access key. POST /inboxes/:id/import
+     *
+     * ```php
+     * do { $page = $senddart->inboxes->import($id); } while ($page['more']);
+     * ```
+     *
+     * @return array{object: 'inbox_import', inbox_id: string, imported: int, more: bool}
+     */
+    public function import(string $id): array
+    {
+        return $this->client->request('POST', '/inboxes/' . Client::e($id) . '/import');
     }
 }

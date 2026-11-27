@@ -51,7 +51,8 @@ public final class Templates extends Resource {
 
     /**
      * List templates in one folder ({@code folderId}), or in no folder
-     * ({@code ListTemplatesParams.FOLDER_ROOT}). {@code GET /templates?folder_id=}
+     * ({@code ListTemplatesParams.FOLDER_ROOT}), optionally narrowed by
+     * {@code search} and {@code status}. {@code GET /templates?folder_id=&search=&status=}
      */
     public SendDartResponse list(ListTemplatesParams params) {
         Query q = new Query();

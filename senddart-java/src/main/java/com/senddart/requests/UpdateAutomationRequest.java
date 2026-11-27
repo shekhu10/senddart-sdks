@@ -48,6 +48,14 @@ public final class UpdateAutomationRequest implements JsonPayload {
          * after a {@code 409 waiting_enrollments}.
          */
         public Builder onWaiting(String onWaiting) { m.put("on_waiting", onWaiting); return this; }
+        /**
+         * Enable a scheduled automation even when its contacts outnumber the
+         * automation runs the plan has left, so only the first of them are
+         * enrolled. Without it that case is a {@code 409
+         * insufficient_automation_runs} whose body carries {@code contacts} and
+         * {@code runs_left} ({@code e.get("runs_left")}), and nothing is written.
+         */
+        public Builder allowPartial(boolean allowPartial) { m.put("allow_partial", allowPartial); return this; }
         /** Re-point at another of your domains (disabled automations only). */
         public Builder domain(String domain) { m.put("domain", domain); return this; }
 

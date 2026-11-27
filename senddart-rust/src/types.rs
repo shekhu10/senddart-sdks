@@ -121,7 +121,9 @@ pub struct ReputationDetail {
 /// * [`sent`](Self::sent) / [`sent_count`](Self::sent_count) — a
 ///   `POST /emails/batch` that failed part way through (with or without an
 ///   `Idempotency-Key`) names the emails that DID go out, so a
-///   retry does not send them twice.
+///   retry does not send them twice. [`failed_index`](Self::failed_index) and
+///   [`errors`](Self::errors) say which email stopped it and which were left
+///   out because they could not be mailed.
 #[derive(Debug, Clone, Default)]
 pub struct ApiError {
     /// Mirrors the HTTP status; falls back to it when the body is unparseable.
@@ -175,6 +177,18 @@ impl ApiError {
     /// Number of items never attempted, not the number lacking delivery confirmation.
     pub fn unsent_count(&self) -> Option<u64> {
         self.body.as_ref()?.get("unsent_count")?.as_u64()
+    }
+    /// On a `POST /emails/batch` that failed part way through: the request
+    /// position of the email that stopped it. `None` on every other error.
+    pub fn failed_index(&self) -> Option<u64> {
+        self.body.as_ref()?.get("failed_index")?.as_u64()
+    }
+    /// On a `POST /emails/batch` failure: the emails left out because they
+    /// could not be mailed, by request position (on a partial failure, and on
+    /// the `422` when none could be sent). `None` on every other error, or
+    /// when the body's `errors` has another shape.
+    pub fn errors(&self) -> Option<Vec<BatchItemError>> {
+        serde_json::from_value(self.body.as_ref()?.get("errors")?.clone()).ok()
     }
     /// On a `409 waiting_enrollments` (enabling an automation whose contacts
     /// have waited more than an hour): how many contacts are waiting. Repeat
@@ -355,6 +369,16 @@ pub struct ObjectRef {
     pub object: String,
     pub id: String,
     pub name: Option<String>,
+}
+
+/// One email of a batch that was left out: its position in the request, and
+/// why. See [`SendEmailBatchResponse::errors`](crate::SendEmailBatchResponse::errors)
+/// and [`ApiError::errors`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchItemError {
+    pub index: u64,
+    pub name: String,
+    pub message: String,
 }
 
 /// Minimal `{ id }` acknowledgement returned by several routes

@@ -12,7 +12,7 @@ use crate::client::{page_query, seg, Config};
 use crate::services::campaign_action_types::{
     CampaignBatches, CampaignBouncedContacts, CampaignBouncedContactsRemoved,
     CampaignContinueResult, CampaignFollowupCanceled, CampaignFollowupDetail,
-    CampaignFollowupOptions, CampaignFollowupWriteResult, CampaignTestSend,
+    CampaignFollowupOptions, CampaignFollowupWriteResult, CampaignSendResult, CampaignTestSend,
     UpdateCampaignFollowupOptions,
 };
 use crate::services::campaign_types::{
@@ -37,13 +37,34 @@ impl CampaignsSvc {
     /// Create a campaign (`domain` required). Returns `{ id }`.
     /// `POST /campaigns`
     pub async fn create(&self, options: CreateCampaignOptions) -> Result<IdResponse> {
-        self.config
-            .send(
-                self.config
-                    .request(Method::POST, "/campaigns")
-                    .json(&options),
-            )
-            .await
+        self.create_inner(options, None).await
+    }
+
+    /// Like [`create`](Self::create), with an `Idempotency-Key` header (1–255
+    /// characters after trimming, as on `POST /emails`): a repeat with the
+    /// same key and body gets the first answer back instead of a second
+    /// campaign — and, with `with_send(true)`, a second send to the audience.
+    pub async fn create_with_idempotency_key(
+        &self,
+        options: CreateCampaignOptions,
+        idempotency_key: &str,
+    ) -> Result<IdResponse> {
+        self.create_inner(options, Some(idempotency_key)).await
+    }
+
+    async fn create_inner(
+        &self,
+        options: CreateCampaignOptions,
+        key: Option<&str>,
+    ) -> Result<IdResponse> {
+        let mut req = self
+            .config
+            .request(Method::POST, "/campaigns")
+            .json(&options);
+        if let Some(key) = key {
+            req = req.header("Idempotency-Key", key);
+        }
+        self.config.send(req).await
     }
 
     /// Retrieve a campaign (includes statistics). `GET /campaigns/:id`
@@ -99,13 +120,31 @@ impl CampaignsSvc {
 
     /// Send now, or schedule with [`SendCampaignOptions`] — `scheduled_at`
     /// plus an optional `schedule_timezone` (IANA name, persisted onto the
-    /// campaign so daily batching evaluates batch-days in that zone).
+    /// campaign so daily batching evaluates batch-days in that zone), or a
+    /// manual batch with `with_recipient_limit`. Use
+    /// [`send_detailed`](Self::send_detailed) to read the whole answer.
     /// `POST /campaigns/:id/send`
     pub async fn send_with_options(
         &self,
         campaign_id: &str,
         options: SendCampaignOptions,
     ) -> Result<IdResponse> {
+        let path = format!("/campaigns/{}/send", seg(campaign_id));
+        self.config
+            .send(self.config.request(Method::POST, &path).json(&options))
+            .await
+    }
+
+    /// [`send_with_options`](Self::send_with_options) returning the whole
+    /// answer — the campaign's status, its schedule, how many recipients were
+    /// queued and, for a manual batch
+    /// ([`SendCampaignOptions::with_recipient_limit`]), the batch that was
+    /// created. `POST /campaigns/:id/send`
+    pub async fn send_detailed(
+        &self,
+        campaign_id: &str,
+        options: SendCampaignOptions,
+    ) -> Result<CampaignSendResult> {
         let path = format!("/campaigns/{}/send", seg(campaign_id));
         self.config
             .send(self.config.request(Method::POST, &path).json(&options))
@@ -292,14 +331,41 @@ impl CampaignsSvc {
         campaign_id: &str,
         options: CampaignFollowupOptions,
     ) -> Result<CampaignFollowupWriteResult> {
-        let path = format!("/campaigns/{}/followups", seg(campaign_id));
-        self.config
-            .send(self.config.request(Method::POST, &path).json(&options))
+        self.create_followup_inner(campaign_id, options, None).await
+    }
+
+    /// Like [`create_followup`](Self::create_followup), with an
+    /// `Idempotency-Key` header: a repeat with the same key and body gets the
+    /// first answer back instead of a second follow-up to the same people.
+    pub async fn create_followup_with_idempotency_key(
+        &self,
+        campaign_id: &str,
+        options: CampaignFollowupOptions,
+        idempotency_key: &str,
+    ) -> Result<CampaignFollowupWriteResult> {
+        self.create_followup_inner(campaign_id, options, Some(idempotency_key))
             .await
     }
 
-    /// Retrieve a managed follow-up with its delivery counts.
-    /// `GET /campaigns/:id/followups/:followup_id`
+    async fn create_followup_inner(
+        &self,
+        campaign_id: &str,
+        options: CampaignFollowupOptions,
+        key: Option<&str>,
+    ) -> Result<CampaignFollowupWriteResult> {
+        let path = format!("/campaigns/{}/followups", seg(campaign_id));
+        let mut req = self.config.request(Method::POST, &path).json(&options);
+        if let Some(key) = key {
+            req = req.header("Idempotency-Key", key);
+        }
+        self.config.send(req).await
+    }
+
+    /// Retrieve a managed follow-up with its delivery counts. Managed
+    /// follow-ups only: one created inline with the campaign (`mode`
+    /// `legacy` in [`Campaign::followups`](crate::Campaign::followups))
+    /// answers `404 not_found` here, in `update_followup` and in
+    /// `remove_followup`. `GET /campaigns/:id/followups/:followup_id`
     pub async fn get_followup(
         &self,
         campaign_id: &str,

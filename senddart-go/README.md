@@ -79,6 +79,7 @@ keeps the whole parsed body in `Body` for anything not modelled yet:
 | `Limit` (`*PlanLimitDetail`) | `plan_limit_reached`, `daily_quota_exceeded`, `monthly_quota_exceeded`, `contact_limit_reached`, `ai_credits_exceeded`, `automation_quota_exceeded` | WHICH allowance ran out (`Kind`), `Used` / `Limit` / `Remaining`, the rolling `Period`, the current `Plan`, the cheapest `NextPlan` that would fit (nil when only Enterprise does), and prepaid `Credits` for the email-quota kinds |
 | `Reputation` (`*ReputationDetail`) | `reputation_paused`, `reputation_limit_exceeded`, `sending_service_unavailable` | whether it is `Retryable`, the `Scope` (`tenant` / `domain` / `platform`), hourly and daily counters, and `RetryAt` |
 | `Sent` / `SentCount` | a `POST /emails/batch` that failed part way through, with or without an `Idempotency-Key` | the emails that DID go out, so a retry does not send them twice. `SentCount` falls back to `len(Sent)` when the server omits it |
+| `FailedIndex` / `Errors` | a `POST /emails/batch` that failed part way through (`Errors` also on the `422` when no email could be sent) | the request position of the email that stopped the batch, and the emails left out earlier because they could not be mailed (`Index`, `Name`, `Message`). A batch that succeeds with some emails left out answers `200` with those in `BatchSendResponse.Errors` |
 | `Waiting` (`*int`) / `Oldest` (`*string`) | `409 waiting_enrollments` from `Automations.Update` | how many contacts were left waiting while the automation was off, and the ISO due time of the oldest. Not retryable as-is — repeat the update with `OnWaiting` (see [Automations](#automations)) |
 
 ```go
@@ -143,8 +144,39 @@ the rate-limited send routes, and `Retry-After` on `429`s and retryable `503`s.
 ```go
 client := senddart.NewClient("mb_xxxxxxxxx")
 client.BaseURL = "https://www.senddart.com/api" // the default (senddart.DefaultBaseURL)
-client.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+client.Timeout = 60 * time.Second               // per attempt; default 30s (senddart.DefaultTimeout), 0 = no timeout
+client.MaxRetries = 2                           // 429/503 retries; the default, 0 turns them off
 ```
+
+**Timeouts.** `client.Timeout` is the setting to change. It is applied to each
+attempt as a context deadline, body read included. Setting
+`client.HTTPClient = &http.Client{Timeout: ...}` does **not** raise the limit:
+`client.Timeout` still ends the request at 30 s. An `http.Client` timeout is a
+second, independent limit, and the shorter of the two applies.
+
+A few routes legitimately run longer than 30 s, so a request to one of them is
+given **max(`client.Timeout`, floor)** however low `Timeout` is set. Giving up
+early on these would leave you unable to tell whether the work took effect:
+
+| Route | Method | Floor |
+|-------|--------|-------|
+| `POST /emails/batch` | `Batch.SendEmails`, `Batch.Send`, `Emails.Batch` | 120 s |
+| `POST /contacts/batch`, `POST /audiences/:id/contacts/batch` | `Contacts.Batch` | 120 s |
+| `POST /audiences/:id/contacts/import`, `.../import/preview` | `Contacts.Import`, `Contacts.PreviewImport` | 300 s |
+| `POST /audiences/:id/contacts/import-sheet` | `Audiences.ImportSheet` | 120 s |
+| `POST /automations/:id/ai` | `Automations.CreateWithAi` | 120 s |
+| `POST /segments/:id/move` | `Segments.Move` | 300 s |
+
+`client.Timeout = 0` (no timeout) stays unbounded on every route. To end a call
+sooner than a floor, pass a context with your own deadline to the
+`...WithContext` variant — the caller's context always wins.
+
+**Your own `http.Client`.** Replace `client.HTTPClient` to supply a
+`Transport` (proxy, TLS settings, tracing). Two things carry over to it: on
+the routes above its `Timeout`, if set, is lifted to the floor, and redirects
+are still refused unless your client sets its own `CheckRedirect` (the API
+never redirects, and following one would replay the request body elsewhere).
+Your client itself is never modified.
 
 ## Domain-first model
 
@@ -255,6 +287,11 @@ client.Contacts.GetTopics(contactId, nil)
 client.Contacts.UpdateTopics(contactId, &senddart.UpdateContactTopicsRequest{
 	Topics: []senddart.TopicSubscriptionUpdate{{Id: topicId, Subscription: "opt_in"}},
 })
+// A contact addressed by email that exists on several domains: say which one.
+client.Contacts.AddToSegmentInDomain(ctx, "jane@example.com", segmentId, "example.com")
+// (also RemoveFromSegmentInDomain, ListSegmentsInDomain, GetTopicsInDomain,
+// and UpdateContactTopicsRequest.Domain). A CSV import's result names the
+// first skipped rows (BadRows: Row, Reason) and counts DuplicateRows.
 
 // Contact properties (custom fields / merge tags)
 client.ContactProperties.Create(&senddart.CreateContactPropertyRequest{Key: "plan", Type: "string"})
@@ -264,6 +301,12 @@ client.Campaigns.Create(&senddart.CreateCampaignRequest{
 	Domain: "example.com", From: from, Subject: subject, Html: html, SegmentId: segId,
 })
 client.Campaigns.Send(id, &senddart.SendCampaignRequest{ScheduledAt: at})
+// A manual batch: only the next 500 recipients not sent to yet. Repeat for the
+// next batch; Campaigns.Batches(id) says how many remain (read it after a
+// timeout before calling again). SendDetailed returns the whole answer where
+// Send returns the id.
+sent, _ := client.Campaigns.SendDetailed(id, &senddart.SendCampaignRequest{RecipientLimit: 500})
+fmt.Println(sent.Status, sent.Recipients, sent.BatchId, sent.SelectedCount)
 client.Campaigns.Stats(id)      // counts, rates, top 50 links
 client.Campaigns.Engagement(id) // who opened / clicked / replied
 client.Campaigns.Ab(id)         // A/B winner, lift, confidence
@@ -283,6 +326,10 @@ fu, _ := client.Campaigns.CreateFollowup(id, &senddart.CampaignFollowupRequest{
 client.Campaigns.GetFollowup(id, fu.Id)
 client.Campaigns.UpdateFollowup(id, fu.Id, &senddart.UpdateCampaignFollowupRequest{ /* full payload again */ })
 client.Campaigns.RemoveFollowup(id, fu.Id) // cancels: {Canceled: true}
+// These three address follow-ups made with CreateFollowup only (Mode "manual"
+// or "auto"). A follow-up created inline with the campaign
+// (CreateCampaignRequest.Followups) is listed in Campaign.Followups with Mode
+// "legacy" and answers 404 here — replace the list with Campaigns.Update.
 client.Campaigns.Recipients(id, &senddart.ListCampaignRecipientsRequest{Type: "opened"}) // who it went to, per outcome
 client.Campaigns.ClickedLinks(id)                                                         // links by click total
 client.Segments.Create(&senddart.CreateSegmentRequest{
@@ -305,6 +352,7 @@ client.Templates.Create(&senddart.CreateTemplateRequest{Name: name, Subject: sub
 client.Templates.Duplicate(id, nil)
 client.Templates.Publish(id)
 client.Templates.ListFiltered(&senddart.ListTemplatesRequest{FolderId: folderId}) // or senddart.TemplateFolderRoot
+client.Templates.ListFiltered(&senddart.ListTemplatesRequest{Search: "receipt", Status: "published"}) // name, alias or subject; draft | published
 client.Emails.Send(&senddart.SendEmailRequest{
 	From: from, To: to, TemplateId: tmplId,
 	Variables: map[string]any{"first_name": "Ada"},
@@ -379,6 +427,7 @@ conversations (threads), drafts and AI agent settings.
 inbox, _ := client.Inboxes.Create(&senddart.CreateInboxRequest{
 	EmailAddress: "support@yourdomain.com", Name: "Support",
 })
+client.Inboxes.Update(inbox.Id, &senddart.UpdateInboxRequest{ClearFromName: true}) // "" alone changes nothing; the Clear flag blanks it
 label, _ := client.Inboxes.Labels.Create(inbox.Id, &senddart.CreateInboxLabelRequest{Name: "Billing"})
 
 threads, _ := client.Inboxes.Threads.List(inbox.Id, nil) // Inbox folder, most recent first
@@ -404,7 +453,17 @@ draft, _ := client.Inboxes.Drafts.Create(inbox.Id, &senddart.CreateInboxDraftReq
 	To: []string{"jane@example.com"}, Subject: "Following up", Html: "<p>Hi Jane</p>",
 })
 client.Inboxes.Drafts.Update(inbox.Id, draft.Id, &senddart.UpdateInboxDraftRequest{Subject: "Following up on your order"})
-client.Inboxes.Drafts.Send(inbox.Id, draft.Id) // {Id, InboxId, ThreadId}
+// Only what is set changes. To remove recipients pass a non-nil empty slice;
+// to blank a text field set its Clear flag.
+client.Inboxes.Drafts.Update(inbox.Id, draft.Id, &senddart.UpdateInboxDraftRequest{Cc: []string{}, ClearSubject: true})
+client.Inboxes.Drafts.Send(inbox.Id, draft.Id) // {Id, InboxId, ThreadId, Suppressed, SkippedAttachments}
+// Bring in mail sent to the address before the inbox existed; repeat while More.
+for {
+	res, err := client.Inboxes.Import(inbox.Id)
+	if err != nil || !res.More {
+		break
+	}
+}
 
 client.Inboxes.Agent.Update(inbox.Id, &senddart.UpdateInboxAgentRequest{
 	Instructions: "Answer billing questions politely.",
@@ -445,6 +504,8 @@ client.Events.Send(&senddart.SendEventRequest{
 	Email:  "delivered@test.senddart.com",
 	Data:   map[string]any{"plan": "pro"},
 })
+// The plan's run limit no longer refuses the event (no 429): it is recorded,
+// and RunLimitReached says it kept the contact out of an automation.
 
 // Inspect execution
 runs, err := client.Automations.Runs(automation.Id, &senddart.ListParams{Limit: 25})
@@ -483,6 +544,11 @@ if errors.As(err, &apiErr) && apiErr.Name == "waiting_enrollments" {
 }
 ```
 
+Enabling a scheduled automation whose contacts outnumber the automation runs
+your plan has left answers `409 insufficient_automation_runs` (the error's
+`Body` has `contacts` and `runs_left`) and changes nothing. Upgrade, or repeat
+the update with `AllowPartial: true` to enrol only the first of them.
+
 `Automations.List` rows also carry `Runs`, the automation's total run count,
 and a disabled automation that still has contacts mid-flow is listed with
 status `senddart.AutomationStatusDraining` (`"draining"`).
@@ -503,8 +569,12 @@ hook, err := client.Webhooks.Create(&senddart.CreateWebhookRequest{
 
 `senddart.WebhookEvents` lists every valid event name (email, contact,
 domain, topic, suppression and inbox events); an unknown one is a `422`. Endpoints must be `https://` and resolve to a public address.
-`Webhooks.Test` returns HTTP 200 even when the delivery failed — check the
-result's `Ok` field, not the error return.
+`Webhooks.Test` returns the result only when the endpoint accepted the test.
+A failed delivery is an error: a `*SendDartError` (`422`) named
+`webhook_delivery_failed`, whose `Body` holds `delivered: false` and the
+endpoint's `status` / `error`. Testing a disabled endpoint is a `422
+validation_error`. `Webhooks.ReplayEvent` answers the same way, with the new
+`attempt` and the `event` in the error's `Body`.
 
 Verify deliveries in your handler with the local (no HTTP) signature check.
 Pass the **exact raw request body** — re-serializing parsed JSON breaks the
@@ -526,7 +596,7 @@ Inspect and replay what an endpoint was sent:
 
 ```go
 events, _ := client.Webhooks.ListEvents(hook.Id, &senddart.ListWebhookEventsRequest{Status: senddart.WebhookEventFailed})
-ev, _ := client.Webhooks.GetEvent(hook.Id, events.Data[0].Id) // with Payload
+ev, _ := client.Webhooks.GetEvent(hook.Id, events.Data[0].Id) // Payload: the posted {type, created_at, data}
 client.Webhooks.ListEventAttempts(hook.Id, ev.Id)
 client.Webhooks.ReplayEvent(hook.Id, ev.Id) // one attempt now, same payload and id
 ```
@@ -559,6 +629,11 @@ err := senddart.ForEach(ctx, &senddart.ListParams{Limit: 100},
 
 It pages forward only and leaves your `ListParams` untouched. (Go 1.22, this
 module's minimum, has no range-over-func iterators, so it takes a callback.)
+The cursor is the last row's `Id`, or its `EmailId` for the rows that have no
+`Id` — `client.Polls.ListWithContext` pages this way. If a page says `HasMore`
+but has no row to continue from, `ForEach` returns a `*SendDartError` named
+`pagination_error` (`StatusCode` 0) instead of ending as if the list were
+complete.
 
 Watch the default: some endpoints skip the 20-row default when you pass no
 pagination params at all, returning the whole collection in one page — but
@@ -588,9 +663,10 @@ a `400 invalid_idempotency_key`. Reusing a key with a different payload is a `40
 in flight is a `409` `concurrent_idempotent_requests`; once the original
 completes, its response is replayed.
 
-`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends and inbox sends honour the header — i.e.
+`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends, inbox sends, campaign create and campaign follow-up create honour the header — i.e.
 `Emails.SendWithOptions`, `Batch.SendEmailsWithOptions`, `Emails.Receiving.ReplyWithOptions`, `Emails.Receiving.ForwardWithOptions`,
 `Campaigns.TestWithOptions`, `Inboxes.Threads.ReplyWithOptions` / `ForwardWithOptions`, `Inboxes.Drafts.SendWithOptions`,
+`Campaigns.CreateWithOptions`, `Campaigns.CreateFollowupWithOptions`,
 and the deprecated `Batch.SendWithOptions`. Everywhere else it is ignored, so a retry creates a
 second resource; `Events.SendWithOptions` is deprecated for exactly that reason.
 De-duplicate on your side instead.
@@ -607,6 +683,16 @@ timeouts. Partial/uncertain outcomes stop; generic 503 writes require a supporte
 operation key. See **Recovery and tracking contracts** below. To throttle
 before the API does, read the rate-limit headers — see
 [Response headers and rate limits](#response-headers-and-rate-limits).
+
+Not every `429` is worth waiting for. Only a throttle is retried:
+`rate_limit_exceeded`, and `reputation_limit_exceeded` when the error's
+`Reputation.Retryable` is true. The quota errors — `daily_quota_exceeded`,
+`monthly_quota_exceeded`, `contact_limit_reached`, `automation_quota_exceeded`,
+`ai_credits_exceeded`, `max_active_keys` — stay refused until the plan, the
+period or the account changes, so they are returned at once (read
+`apiErr.Limit`). And when `Retry-After` asks for more than 30 s, the client
+does not sleep through it or cut it short: the error comes straight back and
+`apiErr.RateLimit().RetryAfter` holds the full wait.
 
 ## Documentation
 
@@ -631,13 +717,20 @@ health, err := mb.Domains.TrackingHealthWithContext(ctx, domainID)
 
 Automatic retries consider only 429/503. They stop on an original email `id`,
 positive `sent_count`, nonempty `sent` or `reserved`, or `batch_incomplete`.
-An ordinary rate limit can retry; a generic 503 can retry a read or a send with
-the same supported key. Other writes retry only documented pre-processing
-rejections (`service_unavailable`, `sending_service_unavailable`,
-`sending_configuration_unavailable`, `contacts_busy`, `contacts_timeout`).
-No network/body-read failure, 409, 422, or other 5xx is retried automatically.
-The default transport refuses redirects; a custom transport/client must enforce
-its own policy.
+An ordinary rate limit (`rate_limit_exceeded`, or a retryable
+`reputation_limit_exceeded`) can retry; a quota 429 never does. A generic 503
+can retry a read or a send with the same supported key. Other writes retry only
+documented pre-processing rejections (`service_unavailable`,
+`sending_service_unavailable`, `sending_configuration_unavailable`,
+`contacts_busy`, `contacts_timeout`). No network/body-read failure, 409, 422,
+or other 5xx is retried automatically, and nothing is retried when
+`Retry-After` exceeds 30 s. Redirects are refused, with your own `http.Client`
+too unless it sets a `CheckRedirect`.
+
+An id used in a URL path is percent-encoded, and an id that is empty, `.` or
+`..` is refused before anything is sent — the call returns a `*SendDartError`
+named `validation_error` with `StatusCode` 0. Those three would otherwise
+address the collection or the parent resource instead of one item.
 
 On a failed or unconfirmed send, inspect `id` with the email retrieval method
 before creating another send. A 422 with an ID can identify an uncertain

@@ -27,8 +27,27 @@ SendDart.api_key = "mb_xxxxxxxxx"
 SendDart.configure do |config|
   config.api_key = ENV["SENDDART_API_KEY"]
   # config.base_url = "https://www.senddart.com/api" # override your API host
+  # config.timeout = 30      # seconds per request (connect and read); 0 = no timeout, nil = this default
+  # config.max_retries = 2   # automatic retries of a rate-limit 429 or a 503; 0 disables
 end
 ```
+
+### Timeouts
+
+`SendDart.timeout` (default 30 seconds) bounds the connect and the read of every request. `0` switches the timeout off entirely; `nil` restores the default.
+
+A few requests keep the server busy for longer than 30 seconds, so they read with a **floor** — the larger of your timeout and the value below — instead of being abandoned half way (and then repeated by your code while the first one is still running):
+
+| Request | Floor |
+|---|---|
+| `Batch.send` / `Emails.batch` | 120 s |
+| `Contacts.batch` | 120 s |
+| `Contacts.import`, `Contacts.preview_import` | 300 s |
+| `Audiences.import_sheet` | 120 s |
+| `Automations.create_with_ai` | 120 s |
+| `Segments.move` | 300 s |
+
+A timeout longer than the floor wins, and a timeout of `0` stays off. A request that times out is **never** re-sent by the SDK — neither by its own retry policy nor by `Net::HTTP`, whose built-in transparent retry of GET/PUT/DELETE is switched off.
 
 ## Usage
 
@@ -55,6 +74,24 @@ rescue SendDart::Error => e
   puts e.message     # => human-readable explanation
 end
 ```
+
+A request that gets **no response at all** — a timeout, a DNS failure, a refused or reset connection, a TLS failure — raises `SendDart::NetworkError`. It is a subclass of `SendDart::Error`, so the `rescue` above catches it too:
+
+```ruby
+begin
+  SendDart::Emails.send(params, { idempotency_key: "order-123" })
+rescue SendDart::NetworkError => e
+  e.name        # => "network_error"
+  e.status_code # => 0 — there was no response
+  e.cause       # => #<Net::ReadTimeout ...> — the original exception
+rescue SendDart::Error => e
+  # an API error (4xx / 5xx)
+end
+```
+
+A network error is never retried automatically: the server may have received and applied the request before the connection failed. To retry a send yourself, repeat it with the **same** `idempotency_key` so it cannot go out twice. (Before 1.2.0 these failures surfaced as the raw `Net::ReadTimeout`, `SocketError`, `Errno::ECONNRESET`, … — code that rescued those classes should rescue `SendDart::NetworkError`; the original is on `e.cause`.)
+
+Two more errors are raised locally, with `status_code` 0 because nothing was sent: `validation_error` when an id is empty, `"."` or `".."` (it could not be put in the URL without landing on a different endpoint), and `pagination_error` from `SendDart.paginate` (see [Pagination](#pagination)).
 
 Branch on `e.name`, never on `e.message` — messages are sanitized server-side and may change. The same `name` can arrive with different HTTP statuses depending on the endpoint, so read `e.status_code` rather than assuming one. Common names: `missing_api_key` (401), `restricted_api_key` (401, the key lacks the scope — e.g. a sending-only key calling `ApiKeys.create`), `invalid_api_key` (403), `validation_error` (422), `not_found` (404), `plan_limit_reached` (402), `daily_quota_exceeded` / `monthly_quota_exceeded` / `rate_limit_exceeded` (429).
 
@@ -122,10 +159,18 @@ SendDart::Emails.cancel(email_id)
 
 # Batch send — up to 100 emails in one request.
 # Batch items reject `attachments` and `scheduled_at` (422) — send those individually.
-SendDart::Batch.send([
+batch = SendDart::Batch.send([
   { from: from, to: ["delivered+a@test.senddart.com"], subject: "Hi A", html: "<p>A</p>" },
   { from: from, to: ["delivered+b@test.senddart.com"], subject: "Hi B", html: "<p>B</p>" }
 ])
+# Up to 40 emails are sent inline (HTTP 200): no "queued" key, every id already handed over.
+# 41-100 are QUEUED (HTTP 202): "queued" => true plus "queued_count", and nothing has been
+# transmitted yet — the worker sends them on its next tick. Both are successes, so check:
+batch["queued"] == true ? "queued #{batch['queued_count']}" : "sent #{batch['data'].size}"
+# An inline batch can leave out emails that cannot be mailed at all and still answer 200:
+# batch["errors"] => [{ "index" => 1, "name" => "...", "message" => "..." }] (absent when none).
+# A batch that fails part way raises SendDart::Error with e.sent, e.sent_count,
+# e.failed_index (the email that stopped it) and e.errors.
 
 # Attachments: hosted URL (path) or inline base64 (content)
 SendDart::Emails.send({
@@ -148,8 +193,8 @@ SendDart::Emails::Receiving.update(id, { read: true }) # mark read / unread; ret
 SendDart::Emails::Receiving.list_attachments(id)
 SendDart::Emails::Receiving.get_attachment(id, attachment_id) # => raw bytes (String)
 SendDart::Emails::Receiving.get_raw(id)                           # => original RFC822 message
-SendDart::Emails::Receiving.forward(id, { from: "you@yourdomain.com", to: "team@you.com" })
-SendDart::Emails::Receiving.reply(id, { from: "you@yourdomain.com", html: "<p>Thanks!</p>" })
+SendDart::Emails::Receiving.forward(id, { from: "you@yourdomain.com", to: "team@you.com" }) # full-access key; may carry "skipped_attachments"
+SendDart::Emails::Receiving.reply(id, { from: "you@yourdomain.com", html: "<p>Thanks!</p>" })   # full-access key
 SendDart::Emails::Receiving.delete(id)
 ```
 
@@ -204,7 +249,9 @@ SendDart::Contacts.import({ audience_id: aud_id, storage_key: slot["storage_key"
 # the preview answers "header_row", "header_is_data" and the "mapping" it used.
 mapping = { "E-mail" => "email", "Given name" => "first_name", "Notes" => "ignore", "Company" => "company" }
 SendDart::Contacts.preview_import({ audience_id: aud_id, storage_key: slot["storage_key"], mapping: mapping })
-SendDart::Contacts.import({ audience_id: aud_id, storage_key: slot["storage_key"], mapping: mapping })
+result = SendDart::Contacts.import({ audience_id: aud_id, storage_key: slot["storage_key"], mapping: mapping })
+result["bad_rows"]       # => [{ "row" => 7, "reason" => "..." }] — the first skipped rows (line numbers)
+result["duplicate_rows"] # rows that repeated an email from an earlier row
 
 # Segments & topics per contact
 SendDart::Contacts.add_to_segment(contact_id, segment_id)
@@ -212,6 +259,10 @@ SendDart::Contacts.remove_from_segment(contact_id, segment_id)
 SendDart::Contacts.list_segments(contact_id)
 SendDart::Contacts.get_topics(contact_id)
 SendDart::Contacts.update_topics(contact_id, { topics: [{ id: topic_id, subscription: "opt_in" }] })
+# Addressing the contact by EMAIL? Say which domain's contact you mean:
+SendDart::Contacts.add_to_segment("ada@example.com", segment_id, { domain: "yourdomain.com" })
+SendDart::Contacts.get_topics("ada@example.com", { domain: "yourdomain.com" })
+SendDart::Contacts.update_topics("ada@example.com", { domain: "yourdomain.com", topics: [{ id: topic_id, subscription: "opt_out" }] })
 
 # Custom contact properties ({{merge_tags}})
 SendDart::ContactProperties.create({ key: "plan", type: "string", fallback_value: "free" })
@@ -259,10 +310,14 @@ campaign = SendDart::Campaigns.create({
   subject: "Big news",
   html: "<p>Hello {{first_name}}</p>",
   segment_id: seg_id # optional — subset instead of everyone
-})
+}, { idempotency_key: "spring-launch-1" }) # optional: a retried create with the same key cannot create or send a second campaign
 
 SendDart::Campaigns.send(campaign["id"])                                    # send now
 SendDart::Campaigns.send(campaign["id"], { scheduled_at: "2026-08-01T09:00:00Z" }) # or schedule
+# A manual batch: only the next 500 recipients not mailed yet (1-100000; repeat for the next batch).
+# The answer carries "id" plus, when the API reports them, "status" ("queued" | "scheduled"),
+# "scheduled_at", "recipients" and, for a batch, "batch_id" / "selected_count".
+SendDart::Campaigns.send(campaign["id"], { recipient_limit: 500 })
 SendDart::Campaigns.cancel(campaign["id"])
 SendDart::Campaigns.stats(campaign["id"])
 SendDart::Campaigns.engagement(campaign["id"]) # who opened / clicked / replied
@@ -293,7 +348,7 @@ fu = SendDart::Campaigns.create_followup(campaign["id"], {
   delay_days: 2, delay_hours: 0,
   html: "<p>Did you see this?</p>",
   subject: ""                 # empty or omitted = reuse the campaign subject
-})
+}, { idempotency_key: "spring-launch-followup-1" }) # optional, as on Campaigns.create
 SendDart::Campaigns.get_followup(campaign["id"], fu["id"])["delivery_counts"]
 # update_followup takes the FULL create params again, plus resend_previously_sent:
 SendDart::Campaigns.update_followup(campaign["id"], fu["id"], {
@@ -301,6 +356,8 @@ SendDart::Campaigns.update_followup(campaign["id"], fu["id"], {
 })
 SendDart::Campaigns.delete_followup(campaign["id"], fu["id"]) # cancels it => { "canceled" => true }
 ```
+
+`Campaigns.get(id)["followups"]` lists every follow-up with its `"mode"`. The ones added with `create_followup` are `"manual"` or `"auto"` and are the only ones `get_followup`, `update_followup` and `delete_followup` can address. A follow-up created **inline** — through the `followups:` param of `Campaigns.create` / `Campaigns.update` — has mode `"legacy"` and answers 404 `not_found` in those three methods; replace inline follow-ups with `Campaigns.update(id, { followups: [...] })` instead.
 
 ## Templates
 
@@ -310,6 +367,7 @@ SendDart::Templates.publish(tmpl["id"])
 SendDart::Templates.duplicate(tmpl["id"], { name: "Welcome v2" })
 SendDart::Templates.get(tmpl["id"])          # carries "folder_id" and "created_by"
 SendDart::Templates.list({ folder_id: "root" }) # or a folder id
+SendDart::Templates.list({ search: "welcome", status: "published" }) # name/alias/subject; "draft" | "published"
 SendDart::Templates.list
 SendDart::Templates.update(tmpl["id"], { subject: "Welcome aboard!" })
 SendDart::Templates.delete(tmpl["id"])
@@ -346,6 +404,9 @@ SendDart::Events.send({
   email: "user@example.com",
   payload: { plan: "pro" }
 })
+# => { "object" => "event", "id", "event", "contact_id", "enrolled", "run_limit_reached" }
+# The event is always recorded. "run_limit_reached" => true means the plan's automation-run
+# limit kept the contact out of a NEW enrolment (this used to be a 429).
 
 # Event definitions — schema types are "string", "number", "boolean" or "date".
 # Event names cannot start with the reserved "senddart:" prefix.
@@ -381,6 +442,12 @@ rescue SendDart::Error => e
 end
 ```
 
+Enabling a scheduled (`"senddart:schedule"`) automation whose contact pool is bigger than the automation runs your plan has left answers **409 `insufficient_automation_runs`** (never retried): `e.body["contacts"]` and `e.body["runs_left"]` give the numbers. Upgrade, or repeat the call with `allow_partial: true` to enable it anyway — contacts past the limit are skipped when it fires:
+
+```ruby
+SendDart::Automations.update(id, { status: "enabled", allow_partial: true })
+```
+
 ## Webhooks
 
 ```ruby
@@ -399,18 +466,22 @@ SendDart::Webhooks.delete(hook["id"])
 # What the endpoint was sent, and redelivery
 events = SendDart::Webhooks.list_events(hook["id"], { status: "failed", type: "email.bounced" })
 event_id = events["data"].first["id"]
-SendDart::Webhooks.get_event(hook["id"], event_id)            # with "payload"
+SendDart::Webhooks.get_event(hook["id"], event_id)            # "payload" = the body posted: { "type", "created_at", "data" }
 SendDart::Webhooks.list_event_attempts(hook["id"], event_id)
 SendDart::Webhooks.replay_event(hook["id"], event_id)         # one attempt, now
 ```
 
 Endpoints must be `https://` and must not resolve to a private address. Valid event names are `email.sent`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.complained`, `email.opened`, `email.clicked`, `email.failed`, `email.scheduled`, `email.suppressed`, `email.received`, `email.replied`, `email.unsubscribed`, `contact.created`, `contact.updated`, `contact.deleted`, `contact.topics.updated`, `domain.created`, `domain.updated`, `domain.deleted`, `suppression.added`, `suppression.removed`, `topic.created`, `topic.updated`, `topic.deleted`, `inbox.created`, `inbox.updated`, `inbox.deleted`, `inbox.email.received`, `inbox.email.sent`, `inbox.thread.created`, `inbox.thread.assigned`, `inbox.thread.unassigned`, `inbox.thread.folder.updated`, `inbox.thread.labels.updated`, `inbox.draft.created`, `inbox.draft.updated`, `inbox.draft.deleted` and `inbox.draft.sent`. Anything else is a 422.
 
-`Webhooks.test` returns HTTP 200 even when the delivery failed — it does not raise. The outcome is `result["ok"]`, with `result["status"]` (your endpoint's HTTP status, when it responded) and `result["error"]` (e.g. `"lookup_failed"`):
+`Webhooks.test` returns `{ "ok" => true, "delivered" => true, "status" => 200, ... }` when your endpoint accepted the test. A **failed** delivery raises `SendDart::Error` named `webhook_delivery_failed` (HTTP 422) — `Webhooks.replay_event` does the same — with the attempt's fields on `e.body`: `"delivered" => false`, `"status"` (your endpoint's HTTP status, when it responded) and `"error"` (e.g. `"lookup_failed"`). Testing a disabled endpoint is a 422 `validation_error`. (Before 1.2.0 a failed test came back as a 200 with `"ok" => false`.)
 
 ```ruby
-result = SendDart::Webhooks.test(hook["id"])
-warn "test delivery failed: #{result['error']}" unless result["ok"]
+begin
+  SendDart::Webhooks.test(hook["id"])
+rescue SendDart::Error => e
+  raise unless e.name == "webhook_delivery_failed"
+  warn "test delivery failed: #{e.body['status'] || e.body['error']}"
+end
 ```
 
 ### Verifying deliveries
@@ -442,6 +513,9 @@ Shared inboxes: conversations (threads), their emails, labels, drafts and the AI
 inbox = SendDart::Inboxes.create({ email_address: "support@yourdomain.com", name: "Support" })
 SendDart::Inboxes.list
 SendDart::Inboxes.update(inbox["id"], { from_name: "Acme Support" })
+inbox["domain_status"] # the domain's verification status, or nil
+# Bring in mail sent to the address before the inbox existed (and anything missed); repeat while "more".
+loop { break unless SendDart::Inboxes.import(inbox["id"])["more"] } # { "object" => "inbox_import", "inbox_id", "imported", "more" }
 
 label = SendDart::Inboxes::Labels.create(inbox["id"], { name: "Billing", color: "amber" })
 SendDart::Inboxes::Labels.list(inbox["id"])
@@ -466,7 +540,7 @@ SendDart::Inboxes::Agent.get(inbox["id"])
 SendDart::Inboxes::Agent.update(inbox["id"], { instructions: "Be brief.", tone: { length: 30 } })
 ```
 
-Replying, forwarding and sending a draft need a full-access key and honour `idempotency_key`. Inbox refusals carry a machine `"code"` in `e.body` (e.g. `"receiving_choice_required"`).
+Replying, forwarding and sending a draft need a full-access key and honour `idempotency_key`. Their answer carries `"suppressed"` (recipients left out because they are on the suppression list; always present) and, when some of the original files could not be attached, `"skipped_attachments"` (their names). Inbox refusals carry a machine `"code"` in `e.body` (e.g. `"receiving_choice_required"`).
 
 ## Suppressions & usage
 
@@ -534,6 +608,8 @@ emails = SendDart.paginate({ limit: 100 }) { |page| SendDart::Segments.contacts(
 
 It pages forward with `after` (an `after` you pass is the starting cursor) until `has_more` is `false`. `before` is rejected with an `ArgumentError`. Pass `limit` so each request reads a full page.
 
+The cursor is the last row's `"id"`, or its `"email_id"` for rows that have no id of their own — so `SendDart.paginate(SendDart::Polls.method(:list))` walks polls too. If a page says `has_more` but gives nothing to continue from (no rows, or a last row with neither key), `paginate` raises a `SendDart::Error` named `pagination_error` instead of ending early with a partial list; a cursor that repeats simply ends the walk.
+
 Defaults differ per endpoint. `GET /templates`, `/webhooks`, `/audiences`, `/automations`, `/events` and `/automations/:id/runs` cap an unpaginated call at 20 rows. `/domains`, `/api-keys`, `/topics`, `/campaigns`, `/contacts`, `/contact-properties`, `/segments` and `/polls` instead return the collection in one response when you pass neither `limit` nor a cursor — but still bounded, at 1,000 rows. That ceiling is not silent: `has_more` is `true` when it bites, so keep paging with `after` rather than treating the first response as the whole table. Always pass `limit` if you depend on page size.
 
 ## Idempotency
@@ -549,11 +625,20 @@ The key must be **1–255 characters**, measured after the server trims it — 2
 
 Reusing a key replays the original response; reusing it with a *different* body is a 409 (`invalid_idempotent_request`), and a second request while the first is still in flight is a 409 (`concurrent_idempotent_requests`).
 
-`Emails.send`, `Batch.send`, and received-email reply/forward honour the header. Every other endpoint — including `Events.send` — accepts and forwards it but the API ignores it, so a retry there creates a second record. De-duplicate on your side instead.
+The header is honoured by the **sends**: `Emails.send`, `Batch.send` / `Emails.batch`, `Emails::Receiving.reply` / `.forward`, `Campaigns.test`, and the inbox sends `Inboxes::Threads.reply` / `.forward` and `Inboxes::Drafts.send`. It is also honoured by `Campaigns.create` and `Campaigns.create_followup` (pass `{ idempotency_key: "..." }` as the last argument): a retried create with the same key cannot create or send a second campaign. Do not rely on it anywhere else: `Events.send`, for one, accepts and forwards the key but the API ignores it there, so a retry ingests a second event. De-duplicate on your side instead.
+
+The option is spelled `idempotency_key`; the `idempotencyKey` spelling of the other SendDart SDKs is accepted too (symbol or string), so a mis-cased key is never dropped silently. The same goes for the other keys the SDK reads itself, such as `audience_id` / `audienceId`.
 
 ## Rate limits
 
-Only the `/emails` **send** routes are rate-limited: **30 requests per minute per IP**. Reads (`GET /emails`, `GET /emails/:id`, the `receiving` subtree and attachment listings) are NOT subject to that cap, so paging a large list no longer risks a 429. Capped responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers (on successes too) so you can throttle before being rejected. The SDK retries a 429 or 503 automatically — up to `SendDart.max_retries` times (default 2), honouring `Retry-After`.
+Only the `/emails` **send** routes are rate-limited: **30 requests per minute per IP**. Reads (`GET /emails`, `GET /emails/:id`, the `receiving` subtree and attachment listings) are NOT subject to that cap, so paging a large list no longer risks a 429. Capped responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers (on successes too) so you can throttle before being rejected. The SDK retries a rate-limit 429 or a 503 automatically — up to `SendDart.max_retries` times (default 2), honouring `Retry-After`.
+
+Not every 429 is a rate limit. Only `rate_limit_exceeded` is retried, plus `reputation_limit_exceeded` when the response marks it `"retryable" => true`. The quota and cap errors that share the status — `daily_quota_exceeded`, `monthly_quota_exceeded`, `contact_limit_reached`, `automation_quota_exceeded`, `ai_credits_exceeded`, `max_active_keys` — are raised at once: waiting a second and asking again cannot clear them. And when `Retry-After` is longer than 30 seconds the SDK does not sleep and does not retry early; it raises the error straight away with the wait on it:
+
+```ruby
+rescue SendDart::Error => e
+  e.retry_after # => 120.0 — seconds the server asked for (nil when it sent no Retry-After)
+```
 
 ## Response headers
 
@@ -574,7 +659,7 @@ rl.retry_after                # => nil      Retry-After in seconds (an HTTP-date
 begin
   SendDart::Emails.send(params)
 rescue SendDart::Error => e
-  sleep(e.rate_limit.retry_after || 1) if e.status_code == 429 # after the built-in retries ran out
+  sleep(e.retry_after || 1) if e.name == "rate_limit_exceeded" # after the built-in retries ran out
 end
 ```
 
@@ -590,10 +675,11 @@ MIT
 
 ## Recovery and tracking contracts
 
-Use a stable, unique operation key for each intended send, batch, reply, or
-forward. Keep the same key and payload when recovering that operation. These
-are the supported idempotent send endpoints; events do not implement this
-header. Existing calls without options still work.
+Use a stable, unique operation key for each intended send, batch, reply,
+forward, campaign test send, inbox reply/forward/draft send, or campaign /
+follow-up create. Keep the same key and payload when recovering that operation. These are the supported
+idempotent send endpoints; events do not implement this header. Existing calls
+without options still work.
 
 ```ruby
 SendDart::Emails::Receiving.reply(id, reply, idempotency_key: "reply-operation-1")
@@ -603,11 +689,14 @@ health = SendDart::Domains.tracking_health(domain_id)
 
 Automatic retries consider only 429/503. They stop on an original email `id`,
 positive `sent_count`, nonempty `sent` or `reserved`, or `batch_incomplete`.
-An ordinary rate limit can retry; a generic 503 can retry a read or a send with
-the same supported key. Other writes retry only documented pre-processing
-rejections (`service_unavailable`, `sending_service_unavailable`,
+An ordinary rate limit (`rate_limit_exceeded`, or a `reputation_limit_exceeded`
+marked retryable) can retry; a quota 429 never does. A generic 503 can retry a
+read or a send with the same supported key. Other writes retry only documented
+pre-processing rejections (`service_unavailable`, `sending_service_unavailable`,
 `sending_configuration_unavailable`, `contacts_busy`, `contacts_timeout`).
-No network/body-read failure, 409, 422, or other 5xx is retried automatically.
+A `Retry-After` above 30 seconds is not waited out: the error is raised with
+the wait on `retry_after`. No network/body-read failure (`SendDart::NetworkError`),
+409, 422, or other 5xx is retried automatically.
 The default transport refuses redirects; a custom transport/client must enforce
 its own policy.
 

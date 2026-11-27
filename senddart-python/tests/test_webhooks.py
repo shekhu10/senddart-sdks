@@ -66,10 +66,11 @@ class TestWebhooksApi(RecordingTestCase):
         senddart.Webhooks.test("wh_1")
         self.assertCall("POST", "/webhooks/wh_1/test")
 
-    def test_failed_test_delivery_is_a_200_not_an_error(self):
-        # A rejected test delivery still comes back HTTP 200, so this must not
-        # raise — the outcome lives in "ok", and treating 200 as success would
-        # silently report a broken endpoint as healthy.
+    def test_an_older_apis_200_failure_body_is_returned_as_is(self):
+        # The API now answers a failed test with 422 webhook_delivery_failed
+        # (see test_api_1_2). One from before that change answered 200 with
+        # "ok": False; that body still comes back untouched, so the caller can
+        # read it.
         self.response = {
             "object": "webhook_test",
             "id": "wh_1",

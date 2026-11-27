@@ -70,9 +70,11 @@ class Templates:
     @classmethod
     def list(cls, params=None):
         """List templates, optionally only one folder's (``folder_id``, or
-        ``"root"`` for those in no folder). Rows carry ``folder_id``.
-        GET /templates"""
-        qs = pick_query(params, ("limit", "after", "before", "folder_id"))
+        ``"root"`` for those in no folder). ``search`` keeps templates whose
+        name, alias or subject contains the text (case-insensitive, at most 200
+        characters) and ``status`` only ``"draft"`` or only ``"published"``
+        ones. Rows carry ``folder_id``. GET /templates"""
+        qs = pick_query(params, ("limit", "after", "before", "folder_id", "search", "status"))
         return http_client.request("GET", f"/templates{qs}")
 
     @classmethod

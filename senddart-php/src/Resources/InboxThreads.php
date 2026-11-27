@@ -110,7 +110,12 @@ class InboxThreads extends Resource
      * @param array $payload 'html' or 'text' (or attachments), 'to', 'cc',
      *                       'bcc', 'subject', 'reply_all', 'attachments'.
      * @param array $options 'idempotencyKey' — honoured here.
-     * @return array{object: 'email', id: string, inbox_id: string, thread_id: string}
+     * @return array{object: 'email', id: string, inbox_id: string, thread_id: string,
+     *               suppressed: list<string>, skipped_attachments?: list<string>}
+     *               'suppressed': recipients left out because they are on the
+     *               suppression list (always present, usually empty);
+     *               'skipped_attachments': original files that could not be
+     *               attached, by name (only when there were any).
      */
     public function reply(string $inboxId, string $threadId, string $emailId, array $payload, array $options = []): array
     {

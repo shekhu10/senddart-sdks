@@ -12,6 +12,8 @@ function register({ group, leaf, act }) {
       .option('--region <region>', 'sending region')
       .option('--custom-return-path <label>', "MAIL FROM subdomain (default 'send')")
       .option('--tracking-subdomain <label>', "custom tracking host label, e.g. 'email'")
+      .option('--custom-tracking', 'serve tracking links from the custom tracking host')
+      .option('--no-custom-tracking', 'serve tracking links from the SendDart host')
       .option('--tls <policy>', "outbound TLS policy: 'opportunistic' | 'enforced'")
       .option('--open-tracking', 'enable open tracking')
       .option('--no-open-tracking', 'disable open tracking')
@@ -25,6 +27,7 @@ function register({ group, leaf, act }) {
           name,
           region: opts.region,
           custom_return_path: opts.customReturnPath,
+          custom_tracking: 'customTracking' in opts ? opts.customTracking : undefined,
           tracking_subdomain: opts.trackingSubdomain,
           tls: opts.tls,
           // Only send the booleans the user explicitly set.
@@ -101,8 +104,11 @@ function register({ group, leaf, act }) {
     },
   );
 
-  act(leaf(domains, 'delete <id>', 'Delete a domain'), ({ client, args: [id] }) =>
-    client.domains.remove(id),
+  act(
+    leaf(domains, 'delete <id>', 'Delete a domain', {
+      confirm: ({ args: [id] }) => `This would delete domain ${id}; mail can no longer be sent from it.`,
+    }),
+    ({ client, args: [id] }) => client.domains.remove(id),
   );
 
   // ---- one-click DNS ----

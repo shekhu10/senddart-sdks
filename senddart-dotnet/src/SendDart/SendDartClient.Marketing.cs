@@ -7,9 +7,12 @@ public partial class SendDartClient
     // ---- Campaigns ----
 
     public Task<IdResponse> CampaignCreateAsync(CampaignCreateOptions options, CancellationToken cancellationToken = default)
+        => CampaignCreateWithIdempotencyKeyAsync(options, null, cancellationToken);
+
+    public Task<IdResponse> CampaignCreateWithIdempotencyKeyAsync(CampaignCreateOptions options, string? idempotencyKey, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return RequestAsync<IdResponse>(HttpMethod.Post, "/campaigns", options, null, cancellationToken);
+        return RequestAsync<IdResponse>(HttpMethod.Post, "/campaigns", options, idempotencyKey, cancellationToken);
     }
 
     public Task<Campaign> CampaignRetrieveAsync(string campaignId, CancellationToken cancellationToken = default)
@@ -24,17 +27,19 @@ public partial class SendDartClient
         return RequestAsync<IdResponse>(HttpMethod.Patch, $"/campaigns/{E(campaignId)}", options, null, cancellationToken);
     }
 
-    public Task<IdResponse> CampaignSendAsync(string campaignId, string? scheduledAt = null, CancellationToken cancellationToken = default)
-    {
-        var body = new Dictionary<string, string>();
-        if (scheduledAt is not null) body["scheduled_at"] = scheduledAt;
-        return RequestAsync<IdResponse>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/send", body, null, cancellationToken);
-    }
+    // Both CampaignSendAsync overloads decode the full answer, so the IdResponse
+    // they return is a CampaignSendResult underneath; CampaignSendDetailedAsync
+    // hands it back typed.
+    public async Task<IdResponse> CampaignSendAsync(string campaignId, string? scheduledAt = null, CancellationToken cancellationToken = default)
+        => await CampaignSendDetailedAsync(campaignId, new CampaignSendOptions { ScheduledAt = scheduledAt }, cancellationToken).ConfigureAwait(false);
 
-    public Task<IdResponse> CampaignSendAsync(string campaignId, CampaignSendOptions options, CancellationToken cancellationToken = default)
+    public async Task<IdResponse> CampaignSendAsync(string campaignId, CampaignSendOptions options, CancellationToken cancellationToken = default)
+        => await CampaignSendDetailedAsync(campaignId, options, cancellationToken).ConfigureAwait(false);
+
+    public Task<CampaignSendResult> CampaignSendDetailedAsync(string campaignId, CampaignSendOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return RequestAsync<IdResponse>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/send", options, null, cancellationToken);
+        return RequestAsync<CampaignSendResult>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/send", options, null, cancellationToken);
     }
 
     public Task<Campaign> CampaignCancelAsync(string campaignId, CancellationToken cancellationToken = default)
@@ -97,9 +102,12 @@ public partial class SendDartClient
     // ---- Campaign follow-ups ----
 
     public Task<CampaignFollowupWriteResult> CampaignCreateFollowupAsync(string campaignId, CampaignFollowupCreateOptions options, CancellationToken cancellationToken = default)
+        => CampaignCreateFollowupWithIdempotencyKeyAsync(campaignId, options, null, cancellationToken);
+
+    public Task<CampaignFollowupWriteResult> CampaignCreateFollowupWithIdempotencyKeyAsync(string campaignId, CampaignFollowupCreateOptions options, string? idempotencyKey, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return RequestAsync<CampaignFollowupWriteResult>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/followups", options, null, cancellationToken);
+        return RequestAsync<CampaignFollowupWriteResult>(HttpMethod.Post, $"/campaigns/{E(campaignId)}/followups", options, idempotencyKey, cancellationToken);
     }
 
     public Task<CampaignFollowupDetail> CampaignRetrieveFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default)
@@ -206,7 +214,9 @@ public partial class SendDartClient
             ("limit", options.Limit?.ToString(CultureInfo.InvariantCulture)),
             ("after", options.After),
             ("before", options.Before),
-            ("folder_id", options.FolderId));
+            ("folder_id", options.FolderId),
+            ("search", options.Search),
+            ("status", options.Status));
         return RequestAsync<ListResponse<TemplateListItem>>(HttpMethod.Get, "/templates" + query, null, null, cancellationToken);
     }
 

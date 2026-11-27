@@ -84,9 +84,13 @@ class ReceivingEmails extends Resource
     }
 
     /**
-     * Forward a received email. POST /emails/receiving/:id/forward
+     * Forward a received email. Needs a full-access key (a sending-only key
+     * is a 401 restricted_api_key). POST /emails/receiving/:id/forward
      *
      * @param array $payload ['from' => verified sender (required), 'to' => …, 'subject' => …]
+     * @return array{object: 'email', id: string, skipped_attachments?: list<string>}
+     *               'skipped_attachments': the original files that could not be
+     *               attached, by name (only when there were any).
      */
     public function forward(string $id, array $payload, array $options = []): array
     {
@@ -95,7 +99,8 @@ class ReceivingEmails extends Resource
 
     /**
      * Reply to a received email's sender, threaded into the same conversation
-     * (In-Reply-To the received message; subject defaults to `Re: …`).
+     * (In-Reply-To the received message; subject defaults to `Re: …`). Needs
+     * a full-access key (a sending-only key is a 401 restricted_api_key).
      * POST /emails/receiving/:id/reply
      *
      * @param array $payload ['from' => …, 'html' => …, 'text' => …, 'subject' => …]

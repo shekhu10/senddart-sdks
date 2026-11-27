@@ -14,14 +14,21 @@ import java.util.Map;
  *
  * <p>Every request carries a configurable timeout (default 30s, applied as both the
  * client connect timeout and the per-request timeout; a non-positive/null value means
- * "no timeout"). The single {@link #execute} chokepoint also performs bounded automatic
+ * "no timeout"). The routes that legitimately run longer are given
+ * {@code max(timeout, floor)} — see {@link #timeoutFor} — so a short timeout never
+ * abandons a batch send or an import the server is still working on.
+ *
+ * <p>The single {@link #execute} chokepoint also performs bounded automatic
  * retries — up to {@code maxRetries} extra attempts (default 2, so 3 total) — but ONLY
  * on eligible HTTP {@code 429} and {@code 503} responses. Partial work stops retries;
- * writes need a pre-processing rejection or a supported operation key.
- * Network errors, timeouts and other 5xx statuses
+ * writes need a pre-processing rejection or a supported operation key. A {@code 429}
+ * is retried only for a throttle that waiting clears ({@code rate_limit_exceeded}, or
+ * {@code reputation_limit_exceeded} whose {@code reputation.retryable} is true), never
+ * for a quota. Network errors, timeouts and other 5xx statuses
  * are never retried. Between retries it honors a {@code Retry-After} header (delta-seconds
- * or HTTP-date, capped at 30s), falling back to exponential backoff
- * {@code min(30s, 0.5s * 2^attempt)}.
+ * or HTTP-date), falling back to exponential backoff {@code min(30s, 0.5s * 2^attempt)}.
+ * A {@code Retry-After} longer than 30s is not waited out: the response is returned at
+ * once, header included, so the error carries the real wait.
  */
 public final class DefaultHttpTransport implements HttpTransport {
     /** Default connect + per-request timeout. A non-positive/null value disables timeouts. */
@@ -39,6 +46,18 @@ public final class DefaultHttpTransport implements HttpTransport {
     private static final java.util.regex.Pattern KEYED_SEND_PATH = java.util.regex.Pattern.compile(
             ".*/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
             + "|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))");
+    /**
+     * Routes whose server-side budget is longer than the 30s default, with the least
+     * time a request to each is given. POST only; matched against the raw path.
+     */
+    private static final Map<java.util.regex.Pattern, Duration> TIMEOUT_FLOORS = Map.of(
+            java.util.regex.Pattern.compile(".*/emails/batch"), Duration.ofSeconds(120),
+            // POST /contacts/batch and POST /audiences/:id/contacts/batch
+            java.util.regex.Pattern.compile(".*/contacts/batch"), Duration.ofSeconds(120),
+            java.util.regex.Pattern.compile(".*/audiences/[^/]+/contacts/import(?:/preview)?"), Duration.ofSeconds(300),
+            java.util.regex.Pattern.compile(".*/audiences/[^/]+/contacts/import-sheet"), Duration.ofSeconds(120),
+            java.util.regex.Pattern.compile(".*/automations/[^/]+/ai"), Duration.ofSeconds(120),
+            java.util.regex.Pattern.compile(".*/segments/[^/]+/move"), Duration.ofSeconds(300));
 
     private final HttpClient client;
     private final Duration requestTimeout;
@@ -86,8 +105,9 @@ public final class DefaultHttpTransport implements HttpTransport {
                     .method(method, body == null
                             ? HttpRequest.BodyPublishers.noBody()
                             : HttpRequest.BodyPublishers.ofString(body));
-            if (isPositive(requestTimeout)) {
-                builder.timeout(requestTimeout);
+            Duration timeout = timeoutFor(method, url, requestTimeout);
+            if (isPositive(timeout)) {
+                builder.timeout(timeout);
             }
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 builder.header(e.getKey(), e.getValue());
@@ -100,7 +120,14 @@ public final class DefaultHttpTransport implements HttpTransport {
                 return new HttpResult(status, res.body(), flatten(res.headers().map()));
             }
 
-            long wait = waitMs(res.headers().firstValue("Retry-After").orElse(null), attempt);
+            String retryAfter = res.headers().firstValue("Retry-After").orElse(null);
+            Long asked = retryAfterMs(retryAfter);
+            if (asked != null && asked > MAX_BACKOFF_MS) {
+                // The server asked for a longer wait than this client sits through:
+                // hand the response back, Retry-After included, rather than retry early.
+                return new HttpResult(status, res.body(), flatten(res.headers().map()));
+            }
+            long wait = waitMs(retryAfter, attempt);
             if (wait > 0) {
                 Thread.sleep(wait);
             }
@@ -130,12 +157,44 @@ public final class DefaultHttpTransport implements HttpTransport {
                 || (body.get("sent") instanceof java.util.List && !((java.util.List<?>) body.get("sent")).isEmpty())
                 || (body.get("reserved") instanceof java.util.List && !((java.util.List<?>) body.get("reserved")).isEmpty())
                 || "batch_incomplete".equals(body.get("name"))) return false;
-        if (status != 503 || "GET".equals(method) || "HEAD".equals(method)) return true;
+        if (status == 429) {
+            // Only a throttle that waiting clears. The quota 429s (daily_quota_exceeded,
+            // monthly_quota_exceeded, contact_limit_reached, automation_quota_exceeded,
+            // ai_credits_exceeded, max_active_keys) and any 429 this version cannot name
+            // are returned at once.
+            if ("rate_limit_exceeded".equals(body.get("name"))) return true;
+            Object reputation = body.get("reputation");
+            return "reputation_limit_exceeded".equals(body.get("name")) && reputation instanceof Map
+                    && Boolean.TRUE.equals(((Map<?, ?>) reputation).get("retryable"));
+        }
+        if ("GET".equals(method) || "HEAD".equals(method)) return true;
         if (java.util.Arrays.asList("service_unavailable", "sending_service_unavailable", "sending_configuration_unavailable",
                 "contacts_busy", "contacts_timeout").contains(body.get("name"))) return true;
         String key = headers.entrySet().stream().filter(e -> "Idempotency-Key".equalsIgnoreCase(e.getKey()))
                 .map(Map.Entry::getValue).findFirst().orElse("");
         return "POST".equals(method) && !key.trim().isEmpty() && KEYED_SEND_PATH.matcher(URI.create(url).getRawPath()).matches();
+    }
+
+    /**
+     * The timeout one request really uses: {@code configured}, raised to the route's floor
+     * on a long-running route. The floors (POST only): 120s for {@code /emails/batch},
+     * {@code /contacts/batch}, {@code /audiences/:id/contacts/batch},
+     * {@code /audiences/:id/contacts/import-sheet} and {@code /automations/:id/ai}; 300s for
+     * {@code /audiences/:id/contacts/import}, {@code .../import/preview} and
+     * {@code /segments/:id/move}. A disabled timeout ({@code null} or non-positive) stays
+     * disabled, and a configured value above the floor is kept.
+     *
+     * @param url absolute URL; its query string is ignored
+     */
+    public static Duration timeoutFor(String method, String url, Duration configured) {
+        if (!isPositive(configured) || !"POST".equals(method)) return configured;
+        String path = URI.create(url).getRawPath();
+        for (Map.Entry<java.util.regex.Pattern, Duration> floor : TIMEOUT_FLOORS.entrySet()) {
+            if (floor.getKey().matcher(path).matches()) {
+                return configured.compareTo(floor.getValue()) < 0 ? floor.getValue() : configured;
+            }
+        }
+        return configured;
     }
 
     /** Only 429 (Too Many Requests) and 503 (Service Unavailable) are retried. */
@@ -162,22 +221,29 @@ public final class DefaultHttpTransport implements HttpTransport {
     /**
      * Parse a {@code Retry-After} value to millis. Accepts delta-seconds (integer or
      * decimal) or an HTTP-date; caps the result at 30s and treats a negative delta as 0.
-     * Returns {@code null} when the header is absent or unparseable.
+     * Returns {@code null} when the header is absent or unparseable. ({@link #execute}
+     * does not retry at all when the uncapped value is over 30s.)
      */
     public static Long parseRetryAfterMs(String header) {
+        Long ms = retryAfterMs(header);
+        return ms == null ? null : capMs(ms);
+    }
+
+    /** {@link #parseRetryAfterMs} without the 30s cap (negatives still read as 0). */
+    private static Long retryAfterMs(String header) {
         if (header == null) return null;
         String h = header.trim();
         if (h.isEmpty()) return null;
 
         if (h.matches("-?\\d+(\\.\\d+)?")) {
             double seconds = Double.parseDouble(h);
-            return capMs(Math.round(seconds * 1000.0));
+            return Math.max(0L, Math.round(seconds * 1000.0));
         }
 
         try {
             ZonedDateTime when = ZonedDateTime.parse(h, DateTimeFormatter.RFC_1123_DATE_TIME);
             long deltaMs = Duration.between(ZonedDateTime.now(when.getZone()), when).toMillis();
-            return capMs(deltaMs);
+            return Math.max(0L, deltaMs);
         } catch (RuntimeException ignored) {
             // Not an HTTP-date either.
         }

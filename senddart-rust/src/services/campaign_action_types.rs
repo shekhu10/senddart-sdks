@@ -14,6 +14,32 @@ pub struct CampaignTestSend {
     pub to: Vec<String>,
 }
 
+/// The whole answer of `POST /campaigns/:id/send`, returned by
+/// `campaigns.send_detailed`. Only `id` is always present; read the rest
+/// defensively.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CampaignSendResult {
+    /// The campaign id.
+    pub id: String,
+    /// `queued` (sending has started) or `scheduled`.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// When it will go out (ISO 8601); `None` for a send that starts now.
+    #[serde(default)]
+    pub scheduled_at: Option<String>,
+    /// How many recipients this send covers.
+    #[serde(default)]
+    pub recipients: Option<u64>,
+    /// Manual batch (`recipient_limit`): the batch's id — its progress is in
+    /// `campaigns.batches`.
+    #[serde(default)]
+    pub batch_id: Option<String>,
+    /// Manual batch: how many recipients were selected — at most
+    /// `recipient_limit`, fewer when fewer remained.
+    #[serde(default)]
+    pub selected_count: Option<u64>,
+}
+
 /// `{ id, status: 'queued', remaining }` returned by
 /// `campaigns.continue_sending`.
 #[derive(Debug, Clone, Deserialize)]

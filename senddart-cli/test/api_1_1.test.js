@@ -47,7 +47,7 @@ test('campaigns duplicate / save-template / continue / batches / bounced-contact
   assert.deepEqual(await one(['campaigns', 'batches', 'c1']), { resource: 'campaigns', method: 'batches', args: ['c1'] });
   assert.deepEqual(await one(['campaigns', 'bounced-contacts', 'c1']), { resource: 'campaigns', method: 'bouncedContacts', args: ['c1'] });
   const v = 'b'.repeat(64);
-  assert.deepEqual(await one(['campaigns', 'remove-bounced-contacts', 'c1', v]),
+  assert.deepEqual(await one(['campaigns', 'remove-bounced-contacts', 'c1', v, '--yes']),
     { resource: 'campaigns', method: 'removeBouncedContacts', args: ['c1', { version: v }] });
 });
 

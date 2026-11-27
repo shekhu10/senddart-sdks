@@ -44,11 +44,12 @@ function register({ group, leaf, act }) {
     ({ client, args: [id] }) => client.webhooks.rotate(id),
   );
 
-  // The API answers 200 even when the delivery failed — the outcome lives in
-  // `ok`. Print the body either way, but exit 1 on a failed delivery so the
-  // command is usable in a shell `&&` chain.
+  // A failed delivery is the API error `webhook_delivery_failed` (422), printed
+  // as the JSON error object with exit 1 like any other. An API from before
+  // that change answered 200 with `ok: false`: that body is still printed to
+  // stdout with exit 1, so `senddart webhooks test wh_1 && deploy` holds either way.
   act(
-    leaf(webhooks, 'test <id>', 'Send a synchronous test delivery (exits 1 when ok is false)'),
+    leaf(webhooks, 'test <id>', 'Send a synchronous test delivery (exits 1 when the delivery failed)'),
     async ({ client, args: [id] }) => {
       const result = await client.webhooks.test(id);
       if (result.error) return result;
@@ -79,7 +80,7 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    leaf(webhooks, 'replay-event <id> <eventId>', 'Send one event again now (same payload and id, one attempt)'),
+    leaf(webhooks, 'replay-event <id> <eventId>', 'Send one event again now (same payload and id, one attempt; exits 1 when the delivery failed)'),
     ({ client, args: [id, eventId] }) => client.webhooks.replayEvent(id, eventId),
   );
 

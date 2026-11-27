@@ -123,14 +123,22 @@ pub struct InboxEmail {
     pub created_at: Option<String>,
 }
 
-/// `{ object: "email", id, inbox_id, thread_id }` — a reply, forward or
-/// draft that was sent.
+/// `{ object: "email", id, inbox_id, thread_id, suppressed }` — a reply,
+/// forward or draft that was sent.
 #[derive(Debug, Clone, Deserialize)]
 pub struct InboxSendResult {
     pub object: String,
     pub id: String,
     pub inbox_id: String,
     pub thread_id: Option<String>,
+    /// Recipients left out because they are on the suppression list; empty
+    /// when none were.
+    #[serde(default)]
+    pub suppressed: Vec<String>,
+    /// The original files a forward could not attach; empty when every file
+    /// went.
+    #[serde(default)]
+    pub skipped_attachments: Vec<String>,
 }
 
 macro_rules! thread_query {

@@ -232,4 +232,143 @@ public class InboxTests
         await client.InboxAgentUpdateAsync("inb_1", new InboxAgentUpdateOptions { Tone = new InboxAgentTone { Length = 10 } });
         Assert.Equal("""{"tone":{"length":10}}""", stub.LastRequestBody);
     }
+
+    [Fact]
+    public async Task Import_IsCalledAgainWhileMore()
+    {
+        var stub = new StubHttpMessageHandler();
+        stub.ScriptedResponses.Enqueue((HttpStatusCode.OK, """{"object":"inbox_import","inbox_id":"inb_1","imported":40,"more":true}""", null));
+        stub.ScriptedResponses.Enqueue((HttpStatusCode.OK, """{"object":"inbox_import","inbox_id":"inb_1","imported":3,"more":false}""", null));
+        var client = SendDartClient.Create("mb_test_key", new SendDartClientOptions { HttpMessageHandler = stub });
+
+        var total = 0;
+        InboxImportResult page;
+        do
+        {
+            page = await client.InboxImportAsync("inb_1");
+            total += page.Imported;
+        } while (page.More);
+
+        Assert.Equal(43, total);
+        Assert.Equal(2, stub.Requests.Count);
+        AssertRequest(stub, HttpMethod.Post, "https://www.senddart.com/api/inboxes/inb_1/import");
+        Assert.Null(stub.LastRequestBody);
+        Assert.Equal("inb_1", page.InboxId);
+    }
+
+    [Fact]
+    public async Task SendResults_CarrySuppressedAndSkippedAttachments_AndInboxDomainStatus()
+    {
+        var (client, stub) = CreateClient("""
+            {"object":"email","id":"em_9","inbox_id":"inb_1","thread_id":"thr_1","suppressed":["gone@example.com"],"skipped_attachments":["big.pdf"]}
+            """);
+        var sent = await client.InboxThreadForwardAsync("inb_1", "thr_1", "msg_1", new InboxThreadForwardOptions { To = "a@example.com" });
+        Assert.Equal(new[] { "gone@example.com" }, sent.Suppressed);
+        Assert.Equal(new[] { "big.pdf" }, sent.SkippedAttachments);
+
+        stub.ResponseBody = """{"object":"email","id":"em_9","inbox_id":"inb_1","thread_id":"thr_1","suppressed":[]}""";
+        sent = await client.InboxDraftSendAsync("inb_1", "drf_1");
+        Assert.Empty(sent.Suppressed);
+        Assert.Null(sent.SkippedAttachments);
+
+        stub.ResponseBody = """{"object":"email","id":"em_2","skipped_attachments":["a.zip"]}""";
+        var forwarded = await client.ReceivedEmailForwardAsync("rcv_1", new ReceivedEmailForwardOptions { From = "a@acme.com", To = "b@example.com" });
+        Assert.Equal(new[] { "a.zip" }, forwarded.SkippedAttachments);
+
+        stub.ResponseBody = InboxJson.Replace("\"domain\":\"acme.com\",", "\"domain\":\"acme.com\",\"domain_status\":\"verified\",");
+        Assert.Contains("domain_status", stub.ResponseBody);
+        Assert.Equal("verified", (await client.InboxRetrieveAsync("inb_1")).DomainStatus);
+        stub.ResponseBody = InboxJson;
+        Assert.Null((await client.InboxRetrieveAsync("inb_1")).DomainStatus);
+    }
+
+    [Fact]
+    public async Task Batch_ItemErrorsAndFailedIndex()
+    {
+        var (client, stub) = CreateClient("""
+            {"data":[{"id":"em_1"}],"errors":[{"index":1,"name":"validation_error","message":"bad address"}]}
+            """);
+        var messages = new[]
+        {
+            new BatchEmailMessage { From = "a@acme.com", To = "b@example.com", Subject = "1" },
+            new BatchEmailMessage { From = "a@acme.com", To = "bad", Subject = "2" },
+        };
+        var batch = await client.EmailBatchSendAsync(messages);
+        var item = Assert.Single(batch.Errors!);
+        Assert.Equal((1, "validation_error", "bad address"), (item.Index, item.Name, item.Message));
+
+        stub.StatusCode = HttpStatusCode.TooManyRequests;
+        stub.ResponseBody = """
+            {"statusCode":429,"name":"daily_quota_exceeded","message":"x","sent":[{"id":"em_1"}],"sent_count":1,
+             "failed_index":2,"errors":[{"index":1,"name":"validation_error","message":"bad address"}]}
+            """;
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.EmailBatchSendAsync(messages, idempotencyKey: "b-1"));
+        Assert.Equal(2, ex.FailedIndex);
+        Assert.Equal(1, ex.SentCount);
+        Assert.Equal(1, Assert.Single(ex.Errors!).Index);
+        Assert.Equal(2, stub.Requests.Count); // one request for each call
+
+        stub.StatusCode = HttpStatusCode.NotFound;
+        stub.ResponseBody = """{"statusCode":404,"name":"not_found","message":"x"}""";
+        ex = await Assert.ThrowsAsync<SendDartException>(() => client.EmailRetrieveAsync("em_1"));
+        Assert.Null(ex.Errors);
+        Assert.Null(ex.FailedIndex);
+    }
+
+    [Fact]
+    public async Task ContactSegmentAndTopicCalls_ByEmail_TakeADomain()
+    {
+        var (client, stub) = CreateClient("""{"id":"c_1","object":"list","has_more":false,"data":[]}""");
+        const string C = "https://www.senddart.com/api/contacts/ada%40example.com";
+
+        await client.ContactAddToSegmentInDomainAsync("ada@example.com", "seg_1", "yourdomain.com");
+        AssertRequest(stub, HttpMethod.Post, C + "/segments/seg_1?domain=yourdomain.com");
+        Assert.Null(stub.LastRequestBody);
+        await client.ContactRemoveFromSegmentInDomainAsync("ada@example.com", "seg_1", "yourdomain.com");
+        AssertRequest(stub, HttpMethod.Delete, C + "/segments/seg_1?domain=yourdomain.com");
+        await client.ContactListSegmentsInDomainAsync("ada@example.com", "yourdomain.com", new PaginationOptions { Limit = 5 });
+        AssertRequest(stub, HttpMethod.Get, C + "/segments?limit=5&domain=yourdomain.com");
+        await client.ContactRetrieveTopicsInDomainAsync("ada@example.com", "yourdomain.com");
+        AssertRequest(stub, HttpMethod.Get, C + "/topics?domain=yourdomain.com");
+
+        await client.ContactUpdateTopicsAsync("ada@example.com", new ContactTopicsUpdateOptions { Domain = "yourdomain.com" });
+        AssertRequest(stub, HttpMethod.Patch, C + "/topics");
+        Assert.Equal("""{"topics":[],"domain":"yourdomain.com"}""", stub.LastRequestBody);
+        await client.ContactUpdateTopicsAsync("c_1", new ContactTopicsUpdateOptions());
+        Assert.Equal("""{"topics":[]}""", stub.LastRequestBody);
+    }
+
+    [Fact]
+    public async Task ImportEventAndAutomation_NewFields()
+    {
+        var (client, stub) = CreateClient("""
+            {"object":"contact_import","imported":8,"updated":0,"skipped":2,"total":10,"invalid_rows":1,
+             "bad_rows":[{"row":7,"reason":"Not a valid email address."}],"duplicate_rows":1}
+            """);
+        var imported = await client.ContactImportAsync("aud_1", "email\na@b.com");
+        var bad = Assert.Single(imported.BadRows!);
+        Assert.Equal((7, "Not a valid email address."), (bad.Row, bad.Reason));
+        Assert.Equal(1, imported.DuplicateRows);
+
+        stub.ResponseBody = """{"object":"event","id":"ev_1","event":"signup.completed","contact_id":"c_1","enrolled":0,"run_limit_reached":true}""";
+        var ev = await client.EventSendAsync(new EventSendOptions { Name = "signup.completed", Domain = "yourdomain.com", Email = "a@b.com" });
+        Assert.True(ev.RunLimitReached);
+
+        stub.StatusCode = HttpStatusCode.Conflict;
+        stub.ResponseBody = """{"statusCode":409,"name":"insufficient_automation_runs","message":"x","contacts":1200,"runs_left":200}""";
+        var before = stub.Requests.Count;
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.AutomationUpdateAsync("auto_1", new AutomationUpdateOptions { Status = "enabled" }));
+        Assert.Equal(("insufficient_automation_runs", 409), (ex.Name, ex.StatusCode));
+        Assert.Equal(1200, ex.Extra["contacts"].GetInt32());
+        Assert.Equal(200, ex.Extra["runs_left"].GetInt32());
+        Assert.Equal(before + 1, stub.Requests.Count);
+
+        stub.StatusCode = HttpStatusCode.OK;
+        stub.ResponseBody = """{"object":"automation","id":"auto_1","name":"A","status":"enabled"}""";
+        await client.AutomationUpdateAsync("auto_1", new AutomationUpdateOptions { Status = "enabled", AllowPartial = true });
+        using var body = System.Text.Json.JsonDocument.Parse(stub.LastRequestBody!);
+        Assert.True(body.RootElement.GetProperty("allow_partial").GetBoolean());
+        await client.AutomationUpdateAsync("auto_1", new AutomationUpdateOptions { Status = "enabled" });
+        Assert.DoesNotContain("allow_partial", stub.LastRequestBody);
+    }
 }

@@ -5,7 +5,7 @@ import type {
   SendEmailOptions, BatchEmailOptions, CreateEmailResponse, BatchSendResponse, Email, SentEmailListItem,
   ListEmailsParams, ListReceivedEmailsParams, EmailSource, ReceivingAddressStats,
   AttachmentMeta, ReceivedAttachment, ReceivedEmail, ForwardReceivedEmailOptions,
-  ReplyReceivedEmailOptions,
+  ReplyReceivedEmailOptions, ReceivedEmailForwardResult,
   CreateDomainOptions, UpdateDomainOptions, Domain, MxCheckResponse, DomainTrackingHealth,
   DomainClaim, ClaimDomainOptions,
   Audience, Contact, CreateContactOptions, UpdateContactOptions,
@@ -31,8 +31,8 @@ import type {
   NamedObjectRef, CampaignTestOptions, CampaignTestSend, CampaignContinueResult,
   CampaignBouncedContacts, CampaignBouncedContactsRemoved, CampaignBatches,
   CreateCampaignFollowupOptions, UpdateCampaignFollowupOptions, CampaignFollowupWriteResult,
-  CampaignFollowupDetail, CampaignFollowupCanceled,
-  MoveSegmentContactsOptions, SegmentMoveResult, ContactImportPreview, Account,
+  CampaignFollowupDetail, CampaignFollowupCanceled, SendCampaignOptions, CampaignSendResult,
+  MoveSegmentContactsOptions, SegmentMoveResult, ContactImportPreview, Account, ContactDomainOption,
 } from './types';
 import type {
   EmailShare, EmailMetricsParams, EmailMetrics,
@@ -41,7 +41,7 @@ import type {
   ListCampaignRecipientsParams, CampaignRecipient, ListCampaignClickedLinksParams, CampaignClickedLinks,
   AutomationRunCancelResult,
 } from './types_p2';
-import { p, addPagination, qs, paginate, setAll } from './query';
+import { p, seg, addPagination, qs, paginate, setAll } from './query';
 import { Inboxes } from './inboxes';
 import { Suppressions, UsageResource } from './resources_p2';
 
@@ -103,13 +103,19 @@ class ReceivingEmails {
   getRaw(id: string): Promise<Result<ArrayBuffer>> {
     return this.http.requestRaw('GET', p`/emails/receiving/${id}/raw`);
   }
-  /** Forward a received email, attachments included. POST /emails/receiving/:id/forward */
-  forward(id: string, payload: ForwardReceivedEmailOptions, options?: RequestOptions): Promise<Result<ObjectRef<'email'>>> {
+  /**
+   * Forward a received email, attachments included; any original file that
+   * could not be loaded is left out and named in `skipped_attachments`.
+   * Needs a full-access key (write and send scope).
+   * POST /emails/receiving/:id/forward
+   */
+  forward(id: string, payload: ForwardReceivedEmailOptions, options?: RequestOptions): Promise<Result<ReceivedEmailForwardResult>> {
     return this.http.request('POST', p`/emails/receiving/${id}/forward`, payload, options);
   }
   /**
    * Reply to a received email's sender, threaded into the same conversation
    * (In-Reply-To the received message; subject defaults to `Re: …`).
+   * Needs a full-access key (write and send scope).
    * POST /emails/receiving/:id/reply
    */
   reply(id: string, payload: ReplyReceivedEmailOptions, options?: RequestOptions): Promise<Result<ObjectRef<'email'>>> {
@@ -149,11 +155,16 @@ class Emails {
    * sent inline (`queued` absent), 41–100 are accepted and delivered in the
    * background (`queued: true`).
    *
-   * An inline batch near the 40 boundary can take ~100s server-side, well past
-   * this client's 30s default timeout — raise it with
-   * `new SendDart(key, { timeoutMs })` if you send batches that large, and
-   * always pass an `idempotencyKey`, since a client that gives up mid-request
-   * cannot tell what was already sent.
+   * An inline batch can leave out emails that cannot be mailed at all (e.g. a
+   * suppressed recipient) and still send the rest: `data` then holds the sent
+   * ones and `errors` the others as `{ index, name, message }`. A batch that
+   * fails part way through returns an error carrying `sent`, `failed_index`
+   * and, when earlier emails were left out, `errors`.
+   *
+   * An inline batch near the 40 boundary can take ~100s server-side, so this
+   * call waits at least 120s whatever `timeoutMs` says (a larger `timeoutMs`
+   * is kept). Always pass an `idempotencyKey`, since a client that gives up
+   * mid-request cannot tell what was already sent.
    */
   batch(payloads: BatchEmailOptions[], options?: RequestOptions): Promise<Result<BatchSendResponse>> {
     return this.http.request('POST', '/emails/batch', payloads, options);
@@ -253,11 +264,16 @@ class Batch {
    * sent inline (`queued` absent), 41–100 are accepted and delivered in the
    * background (`queued: true`).
    *
-   * An inline batch near the 40 boundary can take ~100s server-side, well past
-   * this client's 30s default timeout — raise it with
-   * `new SendDart(key, { timeoutMs })` if you send batches that large, and
-   * always pass an `idempotencyKey`, since a client that gives up mid-request
-   * cannot tell what was already sent.
+   * An inline batch can leave out emails that cannot be mailed at all (e.g. a
+   * suppressed recipient) and still send the rest: `data` then holds the sent
+   * ones and `errors` the others as `{ index, name, message }`. A batch that
+   * fails part way through returns an error carrying `sent`, `failed_index`
+   * and, when earlier emails were left out, `errors`.
+   *
+   * An inline batch near the 40 boundary can take ~100s server-side, so this
+   * call waits at least 120s whatever `timeoutMs` says (a larger `timeoutMs`
+   * is kept). Always pass an `idempotencyKey`, since a client that gives up
+   * mid-request cannot tell what was already sent.
    */
   send(payloads: BatchEmailOptions[], options?: RequestOptions): Promise<Result<BatchSendResponse>> {
     return this.http.request('POST', '/emails/batch', payloads, options);
@@ -385,12 +401,14 @@ class Audiences {
    * Import contacts from a link-shared Google Sheet. Header columns become
    * contact properties (usable as {{merge_tags}}); rows land in a fresh
    * segment. POST /audiences/:id/contacts/import-sheet
+   *
+   * Waits at least 120s (the route's own budget), whatever `timeoutMs` says.
    */
   importSheet(audienceId: string, payload: { url: string; segment_name?: string }): Promise<Result<{
     object: 'sheet_import'; imported: number; updated: number; skipped: number; total: number;
     segment_id: string; segment_name: string; segment_added: number; variables: string[];
   }>> {
-    return this.http.request('POST', `/audiences/${encodeURIComponent(audienceId)}/contacts/import-sheet`, payload);
+    return this.http.request('POST', `/audiences/${seg(audienceId)}/contacts/import-sheet`, payload);
   }
   /** Rename an audience. PATCH /audiences/:id */
   update(id: string, payload: { name: string }): Promise<Result<Audience>> {
@@ -423,8 +441,8 @@ class Contacts {
    * oldest match anywhere).
    */
   get(params: { audienceId?: string; domain?: string; id: string }): Promise<Result<Contact>> {
-    const id = encodeURIComponent(params.id);
-    if (params.audienceId) return this.http.request('GET', `/audiences/${encodeURIComponent(params.audienceId)}/contacts/${id}`);
+    const id = seg(params.id);
+    if (params.audienceId) return this.http.request('GET', `/audiences/${seg(params.audienceId)}/contacts/${id}`);
     const qs = params.domain ? `?domain=${encodeURIComponent(params.domain)}` : '';
     return this.http.request('GET', `/contacts/${id}${qs}`);
   }
@@ -438,7 +456,7 @@ class Contacts {
     // segment_id filter is honored by both the flat and audience-scoped list.
     if (params.segment_id != null) q.set('segment_id', params.segment_id);
     const qs = q.toString();
-    const base = params.audienceId ? `/audiences/${encodeURIComponent(params.audienceId)}/contacts` : '/contacts';
+    const base = params.audienceId ? `/audiences/${seg(params.audienceId)}/contacts` : '/contacts';
     return this.http.request('GET', `${base}${qs ? `?${qs}` : ''}`);
   }
   /**
@@ -449,13 +467,15 @@ class Contacts {
    * API, or `audienceId` for the nested one. THIS is the shape to use for many
    * contacts — the batch takes the account's contact-limit lock once, while a
    * `create()` loop serializes on it per contact.
+   *
+   * Waits at least 120s (the route's own budget), whatever `timeoutMs` says.
    */
   batch(params: BatchContactsOptions): Promise<Result<ImportContactsResponse>> {
     const qs = params.on_conflict ? `?on_conflict=${params.on_conflict}` : '';
     // The nested audience route derives its pool from the path; only the flat
     // route takes `domain` (accepted in the body, same as POST /contacts).
     return params.audienceId
-      ? this.http.request('POST', `/audiences/${encodeURIComponent(params.audienceId)}/contacts/batch${qs}`, { contacts: params.contacts })
+      ? this.http.request('POST', `/audiences/${seg(params.audienceId)}/contacts/batch${qs}`, { contacts: params.contacts })
       : this.http.request('POST', `/contacts/batch${qs}`, { contacts: params.contacts, domain: params.domain });
   }
   /**
@@ -466,6 +486,8 @@ class Contacts {
    * dashboard and Google-Sheet import. Pass `create_properties: false` for strict
    * mode, where only already-registered columns are kept and the rest are returned
    * in `ignored_columns`.
+   *
+   * Waits at least 300s (the route's own budget), whatever `timeoutMs` says.
    */
   import(params: {
     audienceId: string;
@@ -518,6 +540,8 @@ class Contacts {
    * written. Pass `mapping` (as on `contacts.import`) to preview a column
    * mapping; the result's `mapping` is the one applied (else the automatic one).
    * POST /audiences/:id/contacts/import/preview (write scope)
+   *
+   * Waits at least 300s (the route's own budget), whatever `timeoutMs` says.
    */
   previewImport(params: { audienceId: string; storage_key: string; mapping?: Record<string, string> }): Promise<Result<ContactImportPreview>> {
     return this.http.request('POST', p`/audiences/${params.audienceId}/contacts/import/preview`, {
@@ -531,11 +555,11 @@ class Contacts {
    */
   update(payload: UpdateContactOptions): Promise<Result<ObjectRef<'contact'>>> {
     const { audienceId, domain, id, ...body } = payload;
-    const eid = encodeURIComponent(id);
+    const eid = seg(id);
     // The nested audience route derives its pool from the path; the flat route
     // takes an optional `domain` in the body.
     return audienceId
-      ? this.http.request('PATCH', `/audiences/${encodeURIComponent(audienceId)}/contacts/${eid}`, body)
+      ? this.http.request('PATCH', `/audiences/${seg(audienceId)}/contacts/${eid}`, body)
       : this.http.request('PATCH', `/contacts/${eid}`, domain != null ? { ...body, domain } : body);
   }
   /**
@@ -543,34 +567,47 @@ class Contacts {
    * (disambiguates across pools).
    */
   remove(params: { audienceId?: string; domain?: string; id: string }): Promise<Result<RemovedResponse>> {
-    const id = encodeURIComponent(params.id);
-    if (params.audienceId) return this.http.request('DELETE', `/audiences/${encodeURIComponent(params.audienceId)}/contacts/${id}`);
+    const id = seg(params.id);
+    if (params.audienceId) return this.http.request('DELETE', `/audiences/${seg(params.audienceId)}/contacts/${id}`);
     const qs = params.domain ? `?domain=${encodeURIComponent(params.domain)}` : '';
     return this.http.request('DELETE', `/contacts/${id}${qs}`);
   }
-  /** Add a contact to a segment. POST /contacts/:id/segments/:segmentId → { id } (the segment id). */
-  addToSegment(id: string, segmentId: string): Promise<Result<{ id: string }>> {
-    return this.http.request('POST', `/contacts/${encodeURIComponent(id)}/segments/${encodeURIComponent(segmentId)}`);
+  /**
+   * Add a contact to a segment. POST /contacts/:id/segments/:segmentId → { id } (the segment id).
+   * When `id` is an EMAIL, pass `options.domain` to say which domain's contact is meant.
+   */
+  addToSegment(id: string, segmentId: string, options?: ContactDomainOption): Promise<Result<{ id: string }>> {
+    return this.http.request('POST', `/contacts/${seg(id)}/segments/${seg(segmentId)}` + qs(setAll(new URLSearchParams(), options, ['domain'])));
   }
-  /** Remove a contact from a segment. DELETE /contacts/:id/segments/:segmentId → { id, audienceId, deleted }. */
-  removeFromSegment(id: string, segmentId: string): Promise<Result<{ id: string; audienceId: string; deleted: boolean }>> {
-    return this.http.request('DELETE', `/contacts/${encodeURIComponent(id)}/segments/${encodeURIComponent(segmentId)}`);
+  /**
+   * Remove a contact from a segment. DELETE /contacts/:id/segments/:segmentId → { id, audienceId, deleted }.
+   * When `id` is an EMAIL, pass `options.domain` to say which domain's contact is meant.
+   */
+  removeFromSegment(id: string, segmentId: string, options?: ContactDomainOption): Promise<Result<{ id: string; audienceId: string; deleted: boolean }>> {
+    return this.http.request('DELETE', `/contacts/${seg(id)}/segments/${seg(segmentId)}` + qs(setAll(new URLSearchParams(), options, ['domain'])));
   }
   /**
    * List the segments a contact belongs to. GET /contacts/:id/segments —
    * rows carry only `id`/`name`/`created_at`; use `mb.segments.get(id)` for
-   * the full segment.
+   * the full segment. When `id` is an EMAIL, pass `domain` to say which
+   * domain's contact is meant.
    */
-  listSegments(id: string, params?: PaginationParams): Promise<Result<ListResponse<ContactSegmentRef>>> {
-    return this.http.request('GET', p`/contacts/${id}/segments` + paginate(params));
+  listSegments(id: string, params?: PaginationParams & ContactDomainOption): Promise<Result<ListResponse<ContactSegmentRef>>> {
+    return this.http.request('GET', p`/contacts/${id}/segments` + qs(setAll(addPagination(new URLSearchParams(), params), params, ['domain'])));
   }
-  /** Get a contact's topic subscriptions. GET /contacts/:id/topics */
-  getTopics(id: string, params?: PaginationParams): Promise<Result<ContactTopics>> {
-    return this.http.request('GET', p`/contacts/${id}/topics` + paginate(params));
+  /**
+   * Get a contact's topic subscriptions. GET /contacts/:id/topics — when `id`
+   * is an EMAIL, pass `domain` to say which domain's contact is meant.
+   */
+  getTopics(id: string, params?: PaginationParams & ContactDomainOption): Promise<Result<ContactTopics>> {
+    return this.http.request('GET', p`/contacts/${id}/topics` + qs(setAll(addPagination(new URLSearchParams(), params), params, ['domain'])));
   }
-  /** Update a contact's topic subscriptions. PATCH /contacts/:id/topics → { id } (the contact id). */
+  /**
+   * Update a contact's topic subscriptions. PATCH /contacts/:id/topics → { id } (the contact id).
+   * When `id` is an EMAIL, `domain` in the payload says which domain's contact is meant.
+   */
   updateTopics(id: string, payload: UpdateContactTopicsOptions): Promise<Result<{ id: string }>> {
-    return this.http.request('PATCH', `/contacts/${encodeURIComponent(id)}/topics`, payload);
+    return this.http.request('PATCH', `/contacts/${seg(id)}/topics`, payload);
   }
 }
 
@@ -609,15 +646,22 @@ class Polls {
   }
   /** The aggregated answer breakdown for one email. GET /polls/:emailId */
   get(emailId: string): Promise<Result<PollResult>> {
-    return this.http.request('GET', `/polls/${encodeURIComponent(emailId)}`);
+    return this.http.request('GET', `/polls/${seg(emailId)}`);
   }
 }
 
 /** Campaigns — bulk sends to an audience or segment. Calls the /campaigns endpoints. */
 class Campaigns {
   constructor(private readonly http: HttpClient) {}
-  create(payload: CreateCampaignOptions): Promise<Result<{ id: string }>> {
-    return this.http.request('POST', '/campaigns', payload);
+  /**
+   * Create a campaign (a draft, unless `send: true`). POST /campaigns
+   *
+   * Honours an `idempotencyKey`: a repeat with the same key and body gets the
+   * first answer back instead of a second campaign — and, with `send: true`, a
+   * second send to the whole audience.
+   */
+  create(payload: CreateCampaignOptions, options?: RequestOptions): Promise<Result<{ id: string }>> {
+    return this.http.request('POST', '/campaigns', payload, options);
   }
   /** Retrieve one campaign, including `statistics`, `followups` and `list_address`. */
   get(id: string): Promise<Result<Campaign>> {
@@ -643,11 +687,21 @@ class Campaigns {
     return this.http.request('PATCH', p`/campaigns/${id}`, payload);
   }
   /**
-   * Send now, or schedule with { scheduled_at }. `schedule_timezone` (IANA
-   * name) is persisted onto the campaign so daily batching evaluates
+   * Send now, or schedule with { scheduled_at } — which must be in the future
+   * (a time at or before now is a `422 validation_error`). `schedule_timezone`
+   * (IANA name) is persisted onto the campaign so daily batching evaluates
    * batch-days in that zone.
+   *
+   * `recipient_limit` sends a manual batch instead: only the next N recipients
+   * not attempted yet. Call it again once the campaign is back to `sent` for
+   * the next batch; `campaigns.batches(id)` shows what is left.
+   *
+   * No `Idempotency-Key` here. A second call on a campaign already sending is
+   * refused (`validation_error`), but a repeated `recipient_limit` call after
+   * a batch finished sends the NEXT batch — after a timeout, read
+   * `campaigns.batches(id)` before calling again.
    */
-  send(id: string, payload?: { scheduled_at?: string; schedule_timezone?: string }): Promise<Result<{ id: string }>> {
+  send(id: string, payload?: SendCampaignOptions): Promise<Result<CampaignSendResult>> {
     return this.http.request('POST', p`/campaigns/${id}/send`, payload ?? {});
   }
   /**
@@ -740,11 +794,26 @@ class Campaigns {
   /**
    * Add a follow-up to a campaign that is sending or sent (at most 5 active).
    * Write + send scope. POST /campaigns/:id/followups
+   *
+   * Honours an `idempotencyKey`: a repeat with the same key and body gets the
+   * first answer back instead of a second follow-up to the same people.
+   *
+   * This is a different kind of follow-up from the `followups` array on
+   * `campaigns.create` / `campaigns.update`: those inline ones (`mode:
+   * 'legacy'` in `campaign.followups`) use other conditions and a `delay`
+   * phrase, and are NOT addressable by `getFollowup`, `updateFollowup` or
+   * `removeFollowup` — those answer `404 not_found` for them. Change inline
+   * follow-ups with `campaigns.update(id, { followups })` while it is a draft.
    */
-  createFollowup(id: string, payload: CreateCampaignFollowupOptions): Promise<Result<CampaignFollowupWriteResult>> {
-    return this.http.request('POST', p`/campaigns/${id}/followups`, payload);
+  createFollowup(id: string, payload: CreateCampaignFollowupOptions, options?: RequestOptions): Promise<Result<CampaignFollowupWriteResult>> {
+    return this.http.request('POST', p`/campaigns/${id}/followups`, payload, options);
   }
-  /** Retrieve a follow-up with its delivery counts. GET /campaigns/:id/followups/:followupId */
+  /**
+   * Retrieve a follow-up with its delivery counts. GET /campaigns/:id/followups/:followupId
+   *
+   * Only follow-ups made by `createFollowup` (`mode` `manual` / `auto`). One
+   * created inline with the campaign (`mode: 'legacy'`) is a `404 not_found`.
+   */
   getFollowup(id: string, followupId: string): Promise<Result<CampaignFollowupDetail>> {
     return this.http.request('GET', p`/campaigns/${id}/followups/${followupId}`);
   }
@@ -752,6 +821,9 @@ class Campaigns {
    * Replace a follow-up's settings — send the full body again, plus
    * `resend_previously_sent` to re-send to recipients who already got it.
    * Write + send scope. PATCH /campaigns/:id/followups/:followupId
+   *
+   * Only follow-ups made by `createFollowup`; an inline (`mode: 'legacy'`)
+   * one is a `404 not_found`.
    */
   updateFollowup(id: string, followupId: string, payload: UpdateCampaignFollowupOptions): Promise<Result<CampaignFollowupWriteResult>> {
     return this.http.request('PATCH', p`/campaigns/${id}/followups/${followupId}`, payload);
@@ -759,6 +831,9 @@ class Campaigns {
   /**
    * Cancel a follow-up (pending deliveries stop; sent ones stay).
    * DELETE /campaigns/:id/followups/:followupId → `{ object, id, canceled: true }`.
+   *
+   * Only follow-ups made by `createFollowup`; an inline (`mode: 'legacy'`)
+   * one is a `404 not_found`.
    */
   removeFollowup(id: string, followupId: string): Promise<Result<CampaignFollowupCanceled>> {
     return this.http.request('DELETE', p`/campaigns/${id}/followups/${followupId}`);
@@ -811,6 +886,8 @@ class Segments {
    * Move one contact (`contact_id`) or all of them (`all: true`) to another
    * segment of the same audience. `preview: true` counts and checks without
    * moving. Contacts themselves are not changed. POST /segments/:id/move
+   *
+   * Waits at least 300s (the route's own budget), whatever `timeoutMs` says.
    */
   move(id: string, payload: MoveSegmentContactsOptions): Promise<Result<SegmentMoveResult>> {
     return this.http.request('POST', p`/segments/${id}/move`, payload);
@@ -833,10 +910,11 @@ class Templates {
   /**
    * List templates. Rows are the trimmed {@link TemplateListItem} (no `from`,
    * `reply_to`, `text` or `variables`). Defaults to 20 per page. `folder_id`
-   * narrows to one folder, or `'root'` for templates in no folder.
+   * narrows to one folder, or `'root'` for templates in no folder; `search`
+   * (name, alias or subject) and `status` (`draft` | `published`) filter too.
    */
   list(params?: ListTemplatesParams): Promise<Result<ListResponse<TemplateListItem>>> {
-    const q = setAll(addPagination(new URLSearchParams(), params), params, ['folder_id']);
+    const q = setAll(addPagination(new URLSearchParams(), params), params, ['folder_id', 'search', 'status']);
     return this.http.request('GET', `/templates${qs(q)}`);
   }
   /** Returns the slim ack { object: 'template', id }. */
@@ -897,7 +975,10 @@ class Automations {
   /**
    * Update an automation. Enabling one whose contacts have waited over an hour
    * fails with `409 waiting_enrollments` (`error.waiting`, `error.oldest`) —
-   * repeat with `on_waiting: 'resume'` or `'skip_waiting'`.
+   * repeat with `on_waiting: 'resume'` or `'skip_waiting'`. Enabling a
+   * scheduled automation whose pool is bigger than the runs the plan has left
+   * fails with `409 insufficient_automation_runs` (`error.contacts`,
+   * `error.runs_left`) — repeat with `allow_partial: true` to enable it anyway.
    */
   update(id: string, payload: UpdateAutomationOptions): Promise<Result<Automation>> {
     return this.http.request('PATCH', p`/automations/${id}`, payload);
@@ -949,6 +1030,8 @@ class Automations {
    * automation must be disabled; without `attach` it must also have no steps
    * yet. Consumes AI credits and is limited to 20 calls per minute per account.
    * POST /automations/:id/ai
+   *
+   * Waits at least 120s (the route's own budget), whatever `timeoutMs` says.
    */
   createWithAi(id: string, payload: AutomationAiOptions): Promise<Result<AutomationAiResult>> {
     return this.http.request('POST', p`/automations/${id}/ai`, payload);
@@ -989,8 +1072,11 @@ class Webhooks {
   }
   /**
    * Send a synchronous test delivery and return the endpoint's live result.
-   * POST /webhooks/:id/test — a FAILED delivery still returns HTTP 200, so
-   * branch on `data.ok`, not on `error`.
+   * POST /webhooks/:id/test — `data` (`ok: true`) when your endpoint took it.
+   * A FAILED delivery is an `error` named `webhook_delivery_failed` (422) that
+   * also carries `delivered: false`, `ok: false`, your endpoint's `status` and
+   * the failure `error`; a disabled endpoint is a `422 validation_error` and
+   * nothing is sent. One attempt, no retries.
    */
   test(id: string): Promise<Result<WebhookTestResult>> {
     return this.http.request('POST', p`/webhooks/${id}/test`);
@@ -1004,7 +1090,10 @@ class Webhooks {
     const q = setAll(new URLSearchParams(), params, ['limit', 'after', 'status', 'type']);
     return this.http.request('GET', p`/webhooks/${id}/events` + qs(q));
   }
-  /** One event with the payload that was sent. GET /webhooks/:id/events/:eventId */
+  /**
+   * One event with the `payload` that was posted for it — the whole body,
+   * `{ type, created_at, data }`. GET /webhooks/:id/events/:eventId
+   */
   getEvent(id: string, eventId: string): Promise<Result<WebhookEventRecord>> {
     return this.http.request('GET', p`/webhooks/${id}/events/${eventId}`);
   }
@@ -1014,8 +1103,11 @@ class Webhooks {
   }
   /**
    * Send one event again, now: same payload and message id, one attempt, no
-   * automatic retries. A disabled endpoint, one no longer listening for the
-   * type, or a test event is a `422 validation_error`. Write scope.
+   * automatic retries. `data` when the endpoint took it; a FAILED delivery is
+   * an `error` named `webhook_delivery_failed` (422) that also carries
+   * `delivered: false`, the new `attempt` and the `event`. A disabled endpoint,
+   * one no longer listening for the type, or a test event is a
+   * `422 validation_error`. Write scope.
    * POST /webhooks/:id/events/:eventId/replay
    */
   replayEvent(id: string, eventId: string): Promise<Result<WebhookEventReplay>> {
@@ -1175,10 +1267,14 @@ class Events {
   /**
    * Send a custom event that automations can trigger on. POST /events/send
    *
+   * The event is always recorded. When the plan's automation-run limit kept
+   * the contact out of an automation, the answer says `run_limit_reached:
+   * true` (it is no longer a `429`).
+   *
    * `options.idempotencyKey` is still sent as `Idempotency-Key`, but the API
-   * honours that header on `POST /emails`, `POST /emails/batch`, and received-email reply/forward — it is
-   * ignored here, so a retry ingests a SECOND event and can enroll the contact
-   * twice. De-duplicate on your side instead.
+   * honours that header only on the endpoints {@link RequestOptions.idempotencyKey}
+   * lists — it is ignored here, so a retry ingests a SECOND event and can
+   * enroll the contact twice. De-duplicate on your side instead.
    */
   send(payload: SendEventOptions, options?: RequestOptions): Promise<Result<SendEventResponse>> {
     return this.http.request('POST', '/events/send', payload, options);
@@ -1307,8 +1403,13 @@ export class SendDartPaginationError extends Error {
  *
  * `listPage` receives `{ limit, after }` (default `limit` 100). A failed page
  * throws {@link SendDartPaginationError}. Forward-only, so `before` is refused.
+ *
+ * The cursor is the last row's `id`, or its `email_id` on lists keyed that way
+ * (`mb.polls.list`). If the API says there is more but the last row offers
+ * neither, the walk throws `SendDartPaginationError` (`error.name`
+ * `pagination_error`) rather than end early and pass for a complete list.
  */
-export async function* autoPaginate<T extends { id: string }>(
+export async function* autoPaginate<T extends { id: string } | { email_id: string }>(
   listPage: (page: PaginationParams) => Promise<Result<ListResponse<T>>>,
   params: PaginationParams = {},
 ): AsyncGenerator<T, void, undefined> {
@@ -1320,8 +1421,18 @@ export async function* autoPaginate<T extends { id: string }>(
     if (res.error) throw new SendDartPaginationError(res.error);
     const rows = res.data.data;
     for (const row of rows) yield row;
-    const last = rows[rows.length - 1]?.id;
-    if (!res.data.has_more || !last || last === after) return;
+    if (!res.data.has_more) return;
+    const tail = rows[rows.length - 1] as { id?: unknown; email_id?: unknown } | undefined;
+    const cursor = tail?.id || tail?.email_id;
+    if ((typeof cursor !== 'string' && typeof cursor !== 'number') || cursor === '') {
+      throw new SendDartPaginationError({
+        statusCode: 0,
+        name: 'pagination_error',
+        message: 'autoPaginate: the list reports has_more but its last row has no `id` or `email_id` to page from.',
+      });
+    }
+    const last = String(cursor);
+    if (last === after) return;
     after = last;
   }
 }

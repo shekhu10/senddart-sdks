@@ -269,22 +269,25 @@ class Webhooks:
         """Send a synchronous test delivery and return the endpoint's live
         result. POST /webhooks/:id/test
 
-        A FAILED delivery is still HTTP 200, so this does NOT raise when your
-        endpoint rejects the test. The outcome is the ``ok`` key::
+        Returns when your endpoint accepted the test::
 
             {"object": "webhook_test", "id": "<id>",
-             "ok": True,  "status": 200}                 # endpoint accepted it
-            {"object": "webhook_test", "id": "<id>",
-             "ok": False, "error": "lookup_failed"}      # it did not
+             "ok": True, "delivered": True, "status": 200}
 
-            result = senddart.Webhooks.test(webhook_id)
-            if not result["ok"]:
-                print("test delivery failed:", result.get("error"))
+        A FAILED delivery raises :class:`senddart.SendDartError` (422,
+        ``name`` ``webhook_delivery_failed``) whose ``body`` carries the same
+        fields with ``"ok": False``, ``"delivered": False``, your endpoint's
+        ``status`` when it responded at all and ``error`` saying why (e.g.
+        ``"lookup_failed"``)::
 
-        ``status`` is your endpoint's HTTP status when it responded at all;
-        ``error`` says why the delivery failed (e.g. ``"lookup_failed"``,
-        ``"webhook missing or disabled"``). It is a single attempt — no
-        retries are scheduled.
+            try:
+                senddart.Webhooks.test(webhook_id)
+            except senddart.SendDartError as e:
+                if e.name == "webhook_delivery_failed":
+                    print("test delivery failed:", e.body.get("error"))
+
+        Testing a disabled endpoint raises ``validation_error`` (422) and sends
+        nothing. It is a single attempt — no retries are scheduled.
         """
         return http_client.request("POST", f"/webhooks/{_e(webhook_id)}/test")
 
@@ -306,8 +309,9 @@ class Webhooks:
 
     @classmethod
     def get_event(cls, webhook_id, event_id):
-        """One event, with the ``payload`` that was sent.
-        GET /webhooks/:id/events/:event_id"""
+        """One event, with the ``payload`` that was posted for it — the whole
+        body, ``{"type", "created_at", "data"}`` (the event's own fields are
+        under ``data``). GET /webhooks/:id/events/:event_id"""
         return http_client.request(
             "GET", f"/webhooks/{_e(webhook_id)}/events/{_e(event_id)}"
         )
@@ -326,9 +330,12 @@ class Webhooks:
     def replay_event(cls, webhook_id, event_id):
         """Send one event again now (same payload and message id, one
         attempt, no automatic retries). Needs write access. Returns
-        ``{"object": "webhook_event_replay", "id", "attempt", "event"}``; a
-        disabled endpoint, one no longer listening for the type, or a test
-        event is a 422 ``validation_error``.
+        ``{"object": "webhook_event_replay", "id", "delivered": True,
+        "attempt", "event"}`` when the endpoint took it. A FAILED delivery
+        raises :class:`senddart.SendDartError` (422, ``name``
+        ``webhook_delivery_failed``) whose ``body`` carries the same fields
+        with ``"delivered": False``. A disabled endpoint, one no longer
+        listening for the type, or a test event is a 422 ``validation_error``.
         POST /webhooks/:id/events/:event_id/replay"""
         return http_client.request(
             "POST", f"/webhooks/{_e(webhook_id)}/events/{_e(event_id)}/replay"

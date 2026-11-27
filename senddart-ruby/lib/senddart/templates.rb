@@ -15,9 +15,13 @@ module SendDart
       end
 
       # GET /templates — paging plus folder_id: (a folder id, or "root" for
-      # templates in no folder). Rows carry "folder_id".
+      # templates in no folder), search: (matches name, alias or subject; the
+      # server keeps the first 200 characters) and status: ("draft" |
+      # "published"; anything else is a 422 validation_error). The filters
+      # combine; one left out is not sent. Rows carry "folder_id".
       def list(params = {})
-        Client.request(:get, "/templates", query: Client.pagination(params).merge(Client.filters(params, :folder_id)))
+        Client.request(:get, "/templates",
+                       query: Client.pagination(params).merge(Client.filters(params, :folder_id, :search, :status)))
       end
 
       # PATCH /templates/:id

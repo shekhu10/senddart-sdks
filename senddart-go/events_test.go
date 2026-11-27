@@ -79,3 +79,15 @@ func TestEventsUpdateClearsSchema(t *testing.T) {
 		t.Fatalf("Update: %v", err)
 	}
 }
+
+// When the plan's run limit kept the contact out of an automation the event
+// is still recorded, and the answer says so instead of a 429.
+func TestEventsSendReportsRunLimitReached(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"object":"event","id":"evt_1","event":"signup","contact_id":"con_1","enrolled":0,"run_limit_reached":true}`))
+	})
+	res, err := client.Events.Send(&SendEventRequest{Event: "signup", Email: "jane@example.com", Domain: "example.com"})
+	if err != nil || !res.RunLimitReached || res.Enrolled != 0 {
+		t.Fatalf("Send = %+v, %v", res, err)
+	}
+}

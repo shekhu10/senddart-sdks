@@ -18,6 +18,7 @@ public final class AllTests {
         HeadersPaginationTest.run();
         Phase2ApiTest.run();
         InboxesTest.run();
+        SdkFixesTest.run();
         Check.finish();
     }
 }

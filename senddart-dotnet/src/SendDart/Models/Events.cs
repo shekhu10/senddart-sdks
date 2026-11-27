@@ -63,6 +63,14 @@ public class EventSendResponse
     /// <summary>Number of automations the event enrolled the contact into.</summary>
     [JsonPropertyName("enrolled")]
     public int? Enrolled { get; set; }
+
+    /// <summary>
+    /// True when the plan's automation-run limit kept the contact out of at
+    /// least one NEW enrolment. The event is still recorded (and wakes runs
+    /// already waiting for it); this used to be a 429. Null from an older server.
+    /// </summary>
+    [JsonPropertyName("run_limit_reached")]
+    public bool? RunLimitReached { get; set; }
 }
 
 /// <summary>Payload for creating a custom-event definition (POST /events).</summary>

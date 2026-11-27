@@ -14,6 +14,12 @@ use SendDart\Client;
  *   create/list; on get/update/remove it disambiguates an EMAIL id across pools).
  * - Pass 'audienceId' instead to target a specific audience via the nested
  *   `/audiences/:id/contacts` API.
+ *
+ * The keys the SDK reads itself are accepted in either spelling —
+ * 'audienceId' / 'audience_id', 'on_conflict' / 'onConflict',
+ * 'create_properties' / 'createProperties', 'segment_id' / 'segmentId',
+ * 'storage_key' / 'storageKey', 'file_name' / 'fileName' — so a mis-cased one
+ * is never forwarded as a stray field or dropped.
  */
 class Contacts extends Resource
 {
@@ -27,8 +33,8 @@ class Contacts extends Resource
      */
     public function create(array $params): array
     {
-        $audienceId = $params['audienceId'] ?? null;
-        unset($params['audienceId']);
+        $audienceId = Client::opt($params, 'audienceId');
+        unset($params['audienceId'], $params['audience_id']);
         if ($audienceId !== null) {
             // The nested audience route derives its pool from the path; only
             // the flat route takes `domain` in the body.
@@ -48,10 +54,11 @@ class Contacts extends Resource
     public function get(array $params): array
     {
         $id = Client::e((string) ($params['id'] ?? ''));
-        if (!empty($params['audienceId'])) {
+        $audienceId = Client::opt($params, 'audienceId');
+        if (!empty($audienceId)) {
             return $this->client->request(
                 'GET',
-                '/audiences/' . Client::e((string) $params['audienceId']) . '/contacts/' . $id
+                '/audiences/' . Client::e((string) $audienceId) . '/contacts/' . $id
             );
         }
         $qs = isset($params['domain']) ? '?domain=' . rawurlencode((string) $params['domain']) : '';
@@ -67,14 +74,15 @@ class Contacts extends Resource
      */
     public function list(array $params = []): array
     {
-        $audienceId = $params['audienceId'] ?? null;
+        $audienceId = Client::opt($params, 'audienceId');
         $query = [];
         if ($audienceId === null && isset($params['domain'])) {
             $query['domain'] = $params['domain'];
         }
         foreach (['limit', 'after', 'before', 'segment_id'] as $key) {
-            if (isset($params[$key])) {
-                $query[$key] = $params[$key];
+            $value = Client::opt($params, $key);
+            if ($value !== null) {
+                $query[$key] = $value;
             }
         }
         $base = $audienceId !== null
@@ -99,14 +107,17 @@ class Contacts extends Resource
      */
     public function batch(array $params): array
     {
-        $qs = isset($params['on_conflict'])
-            ? '?on_conflict=' . rawurlencode((string) $params['on_conflict'])
-            : '';
-        $body = ['contacts' => $params['contacts'] ?? []];
-        if (!empty($params['audienceId'])) {
+        $onConflict = Client::opt($params, 'on_conflict');
+        $qs = $onConflict !== null ? '?on_conflict=' . rawurlencode((string) $onConflict) : '';
+        // array_values(): a list that went through array_filter() or unset()
+        // has gaps in its keys and would otherwise be encoded as a JSON object.
+        $contacts = $params['contacts'] ?? [];
+        $body = ['contacts' => is_array($contacts) ? array_values($contacts) : $contacts];
+        $audienceId = Client::opt($params, 'audienceId');
+        if (!empty($audienceId)) {
             return $this->client->request(
                 'POST',
-                '/audiences/' . Client::e((string) $params['audienceId']) . '/contacts/batch' . $qs,
+                '/audiences/' . Client::e((string) $audienceId) . '/contacts/batch' . $qs,
                 $body
             );
         }
@@ -142,24 +153,36 @@ class Contacts extends Resource
      *                      'first_name' | 'last_name' | 'unsubscribed' |
      *                      'ignore' | '<property key>'] (one column must be
      *                      email; a field once)]
+     *
+     * @return array ['object' => 'contact_import', 'imported', 'updated',
+     *               'skipped', 'total', 'invalid_rows', 'limit_skipped',
+     *               'system_skipped', 'ignored_columns', 'bad_rows',
+     *               'duplicate_rows', 'source_file', 'contact_limit', …].
+     *               'bad_rows' lists the first skipped rows as
+     *               [['row' => line number, 'reason' => …], …];
+     *               'duplicate_rows' counts rows that repeated an email from
+     *               an earlier row of the file.
      */
     public function import(array $params): array
     {
         $query = [];
-        if (isset($params['on_conflict'])) {
-            $query['on_conflict'] = $params['on_conflict'];
+        $onConflict = Client::opt($params, 'on_conflict');
+        if ($onConflict !== null) {
+            $query['on_conflict'] = $onConflict;
         }
-        if (($params['create_properties'] ?? null) === false) {
+        if (Client::opt($params, 'create_properties') === false) {
             $query['create_properties'] = 'false';
         }
-        if (isset($params['segment_id'])) {
-            $query['segment_id'] = $params['segment_id'];
+        $segmentId = Client::opt($params, 'segment_id');
+        if ($segmentId !== null) {
+            $query['segment_id'] = $segmentId;
         }
 
         $body = [];
         foreach (['csv', 'storage_key', 'file_name', 'mapping'] as $key) {
-            if (isset($params[$key])) {
-                $body[$key] = $params[$key];
+            $value = Client::opt($params, $key);
+            if ($value !== null) {
+                $body[$key] = $value;
             }
         }
         if ($body === []) {
@@ -168,8 +191,8 @@ class Contacts extends Resource
 
         return $this->client->request(
             'POST',
-            '/audiences/' . Client::e((string) $params['audienceId']) . '/contacts/import' . $this->client->query($query),
-            $body
+            '/audiences/' . Client::e((string) Client::opt($params, 'audienceId')) . '/contacts/import' . $this->client->query($query),
+            self::emptyAsObject($body, 'mapping')
         );
     }
 
@@ -189,13 +212,14 @@ class Contacts extends Resource
     {
         $body = [];
         foreach (['filename', 'size'] as $key) {
-            if (isset($params[$key])) {
-                $body[$key] = $params[$key];
+            $value = Client::opt($params, $key);
+            if ($value !== null) {
+                $body[$key] = $value;
             }
         }
         return $this->client->request(
             'POST',
-            '/audiences/' . Client::e((string) $params['audienceId']) . '/contacts/import/upload',
+            '/audiences/' . Client::e((string) Client::opt($params, 'audienceId')) . '/contacts/import/upload',
             $body
         );
     }
@@ -223,14 +247,15 @@ class Contacts extends Resource
     {
         $body = [];
         foreach (['storage_key', 'mapping'] as $key) {
-            if (isset($params[$key])) {
-                $body[$key] = $params[$key];
+            $value = Client::opt($params, $key);
+            if ($value !== null) {
+                $body[$key] = $value;
             }
         }
         return $this->client->request(
             'POST',
-            '/audiences/' . Client::e((string) $params['audienceId']) . '/contacts/import/preview',
-            $body
+            '/audiences/' . Client::e((string) Client::opt($params, 'audienceId')) . '/contacts/import/preview',
+            self::emptyAsObject($body, 'mapping')
         );
     }
 
@@ -246,8 +271,8 @@ class Contacts extends Resource
     public function update(array $params): array
     {
         $id = (string) ($params['id'] ?? '');
-        $audienceId = $params['audienceId'] ?? null;
-        unset($params['id'], $params['audienceId']);
+        $audienceId = Client::opt($params, 'audienceId');
+        unset($params['id'], $params['audienceId'], $params['audience_id']);
         if ($audienceId !== null) {
             // The nested audience route derives its pool from the path; the
             // flat route takes an optional `domain` in the body.
@@ -270,38 +295,51 @@ class Contacts extends Resource
     public function remove(array $params): array
     {
         $id = Client::e((string) ($params['id'] ?? ''));
-        if (!empty($params['audienceId'])) {
+        $audienceId = Client::opt($params, 'audienceId');
+        if (!empty($audienceId)) {
             return $this->client->request(
                 'DELETE',
-                '/audiences/' . Client::e((string) $params['audienceId']) . '/contacts/' . $id
+                '/audiences/' . Client::e((string) $audienceId) . '/contacts/' . $id
             );
         }
         $qs = isset($params['domain']) ? '?domain=' . rawurlencode((string) $params['domain']) : '';
         return $this->client->request('DELETE', '/contacts/' . $id . $qs);
     }
 
-    /** Add a contact to a segment. POST /contacts/:id/segments/:segmentId */
-    public function addToSegment(string $id, string $segmentId): array
+    /**
+     * Add a contact to a segment. POST /contacts/:id/segments/:segmentId
+     *
+     * The segment and topic calls take a contact id or an EMAIL. The same
+     * address can be a contact on several domains, so with an email pass
+     * ['domain' => 'yourdomain.com'] to say which pool's contact is meant.
+     *
+     * @param array $params Optional 'domain'.
+     */
+    public function addToSegment(string $id, string $segmentId, array $params = []): array
     {
         return $this->client->request(
             'POST',
-            '/contacts/' . Client::e($id) . '/segments/' . Client::e($segmentId)
+            '/contacts/' . Client::e($id) . '/segments/' . Client::e($segmentId) . $this->listQuery($params, ['domain'])
         );
     }
 
-    /** Remove a contact from a segment. DELETE /contacts/:id/segments/:segmentId */
-    public function removeFromSegment(string $id, string $segmentId): array
+    /**
+     * Remove a contact from a segment ('domain' as on {@see addToSegment()}).
+     * DELETE /contacts/:id/segments/:segmentId
+     */
+    public function removeFromSegment(string $id, string $segmentId, array $params = []): array
     {
         return $this->client->request(
             'DELETE',
-            '/contacts/' . Client::e($id) . '/segments/' . Client::e($segmentId)
+            '/contacts/' . Client::e($id) . '/segments/' . Client::e($segmentId) . $this->listQuery($params, ['domain'])
         );
     }
 
     /**
      * List the segments a contact belongs to. GET /contacts/:id/segments
      *
-     * @param array $params Optional cursor pagination (limit, after, before).
+     * @param array $params Optional cursor pagination (limit, after, before)
+     *                      and 'domain' (when $id is an EMAIL).
      *                      With no params the list comes back in ONE page
      *                      instead of a 20-row one, still capped at 1000 rows
      *                      with 'has_more' reporting the truncation.
@@ -310,14 +348,15 @@ class Contacts extends Resource
     {
         return $this->client->request(
             'GET',
-            '/contacts/' . Client::e($id) . '/segments' . $this->paginationQuery($params)
+            '/contacts/' . Client::e($id) . '/segments' . $this->paginationQuery($params, ['domain'])
         );
     }
 
     /**
      * Get a contact's topic subscriptions. GET /contacts/:id/topics
      *
-     * @param array $params Optional cursor pagination (limit, after, before).
+     * @param array $params Optional cursor pagination (limit, after, before)
+     *                      and 'domain' (when $id is an EMAIL).
      *                      With no params the list comes back in ONE page
      *                      instead of a 20-row one, still capped at 1000 rows
      *                      with 'has_more' reporting the truncation.
@@ -326,14 +365,15 @@ class Contacts extends Resource
     {
         return $this->client->request(
             'GET',
-            '/contacts/' . Client::e($id) . '/topics' . $this->paginationQuery($params)
+            '/contacts/' . Client::e($id) . '/topics' . $this->paginationQuery($params, ['domain'])
         );
     }
 
     /**
      * Update a contact's topic subscriptions. PATCH /contacts/:id/topics
      *
-     * @param array $payload ['topics' => [['id' => …, 'subscription' => 'opt_in'|'opt_out'], …]]
+     * @param array $payload ['topics' => [['id' => …, 'subscription' => 'opt_in'|'opt_out'], …],
+     *                       'domain' => … (optional; name the domain when $id is an EMAIL)]
      */
     public function updateTopics(string $id, array $payload): array
     {

@@ -56,6 +56,7 @@ Some errors are a superset of `{ statusCode, name, message }`. `ApiError` models
 | `limit` | `plan_limit_reached`, `daily_quota_exceeded`, `monthly_quota_exceeded`, `contact_limit_reached`, `ai_credits_exceeded`, `automation_quota_exceeded` | WHICH allowance ran out (`kind`), `used` / `limit` / `remaining`, the rolling `period`, the current `plan`, the cheapest `next_plan` that would fit (`None` when only Enterprise does), and prepaid `credits` for the email-quota kinds |
 | `reputation` | `reputation_paused`, `reputation_limit_exceeded`, `sending_service_unavailable` | whether it is `retryable`, the `scope` (`tenant` / `domain` / `platform`), hourly and daily counters, and `retry_at` |
 | `sent` / `sent_count` | any `POST /emails/batch` that failed part way through, with or without an `Idempotency-Key` | the emails that DID go out, so a retry does not send them twice. The key changes only the status — a keyless partial is downgraded to `422` so nothing auto-retries it. `sent_count` falls back to `sent.len()` when the server omits it |
+| `failed_index()` / `errors()` | a `POST /emails/batch` that failed part way through (`errors()` also on the `422` when no email could be sent) | the request position of the email that stopped the batch, and the emails left out because they could not be mailed (`index`, `name`, `message`). A batch that succeeds with some left out answers `200` with those in `SendEmailBatchResponse::errors` |
 | `waiting()` / `oldest()` | `409 waiting_enrollments` from `automations.update` when enabling an automation whose contacts waited more than an hour | how many contacts are waiting and since when. Not retryable as-is — repeat the update with `.with_on_waiting(OnWaiting::Resume)` or `OnWaiting::SkipWaiting` |
 | `headers` / `rate_limit()` | every API error | the response headers (lower-cased names; `api.header(name)` is case-insensitive) and the parsed `RateLimit-*` / `Retry-After` values — see [Rate limits](#rate-limits) |
 
@@ -109,13 +110,39 @@ Other caps worth knowing when you build a payload: `to` takes 1–50 recipients 
 // Override the API host (proxy, staging, tests):
 let senddart = SendDart::with_base_url("mb_xxxxxxxxx", "https://www.senddart.com/api");
 
-// Bring your own reqwest client (timeouts, proxies, pools):
+// Change the per-request timeout (default 30 s; `no_timeout()` removes it):
+let senddart = SendDart::builder("mb_xxxxxxxxx")
+    .timeout(std::time::Duration::from_secs(60))
+    .max_retries(2) // 429/503 retries; the default, 0 turns them off
+    .build();
+
+// Bring your own reqwest client (proxies, pools, TLS). Keep redirects off
+// and give it no timeout, or one of at least 300 s — see below:
 let client = reqwest::Client::builder()
-    .timeout(std::time::Duration::from_secs(30))
+    .redirect(reqwest::redirect::Policy::none())
     .build()
     .unwrap();
 let senddart = SendDart::with_client("mb_xxxxxxxxx", senddart::DEFAULT_BASE_URL, client);
 ```
+
+**Timeouts.** `SendDart::builder(key).timeout(..)` is the setting to change. A
+few routes legitimately run longer than 30 s, so a request to one of them is
+given **max(timeout, floor)** however low the timeout is set — giving up early
+would leave you unable to tell whether the work took effect:
+
+| Route | Method | Floor |
+|-------|--------|-------|
+| `POST /emails/batch` | `batch.send_emails`, `batch.send`, `emails.batch` | 120 s |
+| `POST /contacts/batch`, `POST /audiences/:id/contacts/batch` | `contacts.batch`, `contacts.batch_in_domain` | 120 s |
+| `POST /audiences/:id/contacts/import`, `.../import/preview` | `contacts.import`, `contacts.import_from_storage_key`, `contacts.preview_import` | 300 s |
+| `POST /audiences/:id/contacts/import-sheet` | `audiences.import_sheet` | 120 s |
+| `POST /automations/:id/ai` | `automations.create_with_ai` | 120 s |
+| `POST /segments/:id/move` | `segments.move_contacts` | 300 s |
+
+With no timeout at all, those routes stay unbounded too. A client you supply
+(`with_client` / `builder(..).client(..)`) keeps its own timeout as it is: the
+crate cannot read it, so it cannot raise it to a floor, and it does not add the
+no-redirect policy either.
 
 ## Domain-first parameters
 
@@ -199,7 +226,8 @@ let batch = senddart.batch.send_emails(vec![
 if batch.queued { /* not transmitted yet — poll emails.get(id) */ }
 
 // Domains (incl. claiming a domain verified elsewhere)
-senddart.domains.create(CreateDomainOptions::new("example.com")).await?;
+senddart.domains.create(CreateDomainOptions::new("example.com").with_custom_tracking(true)).await?;
+senddart.domains.update(id, UpdateDomainOptions::new().with_custom_return_path("mail")).await?;
 senddart.domains.verify(id).await?;
 senddart.domains.claim(ClaimDomainOptions::new("example.com")).await?;
 senddart.domains.verify_claim(id).await?;
@@ -210,36 +238,36 @@ let csv: Vec<u8> = senddart.domains.records_csv(id).await?; // add these at your
 // 410 dns_setup_disabled. They will be removed in 2.0.
 
 // Contacts are DOMAIN-FIRST
-senddart.comntacts.create(
+senddart.contacts.create(
     CreateContactOptions::new("user@example.com")
         .with_domain("example.com")
         .with_first_name("Ada"),
 ).await?;
-senddart.comntacts.list(ListContactsParams::for_domain("example.com")).await?;
-senddart.comntacts.get(ContactLookup::new(contact_id)).await?;              // by id (exact) …
-senddart.comntacts.get(ContactLookup::new("user@example.com").with_domain("example.com")).await?; // … or by email + domain
-senddart.comntacts.update(UpdateContactOptions::new(contact_id).with_unsubscribed(true)).await?;
-senddart.comntacts.remove(ContactLookup::new(contact_id)).await?;
-senddart.comntacts.add_to_segment(contact_id, segment_id).await?;
-senddart.comntacts.list_segments(contact_id, None).await?;
-senddart.comntacts.batch(audience_id, contacts, Some(OnConflict::Skip)).await?;
+senddart.contacts.list(ListContactsParams::for_domain("example.com")).await?;
+senddart.contacts.get(ContactLookup::new(contact_id)).await?;              // by id (exact) …
+senddart.contacts.get(ContactLookup::new("user@example.com").with_domain("example.com")).await?; // … or by email + domain
+senddart.contacts.update(UpdateContactOptions::new(contact_id).with_unsubscribed(true)).await?;
+senddart.contacts.remove(ContactLookup::new(contact_id)).await?;
+senddart.contacts.add_to_segment(contact_id, segment_id).await?;
+senddart.contacts.list_segments(contact_id, None).await?;
+senddart.contacts.batch(audience_id, contacts, Some(OnConflict::Skip)).await?;
 // Domain-first: import straight into a domain's pool, no audience id needed.
-senddart.comntacts.batch_in_domain("yourdomain.com", contacts, None).await?;
-senddart.comntacts.import(audience_id, csv_text, ImportCsvOptions::new()).await?; // inline: ≤5 MB / 10k rows
+senddart.contacts.batch_in_domain("yourdomain.com", contacts, None).await?;
+senddart.contacts.import(audience_id, csv_text, ImportCsvOptions::new()).await?; // inline: ≤5 MB / 10k rows; result: bad_rows (first 20, with reasons), duplicate_rows
 // Bigger files: presign a direct upload, PUT the bytes yourself, then import by key.
-let slot = senddart.comntacts.create_import_upload(audience_id, "contacts.csv", size).await?;
-let preview = senddart.comntacts.preview_import(audience_id, &slot.storage_key).await?; // writes nothing
+let slot = senddart.contacts.create_import_upload(audience_id, "contacts.csv", size).await?;
+let preview = senddart.contacts.preview_import(audience_id, &slot.storage_key).await?; // writes nothing
 println!("{} new, {} existing, {} invalid", preview.new_contacts, preview.existing_contacts, preview.invalid_rows);
-senddart.comntacts.import_from_storage_key(audience_id, &slot.storage_key, ImportCsvOptions::new()).await?;
+senddart.contacts.import_from_storage_key(audience_id, &slot.storage_key, ImportCsvOptions::new()).await?;
 // Map columns yourself (one must be "email"); the preview echoes header_row,
 // header_is_data and the mapping it used.
 let mapping = HashMap::from([("E-mail".to_string(), "email".to_string())]);
-senddart.comntacts.preview_import_with_mapping(audience_id, &slot.storage_key, mapping).await?;
-senddart.comntacts.import_from_storage_key(audience_id, &slot.storage_key,
+senddart.contacts.preview_import_with_mapping(audience_id, &slot.storage_key, mapping).await?;
+senddart.contacts.import_from_storage_key(audience_id, &slot.storage_key,
     ImportCsvOptions::new().with_mapping("E-mail", "email")).await?;
 
 // Contact properties (custom fields / merge tags)
-senddart.comntact_properties.create(
+senddart.contact_properties.create(
     CreateContactPropertyOptions::new("plan", ContactPropertyType::String),
 ).await?;
 
@@ -250,6 +278,13 @@ senddart.campaigns.create(
         .with_segment_id(segment_id),
 ).await?;
 senddart.campaigns.send(id, Some("2026-08-01T09:00:00Z")).await?;
+// A manual batch: only the next 500 recipients not sent to yet. Repeat for the
+// next batch; `batches(id)` says how many remain (read it after a timeout
+// before calling again). `send_detailed` returns the whole answer.
+let sent = senddart.campaigns.send_detailed(id, SendCampaignOptions::new().with_recipient_limit(500)).await?;
+println!("{:?} {:?} {:?}", sent.status, sent.batch_id, sent.selected_count);
+// Create (or create-and-send) safely under retries:
+senddart.campaigns.create_with_idempotency_key(options, "launch-2026-12").await?;
 senddart.campaigns.stats(id).await?;
 senddart.campaigns.engagement(id).await?; // who opened / clicked / replied (≤500 each)
 senddart.campaigns.update(id, UpdateCampaignOptions::new().with_name("Q4 launch")).await?; // a rename works in any status
@@ -277,6 +312,11 @@ senddart.campaigns.update_followup(                          // send the FULL fo
     .with_resend_previously_sent(false),
 ).await?;
 senddart.campaigns.remove_followup(id, &followup.id).await?; // cancels it (`canceled: true`)
+// These address follow-ups made with create_followup only (`mode` "manual" or
+// "auto"). One created inline (CreateCampaignOptions::with_followup) is listed
+// in `campaign.followups` with `mode` "legacy" and answers 404 here — replace
+// the list with UpdateCampaignOptions::with_followups.
+// create_followup_with_idempotency_key(id, options, key) makes it retry-safe.
 senddart.campaigns.recipients(id, Some(ListCampaignRecipientsParams::new().with_type("opened"))).await?;
 senddart.campaigns.clicked_links(id).await?;                // links by click total (or clicked_links_with_limit)
 
@@ -301,6 +341,7 @@ senddart.templates.create(CreateTemplateOptions::new("Welcome").with_subject("Hi
 senddart.templates.duplicate(id, None).await?;
 senddart.templates.publish(id).await?;
 senddart.templates.list_filtered(Some(ListTemplatesParams::new().with_folder_id(TEMPLATE_FOLDER_ROOT))).await?;
+senddart.templates.list_filtered(Some(ListTemplatesParams::new().with_search("receipt").with_status("published"))).await?; // name, alias or subject; draft | published
 senddart.emails.send(
     SendEmailOptions::new(from, to, subject)          // an explicit from/subject wins
         .with_template_id(template_id)
@@ -338,7 +379,7 @@ senddart.usage.get().await?;
 let account = senddart.account.get().await?;
 
 // Polls (read-only in-email poll results)
-senddart.polls.list(None).await?;
+senddart.polls.list(None).await?; // rows have no `id`: page with with_after(last.email_id)
 senddart.polls.get(email_id).await?;
 
 // Logs
@@ -388,7 +429,9 @@ senddart.inboxes.threads.forward(&inbox.id, &th.id, &last.id,
 
 let draft = senddart.inboxes.drafts.create(&inbox.id, CreateInboxDraftOptions::new()
     .with_to(["jane@example.com"]).with_subject("Following up").with_html("<p>Hi Jane</p>")).await?;
-senddart.inboxes.drafts.send(&inbox.id, &draft.id).await?; // { id, inbox_id, thread_id }
+senddart.inboxes.drafts.send(&inbox.id, &draft.id).await?; // { id, inbox_id, thread_id, suppressed, skipped_attachments }
+// Bring in mail sent to the address before the inbox existed; repeat while `more`.
+while senddart.inboxes.import(&inbox.id).await?.more {}
 
 senddart.inboxes.agent.update(&inbox.id, UpdateInboxAgentOptions::new()
     .with_instructions("Answer billing questions politely.")
@@ -411,10 +454,13 @@ let topic = senddart.topics.create(
 senddart.topics.list(ListTopicsParams::new("example.com").with_limit(50)).await?;
 
 // Subscribe/unsubscribe a contact per-topic
-senddart.comntacts.update_topics(
+senddart.contacts.update_topics(
     contact_id,
     UpdateContactTopicsOptions::new().with_topic(&topic.id, SubscriptionState::OptIn),
 ).await?;
+// A contact addressed by email that exists on several domains: say which one —
+// `.with_domain(..)` here, and add_to_segment_in_domain /
+// remove_from_segment_in_domain / list_segments_in_domain / get_topics_in_domain.
 ```
 
 ### Automations & Events
@@ -446,6 +492,8 @@ senddart.events.send(
         .with_email("user@example.com")
         .with_payload_entry("plan", "pro"),
 ).await?;
+// The plan's run limit no longer refuses the event (no 429): it is recorded,
+// and `run_limit_reached` says it kept the contact out of an automation.
 
 // Inspect execution
 let runs = senddart.automations.runs_filtered(
@@ -478,6 +526,8 @@ if let Err(err) = senddart.automations.update(&automation.id, enable.clone()).aw
 }
 ```
 
+Enabling a scheduled automation whose contacts outnumber the automation runs your plan has left answers `409 insufficient_automation_runs` (its `body` has `contacts` and `runs_left`) and changes nothing. Upgrade, or repeat the update with `.with_allow_partial(true)` to enrol only the first of them.
+
 Structural edits — `domain`, `trigger`, `trigger_config`, `connections`, and any step add/edit/delete — require the automation to be **disabled** first; the API answers `422 validation_error` otherwise.
 
 ### Webhooks
@@ -491,14 +541,14 @@ let hook = senddart.webhooks.create(CreateWebhookOptions::new(
 
 senddart.webhooks.list(None).await?;
 senddart.webhooks.rotate(&hook.id).await?; // new secret, revealed once
-senddart.webhooks.test(&hook.id).await?;   // 200 even on failure — check `ok`
+senddart.webhooks.test(&hook.id).await?;   // a failed delivery is Err: 422 webhook_delivery_failed
 
 // What the endpoint was sent, and sending one again
 let events = senddart.webhooks.list_events(&hook.id,
     Some(ListWebhookEventsParams::new().with_status("failed"))).await?;
-let ev = senddart.webhooks.get_event(&hook.id, &events.data[0].id).await?; // with `payload`
+let ev = senddart.webhooks.get_event(&hook.id, &events.data[0].id).await?; // `payload`: the posted { type, created_at, data }
 senddart.webhooks.list_event_attempts(&hook.id, &ev.id).await?;
-senddart.webhooks.replay_event(&hook.id, &ev.id).await?; // one attempt now, same payload and id
+senddart.webhooks.replay_event(&hook.id, &ev.id).await?; // one attempt now, same payload and id; not taken ⇒ Err webhook_delivery_failed
 ```
 
 The endpoint must be `https://` and must not resolve to a private address. Event names are
@@ -549,13 +599,15 @@ senddart.emails.send_with_idempotency_key(email, "order-123").await?;
 senddart.batch.send_emails_with_idempotency_key(emails, "batch-42").await?;
 ```
 
-`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends and inbox sends (`inboxes.threads.reply_with_idempotency_key` / `forward_with_idempotency_key`, `inboxes.drafts.send_with_idempotency_key`) implement it. Every other endpoint — including `events.send` — ignores the header, so a retry there creates a second resource; de-duplicate on your side instead. `events.send_with_idempotency_key` still exists and still sends the header, but is deprecated for exactly that reason.
+`POST /emails`, `POST /emails/batch`, received-email reply/forward, campaign test sends, inbox sends (`inboxes.threads.reply_with_idempotency_key` / `forward_with_idempotency_key`, `inboxes.drafts.send_with_idempotency_key`), campaign create (`campaigns.create_with_idempotency_key`) and campaign follow-up create (`campaigns.create_followup_with_idempotency_key`) implement it. Every other endpoint — including `events.send` — ignores the header, so a retry there creates a second resource; de-duplicate on your side instead. `events.send_with_idempotency_key` still exists and still sends the header, but is deprecated for exactly that reason.
 
 Reusing a key with a different payload is `409 invalid_idempotent_request`; reusing it while the first request is still in flight is `409 concurrent_idempotent_requests`; reusing it after the first request finished replays the stored status and body.
 
 ### Rate limits
 
 Only the `/emails` **send** surface is rate-limited: 30 requests / 60s per client IP. Reads (`GET /emails`, `GET /emails/:id`, the whole `emails.receiving` subtree and attachment listings) are NOT subject to that cap, so paging a large list no longer risks a 429. Capped responses carry `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` on success as well as on a 429, which is the supported way to pace yourself. The client already retries `429` and `503` automatically (honoring `Retry-After`, up to `DEFAULT_MAX_RETRIES` times) — tune it with `SendDart::builder(key).max_retries(n)`.
+
+Not every `429` is worth waiting for. Only a throttle is retried: `rate_limit_exceeded`, and `reputation_limit_exceeded` when the error's `reputation.retryable` is true. The quota errors — `daily_quota_exceeded`, `monthly_quota_exceeded`, `contact_limit_reached`, `automation_quota_exceeded`, `ai_credits_exceeded`, `max_active_keys` — stay refused until the plan, the period or the account changes, so they are returned at once (read `api.limit`). And when `Retry-After` asks for more than 30 s, the client neither sleeps through it nor cuts it short: the error comes straight back and `api.rate_limit().retry_after` holds the full wait.
 
 Return types stay exactly as they were, so response headers are reached two ways:
 
@@ -573,7 +625,7 @@ if let Some(meta) = senddart.last_response() {
 }
 ```
 
-`reset` is seconds until the window resets; `retry_after` is the `Retry-After` wait, not capped (the client's own retry wait is capped at 30s).
+`reset` is seconds until the window resets; `retry_after` is the `Retry-After` wait, not capped (the client itself only waits out a `Retry-After` of up to 30s).
 
 ## Requirements
 
@@ -603,13 +655,20 @@ let health = senddart.domains.tracking_health(domain_id).await?;
 
 Automatic retries consider only 429/503. They stop on an original email `id`,
 positive `sent_count`, nonempty `sent` or `reserved`, or `batch_incomplete`.
-An ordinary rate limit can retry; a generic 503 can retry a read or a send with
-the same supported key. Other writes retry only documented pre-processing
-rejections (`service_unavailable`, `sending_service_unavailable`,
-`sending_configuration_unavailable`, `contacts_busy`, `contacts_timeout`).
-No network/body-read failure, 409, 422, or other 5xx is retried automatically.
-The default transport refuses redirects; a custom transport/client must enforce
-its own policy.
+An ordinary rate limit (`rate_limit_exceeded`, or a retryable
+`reputation_limit_exceeded`) can retry; a quota 429 never does. A generic 503
+can retry a read or a send with the same supported key. Other writes retry only
+documented pre-processing rejections (`service_unavailable`,
+`sending_service_unavailable`, `sending_configuration_unavailable`,
+`contacts_busy`, `contacts_timeout`). No network/body-read failure, 409, 422,
+or other 5xx is retried automatically, and nothing is retried when
+`Retry-After` exceeds 30 s. The default transport refuses redirects; a custom
+transport/client must enforce its own policy.
+
+An id used in a URL path is percent-encoded, and an id that is empty, `.` or
+`..` is refused before anything is sent — the call returns an `ApiError` named
+`validation_error` with `status_code` 0. Those three would otherwise address
+the collection or the parent resource instead of one item.
 
 On a failed or unconfirmed send, inspect `id` with the email retrieval method
 before creating another send. A 422 with an ID can identify an uncertain

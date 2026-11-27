@@ -224,6 +224,26 @@ public class ImportContactsResponse
     /// <summary>CSV import only: plan/contact-cap accounting for the import.</summary>
     [JsonPropertyName("contact_limit")]
     public JsonElement? ContactLimit { get; set; }
+
+    /// <summary>CSV import only: the first skipped rows, each with its line number in the file and the reason.</summary>
+    [JsonPropertyName("bad_rows")]
+    public List<ContactImportBadRow>? BadRows { get; set; }
+
+    /// <summary>CSV import only: rows that repeated an email from an earlier row of the file.</summary>
+    [JsonPropertyName("duplicate_rows")]
+    public int? DuplicateRows { get; set; }
+}
+
+/// <summary>One skipped row of a CSV contact import (<see cref="ImportContactsResponse.BadRows"/>).</summary>
+public class ContactImportBadRow
+{
+    /// <summary>The row's line number in the file.</summary>
+    [JsonPropertyName("row")]
+    public int Row { get; set; }
+
+    /// <summary>Why it was skipped.</summary>
+    [JsonPropertyName("reason")]
+    public string Reason { get; set; } = null!;
 }
 
 /// <summary>
@@ -426,6 +446,14 @@ public class ContactTopicsUpdateOptions
 {
     [JsonPropertyName("topics")]
     public List<ContactTopicSetting> Topics { get; set; } = new();
+
+    /// <summary>
+    /// The domain whose contact is meant, when the contact is addressed by
+    /// EMAIL (the same address can be a contact on several domains). Null
+    /// sends nothing.
+    /// </summary>
+    [JsonPropertyName("domain")]
+    public string? Domain { get; set; }
 }
 
 /// <summary>A registered custom contact property (merge tag).</summary>

@@ -20,7 +20,8 @@ namespace SendDart;
 ///   <c>reputation_limit_exceeded</c>).</item>
 ///   <item><see cref="Sent"/> / <see cref="SentCount"/> — a
 ///   <c>POST /emails/batch</c> that failed part way through, naming the emails
-///   that DID go out.</item>
+///   that DID go out; <see cref="FailedIndex"/> the email that stopped it and
+///   <see cref="Errors"/> the ones left out as unmailable.</item>
 ///   <item><see cref="Waiting"/> / <see cref="Oldest"/> — 409
 ///   <c>waiting_enrollments</c> on an automation update that would re-enable
 ///   it with contacts left waiting; repeat with <c>on_waiting</c>.</item>
@@ -28,6 +29,15 @@ namespace SendDart;
 /// The failed response's headers are on <see cref="Headers"/> (parsed rate-limit
 /// headers on <see cref="RateLimit"/>).
 /// Anything else the body carried stays reachable through <see cref="Extra"/>.
+/// <para>
+/// Three names are raised by the client itself, with <see cref="StatusCode"/> 0
+/// because no response is involved: <c>network_error</c> (a timeout — see
+/// <see cref="IsTimeout"/> — DNS failure, refused or reset connection; never
+/// retried automatically), <c>validation_error</c> for an id that is empty,
+/// <c>.</c> or <c>..</c>, and, with the real 2xx status, <c>invalid_response</c>
+/// when a successful answer could not be read (its body is on
+/// <see cref="RawBody"/>).
+/// </para>
 /// Branch on <see cref="Name"/> together with <see cref="StatusCode"/>, never on
 /// <see cref="Exception.Message"/> — message text is scrubbed server-side and is
 /// not a stable contract.
@@ -36,6 +46,29 @@ public class SendDartException : Exception
 {
     /// <summary>HTTP status code of the failed response (0 for network errors).</summary>
     public int StatusCode { get; }
+
+    /// <summary>
+    /// <c>true</c> when this <c>network_error</c> is the per-attempt timeout
+    /// firing (the <see cref="Exception.InnerException"/> is then a
+    /// <see cref="TimeoutException"/>). Before 1.2.0 a timeout carried
+    /// <see cref="Name"/> <c>"timeout"</c>; it is now <c>"network_error"</c>, like
+    /// every other SendDart SDK, and this property is how to tell the two apart.
+    /// </summary>
+    public bool IsTimeout => InnerException is TimeoutException;
+
+    /// <summary>
+    /// The raw response body when a 2xx answer could not be read
+    /// (<c>invalid_response</c>), else <c>null</c>. The request itself
+    /// SUCCEEDED — for a send, the email went out — so inspect this (it usually
+    /// still names the id) before repeating the call.
+    /// </summary>
+    public string? RawBody { get; private set; }
+
+    internal SendDartException WithRawBody(string body)
+    {
+        RawBody = body;
+        return this;
+    }
 
     /// <summary>Machine-readable error name, e.g. <c>validation_error</c> or <c>not_found</c>.</summary>
     public string Name { get; }
@@ -74,6 +107,19 @@ public class SendDartException : Exception
     /// </summary>
     public int? SentCount { get; }
 
+    /// <summary>
+    /// <c>POST /emails/batch</c>: the emails left out because they could not be
+    /// mailed at all, by position in the request — on a batch that failed part
+    /// way, or the 422 when none could be sent — else <c>null</c>.
+    /// </summary>
+    public IReadOnlyList<BatchItemError>? Errors { get; }
+
+    /// <summary>
+    /// <c>POST /emails/batch</c> failed part way through: the position (0-based)
+    /// of the email that stopped it, else <c>null</c>. Emails after it were not sent.
+    /// </summary>
+    public int? FailedIndex { get; }
+
     /// <summary>Original logical email for a failed or unconfirmed send. Inspect before resending.</summary>
     public string? Id { get; }
     /// <summary>Reserved batch prefix, including unconfirmed provider handoffs.</summary>
@@ -97,7 +143,7 @@ public class SendDartException : Exception
 
     /// <summary>
     /// The failed response's headers, keyed case-insensitively; empty when no
-    /// response arrived (<c>timeout</c> / <c>network_error</c>). Most useful on a
+    /// response arrived (<c>network_error</c>). Most useful on a
     /// 429 — see <see cref="RateLimit"/>.
     /// </summary>
     public IReadOnlyDictionary<string, string> Headers { get; internal set; } = EmptyHeaders;
@@ -156,6 +202,8 @@ public class SendDartException : Exception
         UnsentCount = Extra.TryGetValue("unsent_count", out var count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var value) ? value : null;
         Waiting = Extra.TryGetValue("waiting", out var waiting) && waiting.ValueKind == JsonValueKind.Number && waiting.TryGetInt32(out var waitingCount) ? waitingCount : null;
         Oldest = Extra.TryGetValue("oldest", out var oldest) && oldest.ValueKind == JsonValueKind.String ? oldest.GetString() : null;
+        Errors = Read<List<BatchItemError>>(Extra, "errors");
+        FailedIndex = Extra.TryGetValue("failed_index", out var failedIndex) && failedIndex.ValueKind == JsonValueKind.Number && failedIndex.TryGetInt32(out var index) ? index : null;
     }
 
     private static readonly IReadOnlyDictionary<string, JsonElement> EmptyExtra =

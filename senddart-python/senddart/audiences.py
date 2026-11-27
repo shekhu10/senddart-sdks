@@ -45,7 +45,9 @@ class Audiences:
     def import_sheet(cls, audience_id, params):
         """Import contacts from a link-shared Google Sheet. Header columns
         become contact properties (usable as ``{{merge_tags}}``); rows land in
-        a fresh segment. POST /audiences/:id/contacts/import-sheet"""
+        a fresh segment. Waits at least 120s (the route's own budget),
+        whatever ``senddart.timeout`` says.
+        POST /audiences/:id/contacts/import-sheet"""
         return http_client.request(
             "POST", f"/audiences/{_e(audience_id)}/contacts/import-sheet", params
         )

@@ -1,6 +1,8 @@
 package senddart
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"testing"
 )
@@ -187,5 +189,64 @@ func TestAutomationsUpdateOmitsOnWaitingByDefault(t *testing.T) {
 	})
 	if _, err := client.Automations.Update("aut_1", &UpdateAutomationRequest{Name: "x"}); err != nil {
 		t.Fatalf("Update: %v", err)
+	}
+}
+
+// Connections: nil is left out (edges untouched), a non-nil empty slice is
+// sent as [] (edges removed), and the other fields marshal as before.
+func TestAutomationsUpdateCanClearConnections(t *testing.T) {
+	var bodies []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Write([]byte(`{"object":"automation","id":"aut_1"}`))
+	})
+	updates := []*UpdateAutomationRequest{
+		{Connections: []AutomationConnectionInput{}},
+		{Name: "Welcome", Connections: []AutomationConnectionInput{}, OnWaiting: AutomationOnWaitingSkip},
+		{Name: "Welcome"},
+		{Connections: []AutomationConnectionInput{{From: "trigger", To: "s1"}}},
+	}
+	want := []string{
+		`{"connections":[]}`,
+		`{"name":"Welcome","on_waiting":"skip_waiting","connections":[]}`,
+		`{"name":"Welcome"}`,
+		`{"connections":[{"from":"trigger","to":"s1"}]}`,
+	}
+	for i, u := range updates {
+		if _, err := client.Automations.Update("aut_1", u); err != nil {
+			t.Fatal(err)
+		}
+		if bodies[i] != want[i] {
+			t.Errorf("update %d body = %s, want %s", i, bodies[i], want[i])
+		}
+	}
+}
+
+// AllowPartial is sent only when set; without it a scheduled automation whose
+// contacts outnumber the runs left is a 409 insufficient_automation_runs.
+func TestAutomationsUpdateAllowPartialAndRunShortfall(t *testing.T) {
+	var bodies []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusConflict)
+			w.Write([]byte(`{"statusCode":409,"name":"insufficient_automation_runs","message":"Upgrade your plan, or repeat the request with allow_partial.","contacts":500,"runs_left":120}`))
+			return
+		}
+		w.Write([]byte(`{"object":"automation","id":"aut_1"}`))
+	})
+	_, err := client.Automations.Update("aut_1", &UpdateAutomationRequest{Status: "enabled"})
+	var apiErr *SendDartError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 409 || apiErr.Name != "insufficient_automation_runs" ||
+		apiErr.Body["contacts"] != float64(500) || apiErr.Body["runs_left"] != float64(120) {
+		t.Fatalf("enable = %v", err)
+	}
+	if _, err := client.Automations.Update("aut_1", &UpdateAutomationRequest{Status: "enabled", AllowPartial: true}); err != nil {
+		t.Fatal(err)
+	}
+	if bodies[0] != `{"status":"enabled"}` || bodies[1] != `{"status":"enabled","allow_partial":true}` {
+		t.Errorf("bodies = %q", bodies)
 	}
 }

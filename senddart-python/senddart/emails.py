@@ -207,7 +207,11 @@ class Emails:
 
         @classmethod
         def forward(cls, email_id, params, options=None):
-            """Forward a received email. POST /emails/receiving/:id/forward"""
+            """Forward a received email, its files attached. Returns
+            ``{"object": "email", "id"}``, plus ``skipped_attachments`` naming
+            any original file that could not be loaded (only when there are
+            some). Needs a full-access key (write and send scope).
+            POST /emails/receiving/:id/forward"""
             return http_client.request(
                 "POST", f"/emails/receiving/{_e(email_id)}/forward", params, options
             )
@@ -215,7 +219,8 @@ class Emails:
         @classmethod
         def reply(cls, email_id, params, options=None):
             """Reply to a received email's sender, threaded into the same
-            conversation. POST /emails/receiving/:id/reply"""
+            conversation. Needs a full-access key (write and send scope).
+            POST /emails/receiving/:id/reply"""
             return http_client.request("POST", f"/emails/receiving/{_e(email_id)}/reply", params, options)
 
         @classmethod
@@ -253,16 +258,24 @@ class Emails:
         ``result.get("queued")`` before treating a batch as sent, and poll
         :meth:`get` for the outcome. A batch carrying an ``@test.senddart.com``
         simulator recipient in ``to``, ``cc`` or ``bcc`` stays inline at any
-        size. See ``senddart.Batch.send`` for the timeout caveat on large
-        inline batches.
+        size. Like ``senddart.Batch.send``, this call waits at least 120s
+        whatever ``senddart.timeout`` says.
 
         A failure PART WAY THROUGH always names the emails that already went out
         on the raised error's ``sent`` / ``sent_count`` — with or without a key.
         Always read them before resending, or you re-deliver that prefix. The key
         changes only the STATUS: with one the partial answer is recorded and
-        returned as its canonical 429/503, so this SDK's automatic retry replays
+        returned as its canonical 429/503, so a retry with the same key replays
         it and sends nothing; without one the same name and body come back as a
-        422, precisely so the retry cannot re-run the batch."""
+        422, precisely so a retry cannot re-run the batch. (This SDK never
+        retries an answer that names sent emails.) The error's ``failed_index``
+        is the position of the email that stopped the batch.
+
+        Emails that cannot be mailed at all (e.g. a suppressed recipient) are
+        left out and the rest still go: the result's ``data`` holds the sent
+        ones and ``errors`` the others as ``{"index", "name", "message"}``
+        (also on the error of a partial or wholly refused batch, as
+        :attr:`SendDartError.errors`)."""
         return http_client.request("POST", "/emails/batch", params, options)
 
     @classmethod

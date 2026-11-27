@@ -48,6 +48,10 @@ function register({ group, leaf, act }) {
       .option(
         '--on-waiting <choice>',
         "when enabling answers 409 waiting_enrollments: 'resume' runs waiting contacts' next step now, 'skip_waiting' enables for new contacts only",
+      )
+      .option(
+        '--allow-partial',
+        'when enabling a scheduled automation answers 409 insufficient_automation_runs: enable it anyway (only the first runs_left contacts are enrolled)',
       ),
     ({ client, opts, args: [id] }) =>
       client.automations.update(
@@ -56,6 +60,7 @@ function register({ group, leaf, act }) {
           name: opts.name,
           status: opts.status,
           on_waiting: opts.onWaiting,
+          allow_partial: opts.allowPartial,
           trigger_config:
             opts.triggerAt || opts.triggerTimezone
               ? clean({ at: opts.triggerAt, timezone: opts.triggerTimezone })

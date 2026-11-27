@@ -65,7 +65,14 @@ class Emails extends Resource
      *
      * @param array $payloads A list of send-email payloads.
      * @param array $options  'idempotencyKey' (1-255 characters) to safely retry.
-     * @return array Always 'data'; plus 'queued' and 'queued_count' when queued.
+     * An inline batch that left some emails out (they could not be mailed at
+     * all) still answers 200: 'data' holds the ones sent, in request order, and
+     * 'errors' => [['index', 'name', 'message'], …] the rest. A batch that fails
+     * part way throws, with getSent(), getSentCount(), getFailedIndex() and
+     * getErrors() on the exception.
+     *
+     * @return array Always 'data'; plus 'queued' and 'queued_count' when queued,
+     *               and 'errors' when some emails were left out.
      */
     public function batch(array $payloads, array $options = []): array
     {

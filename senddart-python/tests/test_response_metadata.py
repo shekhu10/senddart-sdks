@@ -183,12 +183,39 @@ class TestAutoPaginate(RecordingTestCase):
         self.assertEqual(next(pages)["id"], "em_1")
         self.assertEqual(len(self.calls), 1)
 
-    def test_stops_without_a_usable_cursor(self):
+    def test_walks_polls_whose_rows_are_keyed_by_email_id(self):
         self._pages(
-            {"object": "list", "has_more": True, "data": [{"name": "no id"}]},
-            {"object": "list", "has_more": True, "data": []},
+            {"object": "list", "has_more": True, "data": [{"email_id": "em_1"}, {"email_id": "em_2"}]},
+            {"object": "list", "has_more": False, "data": [{"email_id": "em_3"}]},
         )
+        items = list(senddart.auto_paginate(senddart.Polls.list))
+        self.assertEqual([p["email_id"] for p in items], ["em_1", "em_2", "em_3"])
+        self.assertEqual(
+            [c["path"] for c in self.calls],
+            ["/polls?limit=100", "/polls?limit=100&after=em_2"],
+        )
+
+    def test_raises_when_has_more_but_no_cursor_can_be_derived(self):
+        """Stopping silently would pass a partial list off as the whole one."""
+        for data in ([{"name": "no id"}], [], [{"id": "", "email_id": None}], [{"id": True}]):
+            with self.subTest(data=data):
+                self.calls.clear()
+                self._pages({"object": "list", "has_more": True, "data": data})
+                seen = []
+                with self.assertRaises(SendDartError) as ctx:
+                    for row in senddart.auto_paginate(senddart.Polls.list):
+                        seen.append(row)
+                self.assertEqual((ctx.exception.status_code, ctx.exception.name), (0, "pagination_error"))
+                self.assertEqual(seen, data, "the rows that did arrive are yielded first")
+                self.assertEqual(len(self.calls), 1)
+
+    def test_has_more_false_needs_no_cursor(self):
+        self._pages({"object": "list", "has_more": False, "data": [{"name": "only"}]})
         self.assertEqual(len(list(senddart.auto_paginate(senddart.Polls.list))), 1)
+
+    def test_a_repeated_cursor_stops_instead_of_looping(self):
+        self._pages({"object": "list", "has_more": True, "data": [{"id": "cmp_1"}]})
+        self.assertEqual(len(list(senddart.auto_paginate(senddart.Campaigns.list, {"after": "cmp_1"}))), 1)
         self.assertEqual(len(self.calls), 1)
 
     def test_before_is_rejected(self):

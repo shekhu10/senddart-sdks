@@ -120,7 +120,7 @@ test('retries a 429 (honoring Retry-After) then succeeds; a 422 is not retried',
     seenSignals.push(!!init.signal);
     n += 1;
     if (n === 1) {
-      return { ok: false, status: 429, headers: { get: (h: string) => (h.toLowerCase() === 'retry-after' ? '0' : null) }, text: async () => '' } as unknown as Response;
+      return { ok: false, status: 429, headers: { get: (h: string) => (h.toLowerCase() === 'retry-after' ? '0' : null) }, text: async () => JSON.stringify({ statusCode: 429, name: 'rate_limit_exceeded', message: 'slow down' }) } as unknown as Response;
     }
     return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ id: 'ok' }) } as unknown as Response;
   }) as unknown as typeof fetch;
@@ -135,7 +135,7 @@ test('gives up after maxRetries on a persistent 429 and returns the error', asyn
   let n = 0;
   const fn = (async () => {
     n += 1;
-    return { ok: false, status: 429, headers: { get: () => '0' }, text: async () => JSON.stringify({ statusCode: 429, name: 'rate_limited', message: 'slow down' }) } as unknown as Response;
+    return { ok: false, status: 429, headers: { get: () => '0' }, text: async () => JSON.stringify({ statusCode: 429, name: 'rate_limit_exceeded', message: 'slow down' }) } as unknown as Response;
   }) as unknown as typeof fetch;
   const mb = new SendDart('mb_test', { baseUrl: 'https://api.test', fetch: fn, maxRetries: 2 });
   const res = await mb.emails.send({ from: 'a@x.com', to: 'b@y.com', subject: 'Hi', html: 'x' });

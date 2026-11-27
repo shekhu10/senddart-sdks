@@ -86,12 +86,33 @@ const mb = new SendDart('mb_xxxxxxxxx', {
 });
 ```
 
-Requests time out after 30 seconds by default. Automatic retries consider only HTTP 429 and 503 and honor `Retry-After`
-(with capped exponential backoff otherwise). Partial or uncertain results stop
+Requests time out after 30 seconds by default. A few routes legitimately run
+longer, so these calls always wait at least their route's own budget, whatever
+`timeoutMs` says (a larger `timeoutMs` is kept; `0` still disables the timeout):
+
+| Call | Waits at least |
+|---|---|
+| `batch.send` / `emails.batch`, `contacts.batch` | 120 s |
+| `audiences.importSheet`, `automations.createWithAi` | 120 s |
+| `contacts.import`, `contacts.previewImport`, `segments.move` | 300 s |
+
+Automatic retries consider only HTTP 429 and 503 and honor `Retry-After`
+(with capped exponential backoff otherwise). A 429 is retried only when it is
+`rate_limit_exceeded` (or a `reputation_limit_exceeded` whose `reputation.retryable`
+is `true`); quota errors (`daily_quota_exceeded`, `monthly_quota_exceeded`,
+`contact_limit_reached`, `automation_quota_exceeded`, `ai_credits_exceeded`,
+`max_active_keys`) come back at once. A `Retry-After` longer than 30 seconds is
+not waited out: the error comes back with `error.retry_after` (seconds) for you
+to schedule. Partial or uncertain results stop
 immediately. Generic 503 responses retry only reads or a send protected by an
 operation key; other writes need a documented rejection before processing.
 Network errors, timeouts, 409, 422, and other 5xx responses are never retried.
 See **Recovery and tracking contracts** below before retrying in application code.
+
+An id passed to a method that puts it in the URL path (`domains.get(id)`, …)
+may not be empty, `.` or `..`: those would address a different resource, so
+the call returns a `validation_error` (`statusCode` `0`) without sending
+anything.
 
 The send routes (`POST /emails` and `POST /emails/batch`) are rate limited to 30
 requests per 60 seconds per IP — read endpoints are not capped. Tripping it
@@ -138,10 +159,13 @@ await mb.emails.receiving.list({ search: 'refund', created_after: '2026-11-01T00
 await mb.emails.receiving.get(id);
 await mb.emails.receiving.listAddresses();               // per-address inbound stats
 await mb.emails.receiving.update(id, { read: true });    // mark read (false = unread)
-await mb.emails.receiving.forward(id, { from: 'hello@yourdomain.com', to: 'delivered@test.senddart.com' });
+// reply and forward need a full-access key (write and send scope)
+await mb.emails.receiving.forward(id, { from: 'hello@yourdomain.com', to: 'delivered@test.senddart.com' }); // data.skipped_attachments: files left out
 await mb.emails.receiving.reply(id, { from: 'hello@yourdomain.com', text: 'Thanks!' });
 
-// Batch send (alias of mb.emails.batch)
+// Batch send (alias of mb.emails.batch). Emails that cannot be mailed at all are
+// left out and listed in `data.errors` ({ index, name, message }); a batch that
+// fails part way returns an error with `sent`, `failed_index` and `errors`.
 await mb.batch.send([ /* up to 100 emails */ ]);
 
 // Domains (incl. claiming a domain verified elsewhere)
@@ -173,8 +197,9 @@ await mb.contacts.previewImport({ audienceId, storage_key: upload!.storage_key }
 // Optional column mapping (one column must map to `email`):
 const mapping = { 'E-mail': 'email', Company: 'company', Notes: 'ignore' };
 await mb.contacts.previewImport({ audienceId, storage_key: upload!.storage_key, mapping });
-await mb.contacts.import({ audienceId, storage_key: upload!.storage_key, mapping });
+await mb.contacts.import({ audienceId, storage_key: upload!.storage_key, mapping }); // bad_rows [{ row, reason }], duplicate_rows
 await mb.contacts.addToSegment(contactId, segmentId);
+await mb.contacts.listSegments('ada@example.com', { domain: 'example.com' }); // by email: say which domain's contact
 await mb.contacts.updateTopics(contactId, {
   topics: [{ id: 'topic_1', subscription: 'opt_in' }],
 });
@@ -186,7 +211,10 @@ await mb.contactProperties.create({ name: 'Plan', type: 'string' });
 // campaign/segment targets. Segment names are unique per domain (reusable
 // across domains), and every domain carries an auto-created "General" segment.
 await mb.campaigns.create({ domain: 'example.com', from, subject, html, segment_id });
-await mb.campaigns.send(id, { scheduled_at });
+await mb.campaigns.create({ domain: 'example.com', from, subject, html, send: true },
+  { idempotencyKey: 'launch-2026-12' }); // a retry cannot create (and send) it twice
+await mb.campaigns.send(id, { scheduled_at }); // in the future; a past time is a 422
+await mb.campaigns.send(id, { recipient_limit: 500 }); // manual batch → { id, batch_id, selected_count, status, scheduled_at, recipients }
 await mb.campaigns.stats(id);       // counts, rates, top links
 await mb.campaigns.engagement(id);  // who opened / clicked / replied
 await mb.campaigns.recipients(id, { type: 'clicked', limit: 50 }); // page with `after` = last row id
@@ -199,10 +227,12 @@ await mb.campaigns.batches(id);         // daily-batch progress
 await mb.campaigns.continueSending(id); // resume a paused send after checks
 const { data: bounced } = await mb.campaigns.bouncedContacts(id); // count, sample, version
 await mb.campaigns.removeBouncedContacts(id, { version: bounced!.version });
-// Follow-ups (campaign must be sending or sent; at most 5 active)
+// Follow-ups (campaign must be sending or sent; at most 5 active). Inline
+// `followups` from campaigns.create are a different kind (`mode: 'legacy'` in
+// campaign.followups): the methods below answer 404 for them.
 const { data: fu } = await mb.campaigns.createFollowup(id, {
   condition: 'opened', delay_days: 1, delay_hours: 0, html: '<p>Did you see this?</p>',
-});
+}, { idempotencyKey: `${id}-followup-1` });
 await mb.campaigns.getFollowup(id, fu!.id);
 await mb.campaigns.updateFollowup(id, fu!.id, { condition: 'opened', delay_days: 2, delay_hours: 0, html: '<p>…</p>' });
 await mb.campaigns.removeFollowup(id, fu!.id); // cancels it
@@ -215,6 +245,7 @@ await mb.segments.move(id, { destination_id, all: true, preview: true }); // the
 // Edits land on the DRAFT; sends always use the published snapshot.
 await mb.templates.create({ name, subject, html });
 await mb.templates.list({ folder_id: 'root' });   // a folder id, or 'root' = no folder; rows carry folder_id
+await mb.templates.list({ search: 'welcome', status: 'published' }); // name, alias or subject; 'draft' | 'published'
 await mb.templates.duplicate(id);
 await mb.templates.publish(id);
 await mb.emails.send({ from, to, template_id, variables: { first_name: 'Ada' } });
@@ -241,7 +272,9 @@ await mb.suppressions.batchRemove({ emails: ['a@x.com'], ids: ['42'] });
 Shared inboxes: one address on a domain you send from, its conversations
 (threads), labels, drafts and AI agent settings. Reads need read access;
 changes need a full-access key; replies, forwards and draft sends need write
-**and** send scope and honour an `idempotencyKey`. Inbox errors carry a `code`
+**and** send scope and honour an `idempotencyKey`; their answers list
+`suppressed` recipients (left out, on the suppression list) and, for a forward,
+`skipped_attachments`. Inbox errors carry a `code`
 (e.g. `receiving_choice_required`, `address_taken`) next to `name`.
 
 ```ts
@@ -249,6 +282,10 @@ const { data: inbox } = await mb.inboxes.create({ email_address: 'support@exampl
 const inboxId = inbox!.id;
 await mb.inboxes.list();
 await mb.inboxes.update(inboxId, { from_name: 'Ada from Support', view_mode: 'board' });
+// inbox.domain_status: the domain's status ('verified', 'revoked', …) or null
+// File mail the address received before the inbox existed: call while `more`
+let imported;
+do { ({ data: imported } = await mb.inboxes.import(inboxId)); } while (imported?.more);
 
 const { data: label } = await mb.inboxes.labels.create(inboxId, { name: 'Urgent', color: 'red' });
 await mb.inboxes.labels.list(inboxId);
@@ -337,13 +374,17 @@ await mb.webhooks.remove(hook!.id);
 // What the endpoint was sent (newest first), each attempt, and a manual replay
 const { data: events } = await mb.webhooks.listEvents(hook!.id, { status: 'failed', type: 'email.bounced', limit: 20 });
 const eventId = events!.data[0].id;                  // msg_… (the svix-id)
-await mb.webhooks.getEvent(hook!.id, eventId);       // includes `payload`
+await mb.webhooks.getEvent(hook!.id, eventId);       // `payload` = the posted body { type, created_at, data }
 await mb.webhooks.listEventAttempts(hook!.id, eventId);
 await mb.webhooks.replayEvent(hook!.id, eventId);    // one attempt now, same payload and id
 
-// A test delivery answers 200 even when it failed — check `ok`, not `error`.
-const { data: probe } = await mb.webhooks.test(hook!.id);
-if (!probe!.ok) console.error('endpoint unreachable:', probe!.error);
+// A failed test (or replay) delivery is an error, 422 `webhook_delivery_failed`,
+// carrying `delivered: false` and the attempt's fields; a disabled endpoint is
+// a 422 `validation_error` and nothing is sent.
+const { error: probeError } = await mb.webhooks.test(hook!.id);
+if (probeError?.name === 'webhook_delivery_failed') {
+  console.error('endpoint unreachable:', probeError.status, probeError.error);
+}
 
 // Verify an incoming delivery against the RAW request body. Deliveries older
 // than 5 minutes are rejected — pass { toleranceSec: 0 } as a 4th arg to skip
@@ -376,6 +417,8 @@ await mb.automations.update(automation!.id, { status: 'enabled' });
 // Re-enabling after contacts waited over an hour answers 409 waiting_enrollments
 // (error.waiting, error.oldest) — repeat with on_waiting: 'resume' | 'skip_waiting'.
 await mb.automations.update(automation!.id, { status: 'enabled', on_waiting: 'skip_waiting' });
+// A scheduled automation bigger than the runs your plan has left answers 409
+// insufficient_automation_runs (error.contacts, error.runs_left) — allow_partial: true enables it anyway.
 await mb.automations.duplicate(automation!.id); // disabled copy
 
 // Or let AI draft the graph from a prompt (automation must be disabled)
@@ -383,6 +426,7 @@ await mb.automations.createWithAi(automation!.id, { prompt: 'Wait 2 days, then s
 
 // Fire a custom event — only yourdomain.com's automations are triggered
 await mb.events.send({ name: 'signup.completed', domain: 'yourdomain.com', email: 'delivered@test.senddart.com', data: { plan: 'pro' } });
+// Always recorded; `run_limit_reached: true` when the plan's automation-run limit kept the contact out of an automation.
 
 // Inspect execution
 const { data: runs } = await mb.automations.runs(automation!.id, { limit: 25, status: ['failed', 'cancelled'], created_after: '2026-11-01' });
@@ -420,7 +464,10 @@ do {
 ```
 
 Or let `autoPaginate` fetch the pages (lazily, 100 per request by default). A
-failed page throws `SendDartPaginationError` (its `error` is the API error):
+failed page throws `SendDartPaginationError` (its `error` is the API error). It
+pages on the last row's `id`, or its `email_id` on `polls.list`; a page that
+says `has_more` but offers neither throws too (`error.name` `pagination_error`)
+rather than end early:
 
 ```ts
 import { autoPaginate } from 'senddart';
@@ -456,8 +503,9 @@ const { data, error, headers } = await mb.emails.send(payload);
 const { limit, remaining, reset, retryAfter } = parseRateLimit(headers);
 ```
 
-`reset` and `retryAfter` are seconds. The client already retries 429s for you
-(see Options); the headers are for pacing your own work.
+`reset` and `retryAfter` are seconds. The client already retries
+`rate_limit_exceeded` 429s for you when the wait is 30 seconds or less (see
+Options); the headers are for pacing your own work.
 
 ### Idempotency
 
@@ -473,7 +521,7 @@ await mb.batch.send(payloads, { idempotencyKey: 'nightly-digest-2026-08-08' });
   255, not 256. The exported `IDEMPOTENCY_KEY_MAX_LENGTH` carries that number.
   The SDK sends the key verbatim and lets the **server** be the authority: an
   out-of-range key comes back as `400 invalid_idempotency_key`.
-- **`emails.send`, `batch.send`, received-email reply/forward, `campaigns.test`, and inbox thread reply/forward and draft send honour the header.** Everywhere else —
+- **`emails.send`, `batch.send`, received-email reply/forward, `campaigns.create`, `campaigns.createFollowup`, `campaigns.test`, and inbox thread reply/forward and draft send honour the header.** Everywhere else —
   including `events.send` — it is accepted and forwarded but ignored, so a retry
   there creates a second resource. De-duplicate on your side instead.
 - Reusing a key with a different payload is a `409 invalid_idempotent_request`;
@@ -512,7 +560,9 @@ const health = await mb.domains.trackingHealth(domainId);
 
 Automatic retries consider only 429/503. They stop on an original email `id`,
 positive `sent_count`, nonempty `sent` or `reserved`, or `batch_incomplete`.
-An ordinary rate limit can retry; a generic 503 can retry a read or a send with
+A 429 retries only as `rate_limit_exceeded` (or a retryable
+`reputation_limit_exceeded`), never as a quota error, and never past a
+`Retry-After` over 30 seconds; a generic 503 can retry a read or a send with
 the same supported key. Other writes retry only documented pre-processing
 rejections (`service_unavailable`, `sending_service_unavailable`,
 `sending_configuration_unavailable`, `contacts_busy`, `contacts_timeout`).

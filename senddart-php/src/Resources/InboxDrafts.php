@@ -55,7 +55,9 @@ class InboxDrafts extends Resource
      * Needs a full-access key. POST /inboxes/:id/drafts/:draftId/send
      *
      * @param array $options 'idempotencyKey' — honoured here.
-     * @return array{object: 'email', id: string, inbox_id: string, thread_id: string}
+     * @return array{object: 'email', id: string, inbox_id: string, thread_id: string,
+     *               suppressed: list<string>, skipped_attachments?: list<string>}
+     *               As {@see InboxThreads::reply()}.
      */
     public function send(string $inboxId, string $draftId, array $options = []): array
     {

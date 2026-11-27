@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 module SendDart
-  # Raised for every non-2xx API response. Mirrors the API error shape
-  # { statusCode, name, message }:
+  # Raised for every non-2xx API response (and, as the subclass
+  # SendDart::NetworkError, when no response arrived). Mirrors the API error
+  # shape { statusCode, name, message }:
   #
   #   begin
   #     SendDart::Emails.send(params)
@@ -30,8 +31,10 @@ module SendDart
   #     e.reputation                         # reputation gates
   #     e.sent                               # a batch that failed part way through
   #     e.sent_count                         #   — do NOT resend these
+  #     e.failed_index; e.errors             # which email stopped it; [{ "index", "name", "message" }]
   #     e.waiting; e.oldest                  # 409 waiting_enrollments
   #     e.rate_limit&.retry_after            # parsed response headers
+  #     e.retry_after                        # the same Retry-After, in seconds
   #   end
   class Error < StandardError
     attr_reader :status_code, :error_name
@@ -64,6 +67,15 @@ module SendDart
     #     sleep(e.rate_limit.retry_after || 1) if e.status_code == 429
     def rate_limit
       @response&.rate_limit
+    end
+
+    # Seconds the server asked the caller to wait (the Retry-After header, a
+    # delta or an HTTP-date converted; never capped), or nil when it sent none.
+    # Set on a 429/503 the SDK did not retry — including one whose Retry-After
+    # is longer than the 30 s the SDK is willing to sleep, which is raised at
+    # once instead of being retried early.
+    def retry_after
+      rate_limit&.retry_after
     end
 
     # How many contacts are waiting, on a 409 `waiting_enrollments` (enabling
@@ -136,11 +148,52 @@ module SendDart
       sent&.size
     end
 
+    # POST /emails/batch: the emails left out because they could not be mailed
+    # at all, as [{ "index", "name", "message" }] by position in the request
+    # (on a batch that failed part way, or the 422 when none could be sent),
+    # else nil. A batch that SUCCEEDED with some left out answers 200 and
+    # carries the same "errors" list in its result instead.
+    def errors
+      value = @body["errors"]
+      value.is_a?(Array) ? value : nil
+    end
+
+    # POST /emails/batch failed part way through: the position (0-based) of
+    # the email that stopped it, else nil. Emails after it were not sent.
+    def failed_index
+      index = @body["failed_index"]
+      index.is_a?(Integer) ? index : nil
+    end
+
     private
 
     def hash_field(key)
       value = @body[key]
       value.is_a?(Hash) ? value : nil
+    end
+  end
+
+  # Raised when a request got no HTTP response at all: a connect or read
+  # timeout, a DNS failure, a refused or reset connection, a TLS failure. It is
+  # a SendDart::Error, so one `rescue SendDart::Error` covers API errors and
+  # network failures alike:
+  #
+  #   begin
+  #     SendDart::Emails.send(params)
+  #   rescue SendDart::NetworkError => e
+  #     e.name        # => "network_error"
+  #     e.status_code # => 0 (no response)
+  #     e.cause       # => #<Net::ReadTimeout ...> — the original exception
+  #   rescue SendDart::Error => e
+  #     # an API error (4xx/5xx)
+  #   end
+  #
+  # Never retried automatically: the server may have received — and applied —
+  # the request before the connection failed. For a send, repeat it with the
+  # SAME `idempotency_key` so it cannot go out twice.
+  class NetworkError < Error
+    def initialize(message = nil, status_code: 0, error_name: "network_error", body: nil, response: nil)
+      super
     end
   end
 end

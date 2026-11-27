@@ -22,7 +22,49 @@ abstract class Resource
     protected function paginationQuery(array $params, array $extraKeys = []): string
     {
         $keys = array_merge(['limit', 'after', 'before'], $extraKeys);
-        return $this->client->query(array_intersect_key($params, array_flip($keys)));
+        return $this->client->query(self::pick($params, $keys));
+    }
+
+    /**
+     * $params narrowed to the whitelisted $keys, in the caller's order. A key's
+     * camelCase / snake_case twin ('folderId' for 'folder_id') counts as that
+     * key, so a mis-cased filter is applied rather than dropped silently; the
+     * documented spelling wins when both are set.
+     */
+    private static function pick(array $params, array $keys): array
+    {
+        $canonical = [];
+        foreach ($keys as $key) {
+            foreach (Client::spellings($key) as $name) {
+                $canonical[$name] ??= $key;
+            }
+        }
+        $picked = [];
+        foreach ($params as $name => $value) {
+            $key = is_string($name) ? ($canonical[$name] ?? null) : null;
+            if ($key !== null && ($name === $key || !array_key_exists($key, $picked))) {
+                $picked[$key] = $value;
+            }
+        }
+
+        return $picked;
+    }
+
+    /**
+     * Send {} rather than [] for the given keys when they hold an empty array.
+     * These keys carry JSON objects (an event payload, a schema, a column
+     * mapping); an empty PHP array would be encoded as a JSON array, which the
+     * API refuses ("`payload` must be an object").
+     */
+    protected static function emptyAsObject(array $payload, string ...$keys): array
+    {
+        foreach ($keys as $key) {
+            if (($payload[$key] ?? null) === []) {
+                $payload[$key] = new \stdClass();
+            }
+        }
+
+        return $payload;
     }
 
     /**
@@ -34,7 +76,7 @@ abstract class Resource
     protected function listQuery(array $params, array $keys): string
     {
         $query = [];
-        foreach (array_intersect_key($params, array_flip($keys)) as $key => $value) {
+        foreach (self::pick($params, $keys) as $key => $value) {
             if (is_array($value)) {
                 $value = $value === [] ? null : implode(',', array_map('strval', $value));
             }

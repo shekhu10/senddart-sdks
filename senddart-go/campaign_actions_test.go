@@ -286,3 +286,42 @@ func TestCampaignsRemoveFollowupCancels(t *testing.T) {
 		t.Errorf("result = %+v", res)
 	}
 }
+
+// Campaign create and follow-up create carry an optional Idempotency-Key, the
+// way email send does; without options no header is sent.
+func TestCampaignCreateAndFollowupCreateWithIdempotencyKey(t *testing.T) {
+	var keys []string
+	var present []bool
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, ok := r.Header["Idempotency-Key"]
+		present = append(present, ok)
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		if r.URL.Path == "/campaigns" {
+			w.Write([]byte(`{"id":"cmp_1"}`))
+			return
+		}
+		expectCall(t, r, http.MethodPost, "/campaigns/cmp_1/followups")
+		w.Write([]byte(`{"object":"campaign_followup","id":"fu_1"}`))
+	})
+	ctx := context.Background()
+	create := &CreateCampaignRequest{Domain: "yourdomain.com", Name: "Launch", Send: true}
+	if res, err := client.Campaigns.CreateWithOptions(ctx, create, &RequestOptions{IdempotencyKey: "launch-1"}); err != nil || res.Id != "cmp_1" {
+		t.Fatalf("CreateWithOptions = %+v, %v", res, err)
+	}
+	followup := &CampaignFollowupRequest{Condition: "opened", Subject: "More", Html: "<p>x</p>"}
+	if res, err := client.Campaigns.CreateFollowupWithOptions(ctx, "cmp_1", followup, &RequestOptions{IdempotencyKey: "fu-1"}); err != nil || res.Id != "fu_1" {
+		t.Fatalf("CreateFollowupWithOptions = %+v, %v", res, err)
+	}
+	if _, err := client.Campaigns.Create(create); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Campaigns.CreateFollowup("cmp_1", followup); err != nil {
+		t.Fatal(err)
+	}
+	if keys[0] != "launch-1" || keys[1] != "fu-1" {
+		t.Errorf("Idempotency-Key = %q, %q, want launch-1, fu-1", keys[0], keys[1])
+	}
+	if present[2] || present[3] {
+		t.Error("Idempotency-Key sent without RequestOptions")
+	}
+}

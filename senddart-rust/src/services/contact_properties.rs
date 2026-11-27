@@ -1,4 +1,4 @@
-//! `senddart.comntact_properties` — registered custom contact fields
+//! `senddart.contact_properties` — registered custom contact fields
 //! (usable as `{{merge_tags}}`). `key`/`type` are immutable after create;
 //! only the fallback value can change.
 
@@ -81,7 +81,7 @@ impl UpdateContactPropertyOptions {
     }
 }
 
-/// `senddart.comntact_properties`.
+/// `senddart.contact_properties`.
 #[derive(Clone, Debug)]
 pub struct ContactPropertiesSvc {
     config: Arc<Config>,

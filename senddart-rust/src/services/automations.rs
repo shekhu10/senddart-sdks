@@ -279,6 +279,13 @@ pub struct UpdateAutomationOptions {
     /// `409 waiting_enrollments` (see [`ApiError::waiting`](crate::ApiError::waiting)).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_waiting: Option<OnWaiting>,
+    /// When enabling a scheduled automation whose contacts outnumber the
+    /// automation runs the plan has left: `true` enrols only the first of
+    /// them. Without it that case is a `409 insufficient_automation_runs`
+    /// whose `body` carries `contacts` and `runs_left`, and nothing is
+    /// written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_partial: Option<bool>,
 }
 
 impl UpdateAutomationOptions {
@@ -328,6 +335,13 @@ impl UpdateAutomationOptions {
     /// this set.
     pub fn with_on_waiting(mut self, on_waiting: OnWaiting) -> Self {
         self.on_waiting = Some(on_waiting);
+        self
+    }
+
+    /// Enable a scheduled automation even when only part of its contacts can
+    /// be enrolled (see [`allow_partial`](Self::allow_partial)).
+    pub fn with_allow_partial(mut self, allow_partial: bool) -> Self {
+        self.allow_partial = Some(allow_partial);
         self
     }
 }

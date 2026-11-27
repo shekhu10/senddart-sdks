@@ -20,6 +20,10 @@ export SENDDART_API_KEY=mb_xxxxxxxxx
 
 Or pass `--api-key mb_xxxxxxxxx` to any command. Use `SENDDART_BASE_URL` (or `--base-url`) to target a different API host.
 
+### Timeout
+
+Requests time out after 30 seconds. Change it with `--timeout <ms>` on any command, or `SENDDART_TIMEOUT_MS` for every command (the flag wins); whole milliseconds, `0` disables the timeout. The long-running commands always wait at least their route's own budget, whatever the setting: `emails batch` and `contacts batch` 120 s, `contacts import` and `contacts import-preview` 300 s, `audiences import-sheet` 120 s, `automations ai` 120 s, `segments move` 300 s. A larger value is kept.
+
 ## Output
 
 Every command prints the API response as pretty-printed JSON. Pass `--json` for raw compact JSON (handy for piping to `jq`). On failure a JSON error object is printed to **stderr** and the command exits `1`; stdout stays JSON-only either way, so `senddart … | jq` never has to strip a diagnostic.
@@ -30,11 +34,23 @@ The error object is always `{ statusCode, name, message }` — branch on `name`,
 |---|---|---|
 | The API rejected the request | the HTTP status | the API's reason, e.g. `validation_error`, `daily_quota_exceeded` |
 | The request never reached the API | `0` | `network_error` |
-| The CLI rejected your flags before sending | `null` | `cli_error` |
+| The SDK refused an id before sending (empty, `.` or `..`) | `0` | `validation_error` |
+| The CLI rejected your flags before sending (a missing or unknown flag or argument, a bad value) | `null` | `cli_error` |
+| A destructive command was run without `--yes` | `null` | `confirmation_required` |
+| Anything else went wrong inside the CLI (e.g. an `--output` file that cannot be written) | `null` | `unexpected_error` |
 
-Some API errors are a superset of that envelope and the extra fields are printed too: `limit` on plan/quota rejections, `reputation` on a reputation gate, and `sent`/`sent_count` on a partially applied `emails batch`.
+Some API errors are a superset of that envelope and the extra fields are printed too: `limit` on plan/quota rejections, `reputation` on a reputation gate, `sent`/`sent_count`/`failed_index` and `errors` (`{ index, name, message }` for each email left out) on a partially applied `emails batch`, and `retry_after` (seconds) when the API sent a `Retry-After` longer than the 30 seconds the CLI waits out by itself — run the command again after that long. Only `rate_limit_exceeded` (and a `reputation_limit_exceeded` marked retryable) is retried automatically; quota errors such as `daily_quota_exceeded` come back at once.
 
-One endpoint reports failure inside a `200` body rather than as an error: `webhooks test` returns `{ ok: false, error }` when the delivery did not land. The CLI prints that body to stdout and still exits `1`, so `senddart webhooks test wh_123 && deploy` behaves as you would expect.
+### Destructive commands need `--yes`
+
+`domains delete`, `inboxes delete`, `audiences delete`, `api-keys delete`, `suppressions delete`, `segments move --all` and `campaigns remove-bounced-contacts` change nothing unless you pass `--yes`. Without it they print a `confirmation_required` error saying what they would do, send nothing and exit `1` — so a script that drops the flag fails loudly instead of deleting. (`segments move --all --preview` and a single-contact `segments move --contact-id` need no `--yes`.) This is new in 1.2.0: add `--yes` to scripts that ran these commands before.
+
+```bash
+senddart domains delete dom_123          # → confirmation_required, nothing deleted
+senddart domains delete dom_123 --yes    # deletes it
+```
+
+`webhooks test` and `webhooks replay-event` fail with `webhook_delivery_failed` (`422`) when your endpoint did not take the delivery; the error object also carries `delivered: false` and the attempt's fields (`status` / `error` for a test, `attempt` / `event` for a replay), and the command exits `1`, so `senddart webhooks test wh_123 && deploy` behaves as you would expect. Testing a disabled endpoint is a `422 validation_error` and sends nothing.
 
 `--help` works at every level: `senddart --help`, `senddart emails --help`, `senddart emails send --help`.
 
@@ -76,7 +92,7 @@ senddart emails attachment em_123 att_456
 
 `delivered@test.senddart.com` above is the mailbox simulator: it is intercepted before the provider is contacted and synthesizes the documented outcome (`bounced@`, `complained@` and `suppressed@` produce the other three; `delivered@`, `bounced@` and `complained@` also accept a `+label` suffix, `suppressed@` does not). Two things to know when you script against it — it only fires on an **immediate** send, so pairing it with a future `--scheduled-at` skips the simulator and the address is treated as suppressed (`422`); and quota is debited per recipient exactly like a real send. Documentation domains (`example.com`, `example.net`, `example.org`, anything under `.test` / `.invalid` / `.localhost` / `.example`) are blocked outright and never reach a mailbox, so do not use them as stand-in recipients.
 
-Attach files with `--attachment <path>` (read and base64-encoded locally) or `--attachment-url <url>` (fetched server-side). Both are repeatable; the API caps an attachment at 25 MB and a message at 40 MB decoded, and the CLI checks local files against those limits before sending.
+Attach files with `--attachment <path>` (read and base64-encoded locally) or `--attachment-url <url>` (fetched server-side). Both are repeatable. The API caps an attachment at 25 MB and a message at 27 MB decoded, but a local file travels inside the request as base64, and the request-size limit makes **3 MB of local files in all** the practical ceiling: the CLI refuses more before sending. Host anything larger (your own storage or CDN) and pass its URL with `--attachment-url`. The same limit applies to `inboxes threads reply`, `inboxes threads forward` (both also take `--attachment-url`) and `inboxes drafts create` (inline files only — link to larger ones in the body).
 
 ```bash
 senddart emails send --from hi@yourdomain.com --to delivered@test.senddart.com --subject 'Your invoice' \
@@ -85,7 +101,7 @@ senddart emails send --to delivered@test.senddart.com \
   --template-alias welcome --variables '{"first_name":"Ada"}'
 ```
 
-`--idempotency-key` accepts **1–255 characters**, measured after the server trims the value — 255, not 256 — and is honoured by `emails send`, `emails batch`, `emails receiving reply`, `emails receiving forward`, `campaigns test`, `inboxes threads reply`, `inboxes threads forward` and `inboxes drafts send`. The CLI sends the key verbatim and lets the server be the authority: an out-of-range key comes back as `400 invalid_idempotency_key`. Reusing a key with a different body is rejected (`409 invalid_idempotent_request`); replaying it with the same body returns the original response instead of sending twice. Every other command ignores the header, so a retry there creates a second resource.
+`--idempotency-key` accepts **1–255 characters**, measured after the server trims the value — 255, not 256 — and is honoured by `emails send`, `emails batch`, `emails receiving reply`, `emails receiving forward`, `campaigns create`, `campaigns followup-create`, `campaigns test`, `inboxes threads reply`, `inboxes threads forward` and `inboxes drafts send`. The CLI sends the key verbatim and lets the server be the authority: an out-of-range key comes back as `400 invalid_idempotency_key`. Reusing a key with a different body is rejected (`409 invalid_idempotent_request`); replaying it with the same body returns the original response instead of sending twice. Every other command ignores the header, so a retry there creates a second resource.
 
 Batch-send up to 100 emails in one request from a JSON file (an array of send payloads) or inline JSON:
 
@@ -104,8 +120,8 @@ senddart emails receiving get rem_123
 senddart emails receiving attachments rem_123
 senddart emails receiving attachment rem_123 att_456 --output invoice.pdf   # default filename: the attachment id
 senddart emails receiving raw rem_123 --output message.eml                  # default filename: <id>.eml
-senddart emails receiving forward rem_123 --from you@yourdomain.com --to delivered@test.senddart.com
-senddart emails receiving reply rem_123 --from you@yourdomain.com --html '<p>thanks!</p>'
+senddart emails receiving forward rem_123 --from you@yourdomain.com --to delivered@test.senddart.com   # full-access key
+senddart emails receiving reply rem_123 --from you@yourdomain.com --html '<p>thanks!</p>'             # full-access key
 senddart emails receiving mark-read rem_123            # --unread to mark it unread again
 senddart emails receiving delete rem_123
 ```
@@ -116,6 +132,7 @@ senddart emails receiving delete rem_123
 
 ```bash
 senddart domains add yourdomain.com
+senddart domains add yourdomain.com --tracking-subdomain email --custom-tracking   # tracking links on email.yourdomain.com
 senddart domains list
 senddart domains get dom_123
 senddart domains verify dom_123
@@ -123,7 +140,7 @@ senddart domains update dom_123 --click-tracking --tls enforced
 senddart domains update dom_123 --custom-return-path mail --receiving
 senddart domains mx-check yourdomain.com
 senddart domains records-csv dom_123 --output dns.csv   # default filename: <id>-dns-records.csv
-senddart domains delete dom_123
+senddart domains delete dom_123 --yes
 ```
 
 `records-csv` answers `text/csv`, not JSON, so the CLI writes it to `--output` (or the default filename) and prints where it landed — the same shape as the `emails receiving` binary downloads.
@@ -160,13 +177,14 @@ senddart contacts add-to-segment con_123 seg_123
 senddart contacts remove-from-segment con_123 seg_123
 senddart contacts topics con_123
 senddart contacts set-topics con_123 --topics '[{"id":"top_123","subscription":"opt_out"}]'
+senddart contacts segments ada@yourdomain.com --domain yourdomain.com   # by email: which domain's contact (segments, topics, add/remove, set-topics)
 senddart contacts delete con_123
 ```
 
 Bulk-import a CSV. Files up to 5 MB / 10,000 rows go inline with `--csv`; anything larger is uploaded directly to storage first — mint a presigned URL, `PUT` the file to it, then finish the import with the `storage_key` it returned:
 
 ```bash
-senddart contacts import aud_123 --csv ./contacts.csv --segment-id seg_123
+senddart contacts import aud_123 --csv ./contacts.csv --segment-id seg_123   # output: bad_rows [{ row, reason }], duplicate_rows
 senddart contacts import-upload aud_123 --csv ./big-list.csv     # → { storage_key, upload_url, max_bytes, ... }
 curl -X PUT --upload-file ./big-list.csv "$UPLOAD_URL"
 senddart contacts import-preview aud_123 --storage-key "$STORAGE_KEY"   # optional: counts, columns, header_row, mapping — nothing is written
@@ -201,7 +219,7 @@ senddart audiences create --name Newsletter
 senddart audiences list
 senddart audiences update aud_123 --name 'Newsletter EU'
 senddart audiences import-sheet aud_123 --url 'https://docs.google.com/spreadsheets/d/...' --segment-name 'July leads'
-senddart audiences delete aud_123
+senddart audiences delete aud_123 --yes     # and every contact in it
 ```
 
 ### Segments & topics
@@ -212,7 +230,7 @@ senddart segments create --domain yourdomain.com --name Actives --filter '{"stat
 senddart segments list --domain yourdomain.com
 senddart segments contacts seg_123
 senddart segments move seg_123 --destination-id seg_456 --all --preview   # check first…
-senddart segments move seg_123 --destination-id seg_456 --all             # …then move (or --contact-id con_1)
+senddart segments move seg_123 --destination-id seg_456 --all --yes       # …then move (or --contact-id con_1)
 
 senddart topics create --domain yourdomain.com --name 'Product updates' --default-subscription opt_in
 senddart topics list --domain yourdomain.com
@@ -228,7 +246,10 @@ senddart campaigns create --domain yourdomain.com --from 'Acme <hi@yourdomain.co
   --followups '[{"condition":"not_opened","delay":"2 days","html":"<p>Did you see this?</p>"}]'
 senddart campaigns send camp_123
 senddart campaigns send camp_123 --scheduled-at 2026-08-01T09:00:00Z
-senddart campaigns send camp_123 --scheduled-at 'in 1 min'
+senddart campaigns send camp_123 --scheduled-at 'in 1 min'        # must be in the future
+senddart campaigns send camp_123 --recipient-limit 500             # a manual batch: the next 500 not yet attempted
+senddart campaigns create --domain yourdomain.com --from 'Acme <hi@yourdomain.com>' \
+  --subject 'Launch' --html '<p>…</p>' --send --idempotency-key launch-2026-12   # a retry cannot send it twice
 senddart campaigns stats camp_123
 senddart campaigns engagement camp_123    # who opened, clicked and replied (each list capped at 500 rows)
 senddart campaigns recipients camp_123 --type clicked --limit 50   # page with --after <last row id>
@@ -242,10 +263,12 @@ senddart campaigns save-template camp_123      # new draft template from its con
 senddart campaigns batches camp_123            # daily-batch progress
 senddart campaigns continue camp_123           # resume a paused send once the checks pass
 senddart campaigns bounced-contacts camp_123   # count, sample and a version…
-senddart campaigns remove-bounced-contacts camp_123 <version>   # …that proves you reviewed the list
+senddart campaigns remove-bounced-contacts camp_123 <version> --yes   # …that proves you reviewed the list
 
-# Follow-ups on a sending or sent campaign (max 5 active)
-senddart campaigns followup-create camp_123 --condition opened --delay-days 1 --delay-hours 0 --html '<p>Did you see this?</p>'
+# Follow-ups on a sending or sent campaign (max 5 active). Inline --followups
+# from `campaigns create` are a different kind: followup-get/-update/-cancel
+# answer 404 for them.
+senddart campaigns followup-create camp_123 --condition opened --delay-days 1 --delay-hours 0 --html '<p>Did you see this?</p>' --idempotency-key camp_123-fu-1
 senddart campaigns followup-get camp_123 cfu_123
 senddart campaigns followup-update camp_123 cfu_123 --condition opened --delay-days 2 --delay-hours 0 --html '<p>…</p>' --resend-previously-sent
 senddart campaigns followup-cancel camp_123 cfu_123
@@ -257,6 +280,7 @@ senddart campaigns followup-cancel camp_123 cfu_123
 senddart templates create --name Welcome --subject 'Hi {{first_name}}' --html '<p>Welcome!</p>'
 senddart templates list
 senddart templates list --folder-id root     # a folder id, or root = templates in no folder
+senddart templates list --search welcome --status published   # name, alias or subject; draft | published
 senddart templates duplicate tmpl_123 --name 'Welcome v2'
 senddart templates publish tmpl_123
 
@@ -288,13 +312,15 @@ senddart automations stop auto_123
 senddart automations duplicate auto_123      # disabled copy
 # Re-enabling after contacts waited over an hour answers 409 waiting_enrollments (waiting, oldest):
 senddart automations update auto_123 --status enabled --on-waiting skip_waiting   # or resume
+# A scheduled automation bigger than the runs left answers 409 insufficient_automation_runs (contacts, runs_left):
+senddart automations update auto_123 --status enabled --allow-partial
 
 # Author (or extend) the step graph from a prompt — the automation must be stopped, and this spends AI credits
 senddart automations ai auto_123 --prompt 'Welcome new signups, then nudge anyone who has not opened after 2 days'
 senddart automations ai auto_123 --prompt 'Send the upgrade nudge' --attach-from step_3 --attach-type condition_met
 
 # Fire a custom event — only yourdomain.com's automations are triggered
-senddart events send --domain yourdomain.com --name signup.completed --email ada@yourdomain.com --data '{"plan":"pro"}'
+senddart events send --domain yourdomain.com --name signup.completed --email ada@yourdomain.com --data '{"plan":"pro"}'   # run_limit_reached: true when the run limit kept the contact out
 senddart events list
 senddart events get signup.completed          # by id or name
 senddart events create --name signup.completed --schema '{"plan":"string"}'
@@ -308,7 +334,7 @@ senddart webhooks create --endpoint https://yourapp.com/hooks --events email.del
 senddart webhooks rotate wh_123
 senddart webhooks test wh_123
 senddart webhooks events wh_123 --status failed --type email.bounced   # what the endpoint was sent, newest first
-senddart webhooks event wh_123 msg_123            # with the payload
+senddart webhooks event wh_123 msg_123            # payload = the posted body { type, created_at, data }
 senddart webhooks event-attempts wh_123 msg_123
 senddart webhooks replay-event wh_123 msg_123     # one attempt now, same payload and id
 senddart webhooks verify --secret whsec_xxx --payload-file ./delivery.json \
@@ -317,7 +343,7 @@ senddart webhooks verify --secret whsec_xxx --payload-file ./delivery.json \
 senddart api-keys list          # rows include total_uses and created_by
 senddart api-keys create --name CI --permission sending_access --domain-id dom_123   # prints the secret token once
 senddart api-keys update key_123 --name 'CI (prod)'   # or --permission, --domain-id, --all-domains
-senddart api-keys delete key_123                      # revoke
+senddart api-keys delete key_123 --yes                # revoke
 senddart account get            # the account this key belongs to (plan, status, timezone)
 senddart usage get              # usage meters and limits (limit null = unlimited)
 
@@ -328,7 +354,7 @@ senddart polls list
 senddart polls get em_123
 ```
 
-`webhooks verify` is the only command that makes no HTTP request: it recomputes the delivery signature locally and prints `{ valid, reason }`. It is also the only command that needs **no API key** — it never contacts the API, so a webhook receiver can run it without holding a send-capable key. Pass the **exact raw body bytes** your endpoint received via `--payload` or `--payload-file` — re-serialized JSON will not match. `--tolerance <seconds>` caps timestamp skew (default `300`; `0` skips the freshness check). Note the exit code is `0` whenever the check ran, whatever the verdict — branch on `.valid`, not on `$?` (unlike `webhooks test`, which exits `1` on a failed delivery).
+`webhooks verify` is the only command that makes no HTTP request: it recomputes the delivery signature locally and prints `{ valid, reason }`. It is also the only command that needs **no API key** — it never contacts the API, so a webhook receiver can run it without holding a send-capable key. Pass the **exact raw body bytes** your endpoint received via `--payload` or `--payload-file` — re-serialized JSON will not match. `--tolerance <seconds>` caps timestamp skew (default `300`; `0` skips the freshness check). Note the exit code is `0` whenever the check ran, whatever the verdict — branch on `.valid`, not on `$?` (unlike `webhooks test`, which exits `1` with a `webhook_delivery_failed` error on a failed delivery).
 
 #### API keys need full access to change
 
@@ -340,21 +366,23 @@ senddart polls get em_123
 senddart suppressions add ada@example.com          # already listed: the existing row comes back
 senddart suppressions list --origin bounce --search example.com --limit 50
 senddart suppressions get ada@example.com          # by id or address
-senddart suppressions delete ada@example.com       # by address: every row for it
+senddart suppressions delete ada@example.com --yes # by address: every row for it
 senddart suppressions batch-add --emails a@x.com,b@x.com   # or --file list.txt (one per line); ≤1000, skipped ones listed
 senddart suppressions batch-remove --ids 41,42 --emails c@x.com
 ```
 
 ### Inboxes
 
-Reads need read access; changes need a full-access key; `threads reply`, `threads forward` and `drafts send` need write **and** send scope.
+Reads need read access; changes need a full-access key; `threads reply`, `threads forward` and `drafts send` need write **and** send scope, and their output lists `suppressed` recipients (left out, on the suppression list) and, for a forward, `skipped_attachments`. An inbox's `domain_status` says whether its domain is still verified.
 
 ```bash
 senddart inboxes create --email-address support@yourdomain.com --name Support   # --receiving domain|forward if the domain does not receive yet
 senddart inboxes list
 senddart inboxes update inb_123 --from-name 'Ada from Support' --view-mode board
+senddart inboxes import inb_123 --all     # file mail the address got before the inbox existed (without --all: one call; repeat while "more")
 senddart inboxes labels create inb_123 --name Urgent --color red
 senddart inboxes labels list inb_123
+senddart inboxes delete inb_123 --yes     # with its threads, labels and drafts (the mail stays under Emails)
 
 senddart inboxes threads list inb_123 --folder inbox --unread --limit 20     # page with --after <last thread id>
 senddart inboxes threads search inb_123 --query invoice --from carol@example.org
@@ -365,7 +393,8 @@ senddart inboxes threads remove-label inb_123 thr_123 lbl_1
 senddart inboxes threads delete inb_123 thr_123      # to Trash; again = for good
 senddart inboxes threads emails inb_123 thr_123
 senddart inboxes threads reply inb_123 thr_123 msg_123 --text 'Refund issued.' --idempotency-key refund-1041
-senddart inboxes threads forward inb_123 thr_123 msg_123 --to colleague@example.org
+senddart inboxes threads forward inb_123 thr_123 msg_123 --to colleague@example.org --attachment-url https://cdn.example.com/report.pdf
+# Local --attachment files on reply, forward and drafts create: up to 3 MB in all (host larger ones)
 
 senddart inboxes drafts create inb_123 --mode reply --email-id msg_123 --text 'Hi'
 senddart inboxes drafts update inb_123 drf_123 --subject 'Your refund'
@@ -433,7 +462,9 @@ senddart domains tracking-health dom_123
 
 Automatic retries consider only 429/503. They stop on an original email `id`,
 positive `sent_count`, nonempty `sent` or `reserved`, or `batch_incomplete`.
-An ordinary rate limit can retry; a generic 503 can retry a read or a send with
+A 429 retries only as `rate_limit_exceeded` (or a `reputation_limit_exceeded`
+marked retryable), never as a quota error, and never past a `Retry-After` over
+30 seconds; a generic 503 can retry a read or a send with
 the same supported key. Other writes retry only documented pre-processing
 rejections (`service_unavailable`, `sending_service_unavailable`,
 `sending_configuration_unavailable`, `contacts_busy`, `contacts_timeout`).

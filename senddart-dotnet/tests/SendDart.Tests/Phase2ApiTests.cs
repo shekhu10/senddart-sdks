@@ -214,6 +214,19 @@ public class Phase2ApiTests
         AssertRequest(stub, HttpMethod.Get, "/templates?folder_id=root");
     }
 
+    /// <summary>Search (name, alias or subject) and Status combine with FolderId; null filters are not sent.</summary>
+    [Fact]
+    public async Task TemplateList_SearchAndStatusFilters()
+    {
+        var (client, stub) = CreateClient("""{"object":"list","has_more":false,"data":[]}""");
+        await client.TemplateListAsync(new TemplateListOptions { Limit = 5, FolderId = "f_1", Search = "welcome mail", Status = "published" });
+        AssertRequest(stub, HttpMethod.Get, "/templates?limit=5&folder_id=f_1&search=welcome%20mail&status=published");
+        await client.TemplateListAsync(new TemplateListOptions { Status = "draft" });
+        AssertRequest(stub, HttpMethod.Get, "/templates?status=draft");
+        await client.TemplateListAsync(new TemplateListOptions());
+        AssertRequest(stub, HttpMethod.Get, "/templates");
+    }
+
     [Fact]
     public async Task AutomationRuns_CancelAndDateFilters()
     {

@@ -4,6 +4,7 @@ import com.senddart.ListParams;
 import com.senddart.SendDartResponse;
 import com.senddart.http.ApiClient;
 import com.senddart.http.Query;
+import com.senddart.http.Urls;
 import com.senddart.requests.BatchContactsRequest;
 import com.senddart.requests.CreateContactRequest;
 import com.senddart.requests.ImportContactsRequest;
@@ -15,7 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Contacts (DOMAIN-FIRST) — {@code senddart.comntacts()}. Each sending
+ * Contacts (DOMAIN-FIRST) — {@code senddart.contacts()}. Each sending
  * domain has its own contact pool: the flat {@code /contacts} API requires a
  * {@code domain}, while the nested {@code /audiences/:id/contacts} API derives
  * the pool from the audience in the path. The same email address on two
@@ -105,7 +106,10 @@ public final class Contacts extends Resource {
      * Bulk-import contacts from inline CSV text, or from a file already sent
      * to the presigned URL from {@link #createImportUpload(String, String, long)}
      * (upsert by email; non-builtin columns auto-registered as custom
-     * properties unless {@code createProperties(false)}).
+     * properties unless {@code createProperties(false)}). The answer adds
+     * {@code bad_rows} (the first skipped rows, at most 20, each
+     * {@code { row, reason }}) and {@code duplicate_rows} (rows that repeated an
+     * email from an earlier row) to the usual counters.
      * {@code POST /audiences/:id/contacts/import}
      */
     public SendDartResponse importCsv(ImportContactsRequest request) {
@@ -209,9 +213,27 @@ public final class Contacts extends Resource {
         return api.request("POST", "/contacts/" + enc(id) + "/segments/" + enc(segmentId));
     }
 
+    /**
+     * {@link #addToSegment(String, String)} for a contact addressed by email that
+     * is a contact on several domains: {@code domain} says which one
+     * ({@code null} sends none). {@code POST /contacts/:id/segments/:segmentId?domain=}
+     */
+    public SendDartResponse addToSegment(String id, String segmentId, String domain) {
+        return api.request("POST", withDomain("/contacts/" + enc(id) + "/segments/" + enc(segmentId), domain));
+    }
+
     /** Remove a contact from a segment. {@code DELETE /contacts/:id/segments/:segmentId} */
     public SendDartResponse removeFromSegment(String id, String segmentId) {
         return api.request("DELETE", "/contacts/" + enc(id) + "/segments/" + enc(segmentId));
+    }
+
+    /**
+     * {@link #removeFromSegment(String, String)} for a contact addressed by email
+     * on several domains: {@code domain} says which one.
+     * {@code DELETE /contacts/:id/segments/:segmentId?domain=}
+     */
+    public SendDartResponse removeFromSegment(String id, String segmentId, String domain) {
+        return api.request("DELETE", withDomain("/contacts/" + enc(id) + "/segments/" + enc(segmentId), domain));
     }
 
     /**
@@ -229,6 +251,15 @@ public final class Contacts extends Resource {
         return api.request("GET", "/contacts/" + enc(id) + "/segments" + paginate(params));
     }
 
+    /**
+     * {@link #listSegments(String, ListParams)} for a contact addressed by email
+     * on several domains: {@code domain} says which one.
+     * {@code GET /contacts/:id/segments?domain=}
+     */
+    public SendDartResponse listSegments(String id, ListParams params, String domain) {
+        return api.request("GET", withDomain("/contacts/" + enc(id) + "/segments" + paginate(params), domain));
+    }
+
     /** Get a contact's topic subscriptions. {@code GET /contacts/:id/topics} */
     public SendDartResponse getTopics(String id) { return getTopics(id, null); }
 
@@ -236,7 +267,24 @@ public final class Contacts extends Resource {
         return api.request("GET", "/contacts/" + enc(id) + "/topics" + paginate(params));
     }
 
-    /** Update a contact's topic subscriptions. {@code PATCH /contacts/:id/topics} */
+    /**
+     * {@link #getTopics(String, ListParams)} for a contact addressed by email,
+     * pinned to one domain's record. {@code GET /contacts/:id/topics?domain=}
+     */
+    public SendDartResponse getTopics(String id, ListParams params, String domain) {
+        return api.request("GET", withDomain("/contacts/" + enc(id) + "/topics" + paginate(params), domain));
+    }
+
+    /** {@code ?domain=} (or {@code &domain=}) on a path; a null or empty domain adds nothing. */
+    private static String withDomain(String path, String domain) {
+        if (domain == null || domain.isEmpty()) return path;
+        return path + (path.contains("?") ? "&" : "?") + "domain=" + Urls.encode(domain);
+    }
+
+    /**
+     * Update a contact's topic subscriptions; pin a contact addressed by email
+     * with {@code UpdateContactTopicsRequest.Builder#domain}. {@code PATCH /contacts/:id/topics}
+     */
     public SendDartResponse updateTopics(String id, UpdateContactTopicsRequest request) {
         return api.request("PATCH", "/contacts/" + enc(id) + "/topics", request);
     }

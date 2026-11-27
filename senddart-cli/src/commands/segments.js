@@ -44,7 +44,13 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    leaf(segments, 'move <id>', 'Move one contact (--contact-id) or all (--all) to another segment of the same audience')
+    leaf(segments, 'move <id>', 'Move one contact (--contact-id) or all (--all) to another segment of the same audience', {
+      // Only the bulk move needs --yes: one contact is easily moved back, and --preview moves nothing.
+      confirm: ({ opts, args: [id] }) =>
+        opts.all && !opts.contactId && !opts.preview
+          ? `This would move every contact in segment ${id} to segment ${opts.destinationId}.`
+          : null,
+    })
       .requiredOption('--destination-id <id>', 'the segment to move contacts into')
       .option('--contact-id <id>', 'move this one contact')
       .option('--all', 'move every contact in the segment')

@@ -19,6 +19,14 @@ module SendDart
     # Pages forward with `after` = the last item's id until `has_more` is
     # false (an `after` in params is the starting cursor). `before` is not
     # supported here — it pages backwards and cannot be combined with `after`.
+    #
+    # The cursor is the last row's "id", or its "email_id" for rows that have
+    # no id of their own (SendDart::Polls.list). A page that says `has_more`
+    # but offers no cursor to continue from (no rows, or a last row with
+    # neither key) raises SendDart::Error `pagination_error` rather than
+    # ending early and passing a partial list off as the whole one. A cursor
+    # that repeats ends the walk, so a server that ignores `after` cannot
+    # loop forever.
     def paginate(fetch = nil, params = {}, &block)
       if block
         raise ArgumentError, "SendDart.paginate takes a list method or a block, not both" if fetch.respond_to?(:call)
@@ -39,12 +47,32 @@ module SendDart
           data = page.is_a?(Hash) ? Array(page["data"]) : []
           data.each { |item| yielder << item }
 
-          last_id = data.last.is_a?(Hash) ? data.last["id"] : nil
-          break unless last_id && page["has_more"] == true
+          break unless page.is_a?(Hash) && page["has_more"] == true
 
-          page_params = Client.without(params, :after).merge(after: last_id)
+          cursor = page_cursor(data.last)
+          if cursor.nil?
+            raise SendDart::Error.new(
+              "SendDart.paginate: the page reports has_more but its last row has no `id` or `email_id` " \
+              "to continue from — stopping here would silently drop the remaining rows.",
+              status_code: 0,
+              error_name: "pagination_error"
+            )
+          end
+          break if cursor == Client.opt(page_params, :after).to_s
+
+          page_params = Client.without(params, :after).merge(after: cursor)
         end
       end
+    end
+
+    private
+
+    # The `after` cursor a row offers: its "id", else its "email_id".
+    def page_cursor(row)
+      return nil unless row.is_a?(Hash)
+
+      cursor = [row["id"], row["email_id"]].find { |v| (v.is_a?(String) && !v.empty?) || v.is_a?(Integer) }
+      cursor.nil? ? nil : cursor.to_s
     end
   end
 end

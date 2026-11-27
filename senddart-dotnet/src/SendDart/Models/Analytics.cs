@@ -192,4 +192,16 @@ public class TemplateListOptions
 
     /// <summary>A folder id, or <see cref="RootFolder"/>.</summary>
     public string? FolderId { get; set; }
+
+    /// <summary>
+    /// Only templates whose name, alias or subject contains this text. The
+    /// server keeps the first 200 characters. Null sends no filter.
+    /// </summary>
+    public string? Search { get; set; }
+
+    /// <summary>
+    /// Only <c>draft</c> or only <c>published</c> templates; anything else is a
+    /// 422 <c>validation_error</c>. Null sends no filter.
+    /// </summary>
+    public string? Status { get; set; }
 }

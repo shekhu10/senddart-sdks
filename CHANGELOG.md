@@ -1,5 +1,268 @@
 # SendDart SDKs
 
+<!-- Set the date when v1.2.0 is tagged. -->
+## 1.2.0 (unreleased)
+
+Safety release. All packages (npm, Python, Ruby, Go, Rust, Java, .NET, PHP,
+CLI) move in lock-step. No method was removed and every new parameter is
+optional, but several behaviour changes are deliberate — read "Check before
+upgrading" below. The CLI has one deliberate breaking change: destructive
+commands now need `--yes`.
+
+### Check before upgrading
+- Every SDK: quota 429s are no longer retried; a `Retry-After` over 30 s comes
+  back as the error; paging helpers raise `pagination_error` where they used
+  to stop silently; a failed webhook test or replay delivery is now an error
+  (`webhook_delivery_failed`) instead of `ok: false`.
+- Every SDK (API changes now surfaced): `events.send` no longer fails with
+  `429 automation_quota_exceeded` at the automation-run limit — read
+  `run_limit_reached` on the answer; enabling a scheduled automation can now
+  fail with `409 insufficient_automation_runs`.
+- Ruby: timeouts, DNS failures and dropped connections now raise
+  `SendDart::NetworkError` — code that rescued `Net::ReadTimeout`,
+  `SocketError` or `Errno::ECONNRESET` directly no longer catches them
+  (rescue `SendDart::Error`).
+- .NET: a timeout's error name is `network_error` (it was `timeout`; check
+  `ex.IsTimeout`). New members on `ISendDart` break classes that implement it
+  themselves. A caller-supplied `HttpClient` keeps its own `Timeout` (100 s by
+  default), which caps the 300 s floors — raise it for imports.
+- Go: `NewClient` no longer sets a 30 s timeout on the underlying
+  `http.Client`; `Client.Timeout` is the one setting, and `0` now really means
+  no timeout.
+- Rust: new public fields on option and response structs mean struct literals
+  without `..Default::default()` stop compiling. A client passed with
+  `with_client` keeps its own timeout, so it gets no per-route floors.
+- PHP: `$senddart->contacts->get([])` with no id now throws instead of
+  calling `/contacts/`.
+
+### Changed — every SDK
+- Timeouts: the long-running routes now wait at least their own server-side
+  budget, whatever the configured timeout says — batch send, contacts batch,
+  Google-Sheet import and AI automation creation 120 s; contact import, import
+  preview and segment move 300 s. A larger configured timeout is kept, a
+  disabled one stays disabled, and every other call keeps the 30 s default.
+  Before, the default gave up on work the server was still doing — for a batch,
+  without any way to tell what had already been sent.
+- Retries: a 429 is retried only for `rate_limit_exceeded`, or for
+  `reputation_limit_exceeded` when the response marks it
+  `reputation.retryable: true`. Quota errors (`daily_quota_exceeded`,
+  `monthly_quota_exceeded`, `contact_limit_reached`,
+  `automation_quota_exceeded`, `ai_credits_exceeded`, `max_active_keys`) and
+  unnamed 429s now come back at once instead of being retried until they fail
+  again.
+- A `Retry-After` longer than 30 s is no longer cut to 30 s and retried early
+  (to be refused again): the error comes back at once carrying the server's
+  value (`retry_after`, or the language's equivalent) for the caller to
+  schedule. A `Retry-After` of 30 s or less is still waited out.
+- Path ids: an empty id, `.` or `..` is refused with a client-side
+  `validation_error` (status 0) before any request. Percent-encoding leaves
+  them intact and URL resolution then collapses them, so a contact id of `..`
+  addressed its audience and an empty id the whole collection.
+- Auto-pagination helpers page on `email_id` when rows have no `id` (polls),
+  and raise a `pagination_error` instead of stopping silently when `has_more`
+  is true but the last row offers no cursor. (Rust has no helper; loop on
+  `has_more` with the poll's `email_id`.)
+- Docs: a campaign `scheduled_at` at or before now is a `422 validation_error`.
+- Webhooks: the API now answers a failed test delivery (`webhooks.test`) and
+  a failed event replay (`replayEvent`) with `422 webhook_delivery_failed`
+  instead of `200` with `ok: false`; the SDKs return it as the ordinary API
+  error with the name kept and the body's `delivered: false` and attempt
+  fields on it (npm also keeps the delivery's `error` string). Testing a
+  disabled endpoint is a `422 validation_error`. Code that checked
+  `data.ok === false` should check for that error instead. Result types gain
+  `delivered`.
+- Webhooks: an event's `payload` (`getEvent`, replay) is the whole posted
+  body, `{ type, created_at, data }` — the event's own fields are under
+  `data` — and is typed that way.
+
+### Added — every SDK
+- `campaigns.send` takes `recipient_limit` (a manual batch: the next N
+  recipients not attempted yet), and its result type covers the whole answer:
+  `id`, `status` (`queued` | `scheduled`), `scheduled_at`, `recipients`, and
+  `batch_id` / `selected_count` for a manual batch. Only `id` is guaranteed.
+- An optional idempotency key on campaign create (including `send: true`) and
+  campaign follow-up create, sent as `Idempotency-Key` exactly like email send.
+  A retry with the same key and body gets the first answer back instead of a
+  second campaign or follow-up. Nothing is generated for you; existing calls
+  are unchanged.
+- Campaign follow-up rows (`campaign.followups`) expose `mode`: `legacy` for
+  follow-ups created inline with the campaign — which the follow-up methods
+  (get / update / remove) answer `404` for, as their docs now say — and
+  `manual` / `auto` for ones made by `createFollowup`.
+- `templates.list` takes `search` (name, alias or subject, at most 200
+  characters) and `status` (`draft` | `published`) filters, combinable with
+  `folder_id`; nothing is sent when they are unset (CLI:
+  `templates list --search --status`).
+- Inbox import: `inboxes.import(id)` (`POST /inboxes/:id/import`) files mail
+  the inbox's address received before the inbox existed, or that live filing
+  missed, into its conversations. It answers `{ object: 'inbox_import',
+  inbox_id, imported, more }`; call again while `more` is true. Safe to
+  repeat; needs a full-access key. Where `import` is a keyword the method is
+  named for it (Python `Inboxes.import_mail`).
+- Inbox reply, forward and draft send results carry `suppressed` (recipients
+  left out because they are on the suppression list; always present, `[]` when
+  none) and `skipped_attachments` (original files that could not be attached,
+  only when there are some); a received-email forward carries
+  `skipped_attachments` too.
+- Inboxes carry `domain_status`: the status of the address's domain
+  (`verified`, `revoked`, …), or `null` when the workspace no longer has it.
+- Batch sends expose the emails left out: an inline batch where some emails
+  could not be mailed at all still sends the rest and answers
+  `errors: [{ index, name, message }]` beside `data`; a batch that fails part
+  way returns an error with `sent`, `failed_index` and `errors`; one where
+  nothing could be sent is a `422 validation_error` with `errors`. (npm types
+  them on `BatchSendResponse` and `SendDartError`; Python adds
+  `SendDartError.errors` / `.failed_index`.)
+- Docs: received-email reply and forward need a full-access key (write and
+  send scope).
+- Automations: enabling a scheduled automation whose contact pool is bigger
+  than the automation runs the plan has left answers
+  `409 insufficient_automation_runs` with `contacts` and `runs_left`;
+  `automations.update` takes `allow_partial: true` to enable it anyway (only
+  the first `runs_left` contacts are enrolled when it fires). CLI:
+  `automations update --allow-partial`.
+- `events.send` answers carry `run_limit_reached`: `true` when the plan's
+  automation-run limit kept the contact out of an automation. The event is
+  still recorded and still wakes runs already waiting for it (this used to be
+  a `429 automation_quota_exceeded`).
+- CSV contact import (`contacts.import`) answers carry `bad_rows` (the first
+  skipped rows, at most 20, as `{ row, reason }`; the header is row 1) and
+  `duplicate_rows` (rows whose email already appeared earlier in the file).
+- A contact given by email can name its `domain` on the segment and topic
+  calls: list segments, add to / remove from a segment, get topics (query
+  `domain`) and update topics (`domain` in the body). CLI: `--domain` on
+  `contacts segments | topics | add-to-segment | remove-from-segment |
+  set-topics`.
+
+### Language notes
+- npm: errors carry `retry_after` (seconds) whenever the response sent
+  `Retry-After`; new `SendCampaignOptions` / `CampaignSendResult` types;
+  `autoPaginate` accepts rows keyed by `email_id`; `campaigns.create` and
+  `campaigns.createFollowup` take an optional `RequestOptions`.
+- Python: `SendDartError.retry_after` now also reports a wait the client did
+  not sleep on; refused path ids and cursor-less pages raise `SendDartError`
+  with `status_code` 0; new `Campaigns.SendParams`; `Campaigns.create` and
+  `Campaigns.create_followup` take `options={"idempotency_key": ...}`.
+- Ruby: Net::HTTP no longer silently re-sends a GET, PUT or DELETE once after
+  a timeout or connection reset (`max_retries = 0`), so a lost thread DELETE
+  can no longer purge the thread from Trash; network failures are raised as
+  `SendDart::NetworkError < SendDart::Error` (`error_name` `network_error`,
+  original exception on `#cause`); a timeout of `0` disables it and `nil`
+  means the default; no `cgi` deprecation warning on new Rubies; option keys
+  are accepted in either spelling (`idempotency_key` / `idempotencyKey`);
+  auto-pagination works for polls; batch docs describe the queued (`202`,
+  `queued: true`) outcome; README idempotency wording corrected.
+- PHP: an empty `payload`, `schema` or `mapping` is sent as a JSON object, not
+  `[]`; filtered batch, contact and recipient arrays are re-indexed so they
+  stay JSON arrays; option keys are accepted in either spelling
+  (`idempotency_key` / `idempotencyKey`, `audience_id` / `audienceId`, …); new
+  `SendDartException::getRetryAfter()`; auto-pagination works for polls;
+  README idempotency wording corrected.
+- .NET: a timeout is reported as `network_error` like every other SDK
+  (`ex.IsTimeout` tells it apart); a 2xx answer that cannot be parsed keeps its
+  body on `ex.RawBody`, so a caller can see the send went through; new
+  `CampaignSendDetailedAsync` and `CampaignSendOptions.RecipientLimit`; new
+  `CampaignCreateWithIdempotencyKeyAsync` and
+  `CampaignCreateFollowupWithIdempotencyKeyAsync`; follow-ups carry `Mode`;
+  webhook test and replay results carry `Delivered`;
+  `TemplateListOptions.Search` / `Status`; a numeric received-attachment id is
+  read as well as a string one.
+- Go: `SendCampaignRequest.RecipientLimit` and `Campaigns.SendDetailed` (the
+  full answer); `Campaigns.CreateWithOptions` / `CreateFollowupWithOptions`
+  take the idempotency key; `ListTemplatesRequest.Search` / `Status`; an
+  inbox draft update can clear recipients and blank fields, and
+  `UpdateInboxRequest` gains `ClearName` / `ClearFromName` (the same
+  `omitempty` trap is fixed on automation connections and template
+  variables); nil params no longer panic (`Segments.List`, `Topics.List`, the
+  `Contacts` methods); a caller's own `http.Client` still refuses redirects;
+  a numeric received-attachment id is read as well as a string one.
+- Rust: `SendCampaignOptions::with_recipient_limit` and
+  `campaigns.send_detailed` (`CampaignSendResult`);
+  `campaigns.create_with_idempotency_key` /
+  `create_followup_with_idempotency_key`; `CampaignFollowupInfo.mode`;
+  `ListTemplatesParams::with_search` / `with_status`; domain create takes
+  `custom_tracking` and update `custom_return_path`; the "deprecated since"
+  notes now say 1.0.0, when those methods were really deprecated; idempotency
+  wording corrected; the `comntacts` typo is fixed; a numeric
+  received-attachment id is read as well as a string one.
+- Java: `campaigns().sendBatch(id, limit[, scheduledAt, timezone])`; an
+  optional idempotency key on `campaigns().create` (2 arguments) and
+  `createFollowup` (3 arguments); `CreateDomainRequest.customTracking`;
+  `ListTemplatesParams.search` / `status`; `Pages` pages polls by `email_id`;
+  the `comntacts` typo is fixed in the README and Javadoc.
+- Where the inbox, batch, automation and contact additions above are named
+  per language:
+  - Go: `Inboxes.Import`; `InboxSendResult.Suppressed` / `SkippedAttachments`;
+    `BatchSendResponse.Errors`, `SendDartError.FailedIndex` / `Errors`;
+    `UpdateAutomationRequest.AllowPartial`; `SendEventResponse.RunLimitReached`;
+    `ImportContactsResponse.BadRows` / `DuplicateRows`;
+    `Contacts.AddToSegmentInDomain`, `RemoveFromSegmentInDomain`,
+    `ListSegmentsInDomain`, `GetTopicsInDomain`, and
+    `UpdateContactTopicsRequest.Domain`.
+  - Rust: `inboxes.import` (`InboxImportResult`); `ApiError::failed_index()` /
+    `errors()`; `UpdateAutomationOptions::with_allow_partial`;
+    `contacts.add_to_segment_in_domain`, `remove_from_segment_in_domain`,
+    `list_segments_in_domain`, `get_topics_in_domain`, and
+    `UpdateContactTopicsOptions::with_domain`.
+  - Java: `inboxes().importMail(id)` (`import` is a keyword);
+    `SendDartException.getFailedIndex()` / `getErrors()`;
+    `UpdateAutomationRequest.Builder.allowPartial`; domain overloads of
+    `contacts().addToSegment`, `removeFromSegment`, `listSegments` and
+    `getTopics`.
+  - .NET: `InboxImportAsync`; `InboxSendResult.Suppressed` /
+    `SkippedAttachments`; `ex.Errors` / `ex.FailedIndex` and
+    `BatchSendResponse.Errors`; `AutomationUpdateOptions.AllowPartial`;
+    `EventSendResponse.RunLimitReached`; `ImportContactsResponse.BadRows` /
+    `DuplicateRows`; new `…InDomainAsync` contact methods (new names rather
+    than overloads, so existing calls keep compiling).
+  - Ruby / PHP: `Inboxes.import(id)` / `inboxes->import($id)`; batch errors on
+    `e.errors` / `getErrors()` and `e.failed_index` / `getFailedIndex()`; an
+    optional `domain` on the five contact segment and topic calls.
+
+### Changed — CLI (breaking)
+- `domains delete`, `inboxes delete`, `audiences delete`, `api-keys delete`,
+  `suppressions delete`, `segments move --all` and
+  `campaigns remove-bounced-contacts` now change nothing unless `--yes` is
+  passed. Without it they print a `confirmation_required` JSON error saying
+  what they would have done and exit 1. Add `--yes` to scripts that run these
+  commands. (`segments move --all --preview` and a single-contact
+  `segments move --contact-id` need no `--yes`.)
+
+### Added — CLI
+- `--timeout <ms>` on every command and the `SENDDART_TIMEOUT_MS` environment
+  variable (the flag wins; `0` disables). The long-running commands still wait
+  at least their route's budget.
+- `campaigns send --recipient-limit <n>` (manual batch).
+- `domains add --custom-tracking` / `--no-custom-tracking`.
+- `--idempotency-key` on `campaigns create` and `campaigns followup-create`.
+- `inboxes import <inboxId>` (one call) and `--all` (calls again while the
+  API says `more`, then prints the total `imported`).
+- Requires `senddart` ≥ 1.2.0, so every SDK change above applies.
+
+### Fixed — CLI
+- Every failure now prints the documented `{ statusCode, name, message }` JSON
+  object on stderr and exits 1: usage errors (missing or unknown flags and
+  arguments, unknown commands — `cli_error`; commander's plain `error: …`
+  line is gone) and unexpected exceptions, such as an `--output` file that
+  cannot be written (`unexpected_error`). Before, these printed a bare text
+  line instead.
+- `webhooks test` and `webhooks replay-event` print the
+  `webhook_delivery_failed` error object and exit 1 when the delivery failed
+  (an older API's `200 { ok: false }` still exits 1 too).
+- `emails send --attachment`: local files are now refused above 3 MB in all
+  (was 40 MB), with a message pointing at `--attachment-url`. They travel
+  inline as base64, and the request-size limit refused anything much larger
+  anyway — after reading and encoding it. The API's own caps are 25 MB per
+  file and 27 MB per message, which hosted `--attachment-url` files can use.
+  `inboxes threads reply`, `inboxes threads forward` and `inboxes drafts
+  create` apply the same limit (they had none); reply and forward gain
+  `--attachment-url`, while drafts take inline files only.
+
+### Notes
+- Server-side companions ship with the SendDart website, not in these
+  packages: numeric received-attachment ids are stringified by the API, and
+  the docs site's `comntacts` typo is fixed there.
+
 ## 1.1.1 (2026-11-22)
 
 Fix release. All packages (npm, Python, Ruby, Go, Rust, Java, .NET, PHP, CLI)

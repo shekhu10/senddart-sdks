@@ -224,10 +224,12 @@ public final class Phase2ApiTest {
         Check.eq("webhook event status", "failed", evs.getString("data.0.status"));
         mb.webhooks().listEvents("5");
         Check.eq("webhook events bare url", "https://api.test/webhooks/5/events", t.lastUrl);
-        t.respond(200, wev + ",\"payload\":{\"type\":\"email.bounced\"}}");
+        t.respond(200, wev + ",\"payload\":{\"type\":\"email.bounced\",\"created_at\":\"2026-11-01T00:00:00.000Z\","
+                + "\"data\":{\"email_id\":\"em_1\"}}}");
         SendDartResponse one = mb.webhooks().getEvent("5", "msg_1");
         Check.eq("webhook event get url", "https://api.test/webhooks/5/events/msg_1", t.lastUrl);
         Check.eq("webhook event payload", "email.bounced", one.getString("payload.type"));
+        Check.eq("webhook event payload data", "em_1", one.getString("payload.data.email_id"));
         t.respond(200, "{\"object\":\"list\",\"has_more\":false,\"data\":[{\"object\":\"webhook_event_attempt\","
                 + "\"id\":\"88\",\"event_id\":\"msg_1\",\"attempt\":1,\"status\":\"failed\",\"response_status\":500,"
                 + "\"error\":\"HTTP 500\",\"created_at\":\"2026-11-01T00:00:00.000Z\"}]}");
@@ -241,6 +243,20 @@ public final class Phase2ApiTest {
         Check.eq("webhook replay url", "https://api.test/webhooks/5/events/msg_1/replay", t.lastUrl);
         Check.eq("webhook replay attempt", "succeeded", rp.getString("attempt.status"));
         Check.eq("webhook replay event", "msg_1", rp.getString("event.id"));
+        // A replay the endpoint did not take is a 422 webhook_delivery_failed,
+        // the new attempt and the event in the error body.
+        t.respond(422, "{\"statusCode\":422,\"name\":\"webhook_delivery_failed\",\"message\":\"The endpoint timed out. "
+                + "The replay was not delivered.\",\"object\":\"webhook_event_replay\",\"id\":\"msg_1\",\"delivered\":false,"
+                + "\"attempt\":{\"object\":\"webhook_event_attempt\",\"attempt\":7,\"status\":\"failed\",\"error\":\"timeout\"},"
+                + "\"event\":" + wev + "}}");
+        try {
+            mb.webhooks().replayEvent("5", "msg_1");
+            Check.isTrue("failed replay throws", false);
+        } catch (SendDartException e) {
+            Check.eq("failed replay name", "webhook_delivery_failed", e.getName());
+            Check.eq("failed replay status", 422, e.getStatusCode());
+            Check.eq("failed replay attempt error", "timeout", e.get("attempt.error"));
+        }
 
         // --- templates: folder filter + new fields ---
         t.respond(200, "{\"object\":\"list\",\"has_more\":false,\"data\":[{\"id\":\"t_1\",\"folder_id\":\"f_1\"}]}");
@@ -249,6 +265,12 @@ public final class Phase2ApiTest {
         Check.eq("templates row folder_id", "f_1", tl.getString("data.0.folder_id"));
         mb.templates().list(ListTemplatesParams.builder().folderId(ListTemplatesParams.FOLDER_ROOT).build());
         Check.eq("templates root url", "https://api.test/templates?folder_id=root", t.lastUrl);
+        mb.templates().list(ListTemplatesParams.builder().folderId("f_1").search("order receipt")
+                .status(ListTemplatesParams.STATUS_PUBLISHED).build());
+        Check.eq("templates search + status url",
+                "https://api.test/templates?folder_id=f_1&search=order%20receipt&status=published", t.lastUrl);
+        mb.templates().list(ListTemplatesParams.builder().status(ListTemplatesParams.STATUS_DRAFT).build());
+        Check.eq("templates status-only url", "https://api.test/templates?status=draft", t.lastUrl);
         t.respond(200, "{\"object\":\"template\",\"id\":\"t_1\",\"folder_id\":null,\"created_by\":\"a@b.com\"}");
         Check.eq("template created_by", "a@b.com", mb.templates().get("t_1").getString("created_by"));
 

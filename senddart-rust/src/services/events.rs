@@ -87,6 +87,11 @@ pub struct SendEventResponse {
     pub contact_id: Option<String>,
     /// Number of automations the event enrolled the contact into.
     pub enrolled: Option<u64>,
+    /// `true` when the plan's automation-run limit kept the contact out of
+    /// an automation. The event is still recorded and still wakes runs
+    /// already waiting for it; the limit no longer answers `429`.
+    #[serde(default)]
+    pub run_limit_reached: bool,
 }
 
 /// Options for `events.create` — a custom-event definition
@@ -183,11 +188,14 @@ impl EventsSvc {
 
     /// Like [`send`](Self::send), with an `Idempotency-Key` header.
     ///
-    /// **The API ignores the header here.** Only send, batch, reply, and
-    /// forward implement idempotency, so a retry of this call
-    /// ingests the event a second time. De-duplicate on your side instead.
+    /// **The API ignores the header here.** Only the email sends, replies
+    /// and forwards, campaign test sends, inbox sends, campaign create and
+    /// campaign follow-up create implement idempotency (see
+    /// [`IDEMPOTENCY_KEY_MAX_LEN`](crate::IDEMPOTENCY_KEY_MAX_LEN)), so a
+    /// retry of this call ingests the event a second time. De-duplicate on
+    /// your side instead.
     #[deprecated(
-        since = "2.0.0",
+        since = "1.0.0",
         note = "POST /events/send does not honour Idempotency-Key — the header is ignored and a retry re-ingests the event. Use `send` and de-duplicate on your side."
     )]
     pub async fn send_with_idempotency_key(
@@ -208,8 +216,9 @@ impl EventsSvc {
     /// Create a custom-event definition. `POST /events`
     ///
     /// There is deliberately no `create_with_idempotency_key`: this endpoint
-    /// does not honour `Idempotency-Key` either — only send, batch, reply, and
-    /// forward do. A duplicate event name is already rejected
+    /// does not honour `Idempotency-Key` either (see
+    /// [`IDEMPOTENCY_KEY_MAX_LEN`](crate::IDEMPOTENCY_KEY_MAX_LEN) for the
+    /// routes that do). A duplicate event name is already rejected
     /// with a `422 validation_error`, so a retry is safe without one.
     pub async fn create(&self, options: CreateEventOptions) -> Result<EventDefinition> {
         self.config

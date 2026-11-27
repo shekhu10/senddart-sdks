@@ -80,7 +80,7 @@ class HeaderScriptedTransport extends CurlTransport
     {
         $this->calls++;
         return $this->calls === 1
-            ? ['status' => 429, 'body' => '{}', 'retryAfter' => '0', 'headers' => ['ratelimit-remaining' => '0', 'retry-after' => '0']]
+            ? ['status' => 429, 'body' => '{"name":"rate_limit_exceeded"}', 'retryAfter' => '0', 'headers' => ['ratelimit-remaining' => '0', 'retry-after' => '0']]
             : ['status' => 200, 'body' => '{"id":"x"}', 'retryAfter' => null, 'headers' => ['ratelimit-remaining' => '9']];
     }
     protected function sleepSeconds(float $seconds): void
@@ -162,3 +162,62 @@ try {
     $caught = $e;
 }
 check('autoPaginate: before is rejected', $caught instanceof InvalidArgumentException);
+
+// ---- autoPaginate(): rows without an id are paged by email_id (polls) (SD16) ----
+[$mb, $t] = make_client();
+$t->queue(200, ['object' => 'list', 'has_more' => true, 'data' => [
+    ['object' => 'poll', 'email_id' => 'em_1'], ['object' => 'poll', 'email_id' => 'em_2'],
+]]);
+$t->queue(200, ['object' => 'list', 'has_more' => false, 'data' => [['object' => 'poll', 'email_id' => 'em_3']]]);
+$rows = iterator_to_array($mb->autoPaginate([$mb->polls, 'list'], ['limit' => 2]), false);
+check_same('autoPaginate (polls): every row', ['em_1', 'em_2', 'em_3'], array_column($rows, 'email_id'));
+check_same('autoPaginate (polls): cursor is the last email_id', '/polls?limit=2&after=em_2', $t->lastPath());
+
+[$mb, $t] = make_client();
+$t->queue(200, ['object' => 'list', 'has_more' => true, 'data' => [['id' => 'row_1', 'email_id' => 'em_9']]]);
+$t->queue(200, ['object' => 'list', 'has_more' => false, 'data' => []]);
+iterator_to_array($mb->autoPaginate([$mb->campaigns, 'list'], ['limit' => 1]), false);
+check_same('autoPaginate: id is preferred over email_id', '/campaigns?limit=1&after=row_1', $t->lastPath());
+
+// has_more with nothing to continue from used to end the loop quietly,
+// handing back a partial list as though it were complete.
+foreach ([[['name' => 'no id here']], [['id' => '']], [['id' => null, 'email_id' => null]], ['not a row'], []] as $data) {
+    [$mb, $t] = make_client();
+    $t->queue(200, ['object' => 'list', 'has_more' => true, 'data' => $data]);
+    $t->queue(200, ['object' => 'list', 'has_more' => false, 'data' => [['id' => 'never']]]);
+    $yielded = [];
+    $caught = null;
+    try {
+        foreach ($mb->autoPaginate([$mb->campaigns, 'list'], ['limit' => 1]) as $row) {
+            $yielded[] = $row;
+        }
+    } catch (SendDartException $e) {
+        $caught = $e;
+    }
+    $label = json_encode($data);
+    check_same("autoPaginate: has_more without a cursor throws pagination_error ({$label})", 'pagination_error', $caught?->getName());
+    check_same("autoPaginate: … with status 0 ({$label})", 0, $caught?->getStatusCode());
+    check_same("autoPaginate: … after yielding the rows that did arrive ({$label})", $data, $yielded);
+    check_same("autoPaginate: … and fetching no further page ({$label})", 1, count($t->requests));
+}
+
+// A server that ignores 'after' would hand back the same page for ever.
+[$mb, $t] = make_client();
+for ($i = 0; $i < 3; $i++) {
+    $t->queue(200, ['object' => 'list', 'has_more' => true, 'data' => [['id' => 'c1'], ['id' => 'c2']]]);
+}
+$ids = array_column(iterator_to_array($mb->autoPaginate([$mb->campaigns, 'list'], ['limit' => 2]), false), 'id');
+check_same('autoPaginate: a repeated cursor ends the walk', ['c1', 'c2', 'c1', 'c2'], $ids);
+check_same('autoPaginate: … after two requests', 2, count($t->requests));
+[$mb, $t] = make_client();
+$t->queue(200, ['object' => 'list', 'has_more' => true, 'data' => [['id' => 'k4']]]);
+$t->queue(200, ['object' => 'list', 'has_more' => false, 'data' => [['id' => 'k9']]]);
+iterator_to_array($mb->autoPaginate([$mb->campaigns, 'list'], ['limit' => 1, 'after' => 'k4']), false);
+check_same('autoPaginate: a first page ending on the starting cursor is not requested again', 1, count($t->requests));
+
+// has_more false (or absent) still ends quietly, whatever the rows look like.
+[$mb, $t] = make_client();
+$t->queue(200, ['object' => 'list', 'has_more' => false, 'data' => [['name' => 'no id']]]);
+check_same('autoPaginate: has_more false with id-less rows', 1, count(iterator_to_array($mb->autoPaginate([$mb->campaigns, 'list']), false)));
+$t->queue(200, ['object' => 'list', 'data' => []]);
+check_same('autoPaginate: has_more absent', [], iterator_to_array($mb->autoPaginate([$mb->campaigns, 'list']), false));

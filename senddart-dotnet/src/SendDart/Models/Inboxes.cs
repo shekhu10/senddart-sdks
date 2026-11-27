@@ -31,6 +31,10 @@ public class Inbox
     [JsonPropertyName("domain")]
     public string? Domain { get; set; }
 
+    /// <summary>The inbox domain's verification status (e.g. <c>verified</c>), or null.</summary>
+    [JsonPropertyName("domain_status")]
+    public string? DomainStatus { get; set; }
+
     /// <summary>How mail reaches it: <c>forward</c> | <c>ready</c> | <c>pending</c> | <c>off</c>.</summary>
     [JsonPropertyName("receiving")]
     public string Receiving { get; set; } = null!;
@@ -179,7 +183,9 @@ public class InboxThreadDeleted : InboxItemDeleted
 /// <summary>A file on a thread email.</summary>
 public class InboxEmailAttachment
 {
+    /// <summary>The attachment id; a numeric id on an older received file is read as its string form.</summary>
     [JsonPropertyName("id")]
+    [JsonConverter(typeof(StringOrNumberConverter))]
     public string Id { get; set; } = null!;
 
     [JsonPropertyName("filename")]
@@ -354,6 +360,42 @@ public class InboxSendResult
 
     [JsonPropertyName("thread_id")]
     public string? ThreadId { get; set; }
+
+    /// <summary>
+    /// Recipients left out because they are on the suppression list. Always
+    /// sent by the API (usually empty); empty from an older server.
+    /// </summary>
+    [JsonPropertyName("suppressed")]
+    public List<string> Suppressed { get; set; } = new();
+
+    /// <summary>
+    /// The original message's files that could not be attached, by name; null
+    /// when every file was attached (or there were none).
+    /// </summary>
+    [JsonPropertyName("skipped_attachments")]
+    public List<string>? SkippedAttachments { get; set; }
+}
+
+/// <summary>
+/// Answer of POST /inboxes/:id/import: how many earlier messages this call
+/// filed, and whether there is more to import (call again while
+/// <see cref="More"/> is true).
+/// </summary>
+public class InboxImportResult
+{
+    [JsonPropertyName("object")]
+    public string Object { get; set; } = "inbox_import";
+
+    [JsonPropertyName("inbox_id")]
+    public string InboxId { get; set; } = null!;
+
+    /// <summary>Messages filed into the inbox's conversations by this call.</summary>
+    [JsonPropertyName("imported")]
+    public int Imported { get; set; }
+
+    /// <summary>True while there is still mail to import — call again.</summary>
+    [JsonPropertyName("more")]
+    public bool More { get; set; }
 }
 
 /// <summary>

@@ -77,6 +77,15 @@ catch (SendDartException ex)
 `ex.Extra` holds every additive field unparsed, so a field newer than this SDK
 version is still reachable.
 
+Three names are raised by the client itself: `network_error` (`StatusCode` 0 —
+a timeout, DNS failure, refused or reset connection; see below),
+`validation_error` (`StatusCode` 0) when an id is empty, `"."` or `".."` — it
+could not be put in the URL without landing on a different endpoint, so nothing
+is sent — and `invalid_response` (with the real 2xx status) when a **successful**
+answer could not be read. The request went through in that last case — a send
+went out — so read `ex.RawBody` (it usually still names the id) instead of
+repeating the call.
+
 Every request carries `Authorization: Bearer <your key>` and a non-empty
 `User-Agent` (`senddart-dotnet/<version>`). The API rejects a request with a
 missing User-Agent with HTTP 403 `validation_error`, so the header is not
@@ -109,7 +118,7 @@ ISendDart senddart = SendDartClient.Create("mb_xxxxxxxxx", new SendDartClientOpt
     BaseUrl = "https://www.senddart.com/api",   // override your API host
     HttpClient = myPooledHttpClient,              // e.g. from IHttpClientFactory
     Timeout = TimeSpan.FromSeconds(30),           // per attempt; Zero disables
-    MaxRetries = 2,                               // 429/503 only; 0 disables
+    MaxRetries = 2,                               // rate-limit 429s and 503s only; 0 disables
 });
 ```
 
@@ -120,16 +129,45 @@ when it created it — a client you supply via `HttpClient` stays yours.
 ### Timeouts, retries & rate limits
 
 `Timeout` (default 30s) applies to **each attempt**, so a retry gets a fresh
-budget. Exceeding it throws a `SendDartException` with `Name == "timeout"` and
-`StatusCode == 0`; a connection failure throws `Name == "network_error"`, also
-with `StatusCode == 0`. Neither is retried — the request may already have been
-applied.
+budget. A few requests keep the server busy for longer than 30 seconds, so they
+run with a **floor** — the larger of `Timeout` and the value below — instead of
+being abandoned half way (and then repeated by your code while the first one is
+still running):
+
+| Request | Floor |
+|---|---|
+| `EmailBatchAsync` / `EmailBatchSendAsync` | 120 s |
+| `ContactBatchAsync` / `ContactBatchInDomainAsync` | 120 s |
+| `ContactImportAsync`, `ContactImportStorageKeyAsync`, `ContactImportPreviewAsync` | 300 s |
+| `AudienceImportSheetAsync` | 120 s |
+| `AutomationCreateWithAiAsync` | 120 s |
+| `SegmentMoveAsync` | 300 s |
+
+A `Timeout` longer than the floor wins, and `TimeSpan.Zero` stays off. If you
+pass your own `HttpClient`, its own `Timeout` (100 s by default) still applies —
+set it to `Timeout.InfiniteTimeSpan` so the floors can take effect.
+
+A timeout or a connection failure throws a `SendDartException` with
+`Name == "network_error"` and `StatusCode == 0`, like every other SendDart SDK.
+`ex.IsTimeout` is `true` for a timeout (its `InnerException` is a
+`TimeoutException`; a connection failure carries the `HttpRequestException`).
+Neither is retried — the request may already have been applied; repeat a send
+with the **same** idempotency key. **Changed in 1.2.0:** a timeout used to carry
+`Name == "timeout"`; code that matched that name should test `ex.IsTimeout`.
 
 The client retries **only HTTP 429 and 503**, up to `MaxRetries` times (default
-2, so 3 attempts total). It honours the response's `Retry-After` header when
-present — delta-seconds or an HTTP-date — and otherwise backs off exponentially
-(`0.5s * 2^attempt`); either way a single wait is capped at 30s. Every other
-status, including 5xx other than 503, is surfaced immediately.
+2, so 3 attempts total), and a 429 only when it is a rate limit:
+`rate_limit_exceeded`, or `reputation_limit_exceeded` when the response marks it
+retryable (`ex.Reputation.Retryable`). The quota and cap errors that share the
+status — `daily_quota_exceeded`, `monthly_quota_exceeded`,
+`contact_limit_reached`, `automation_quota_exceeded`, `ai_credits_exceeded`,
+`max_active_keys` — are thrown at once: waiting cannot clear them. It honours
+the response's `Retry-After` header when present — delta-seconds or an
+HTTP-date — and otherwise backs off exponentially (`0.5s * 2^attempt`, at most
+30s). A `Retry-After` longer than 30s is not waited out and not retried early:
+the exception is thrown straight away with the full wait on
+`ex.RateLimit.RetryAfter`. Every other status, including 5xx other than 503, is
+surfaced immediately.
 
 The `/emails` **send** routes are capped at 30 requests per 60 seconds per client
 IP, returning 429 `rate_limit_exceeded`. Reads are not subject to that
@@ -168,8 +206,8 @@ catch (SendDartException ex) when (ex.StatusCode == 429)
   and is `null` when the response had none of them.
 - The client is shared, so with concurrent calls `LastResponse` belongs to
   whichever finished last. `SendDartException.Headers` / `.RateLimit` always
-  belong to the request that failed. `timeout` / `network_error` have no
-  response, so their `Headers` is empty.
+  belong to the request that failed. A `network_error` has no response, so its
+  `Headers` is empty.
 
 ## Resources
 
@@ -231,10 +269,11 @@ await senddart.ReceivedEmailListAddressesAsync();             // per-address inb
 await senddart.ReceivedEmailRetrieveAsync(id);
 await senddart.ReceivedEmailUpdateAsync(id, read: true);      // or false; see Read / ReadAt
 byte[] file = await senddart.ReceivedEmailGetAttachmentAsync(id, attachmentId);
-await senddart.ReceivedEmailForwardAsync(id, new ReceivedEmailForwardOptions
+var forwarded = await senddart.ReceivedEmailForwardAsync(id, new ReceivedEmailForwardOptions
 {
     From = "you@yourdomain.com", To = "delivered@test.senddart.com",
-});
+}); // received reply / forward need a full-access key
+// forwarded.SkippedAttachments names any original files that could not be attached (else null)
 
 // Domains (incl. claiming a domain verified elsewhere)
 var domain = await senddart.DomainCreateAsync(new DomainCreateOptions { Name = "example.com" });
@@ -277,6 +316,10 @@ else
     // 1-40 emails: already handed to the mail service before the call returned.
     Console.WriteLine($"{batch.Data.Count} emails sent");
 }
+// An inline batch can leave out emails that cannot be mailed at all and still
+// answer 200: batch.Errors lists them ({ Index, Name, Message }), else null.
+// A batch that fails part way throws a SendDartException with Sent, SentCount,
+// FailedIndex (the email that stopped it) and Errors.
 ```
 
 `EmailBatchAsync` returns `batch.Data` and nothing else, so it cannot report the
@@ -320,11 +363,20 @@ await senddart.ContactImportStorageKeyAsync(audienceId, upload.StorageKey);
 // ignore / a property key); the preview echoes HeaderRow, HeaderIsData, Mapping.
 var mapping = new Dictionary<string, string> { ["E-mail"] = "email", ["Notes"] = "ignore" };
 await senddart.ContactImportPreviewAsync(audienceId, upload.StorageKey, mapping);
-await senddart.ContactImportAsync(audienceId, new ContactImportOptions { StorageKey = upload.StorageKey, Mapping = mapping });
+var imported = await senddart.ContactImportAsync(audienceId, new ContactImportOptions { StorageKey = upload.StorageKey, Mapping = mapping });
+// imported.BadRows: the first skipped rows ({ Row, Reason }); imported.DuplicateRows: repeated emails
 await senddart.ContactAddToSegmentAsync(contactId, segmentId);
 await senddart.ContactUpdateTopicsAsync(contactId, new ContactTopicsUpdateOptions
 {
     Topics = { new ContactTopicSetting { Id = topicId, Subscription = "opt_in" } },
+});
+// Addressing the contact by EMAIL? Say which domain's contact you mean:
+await senddart.ContactAddToSegmentInDomainAsync("ada@example.com", segmentId, "yourdomain.com");
+await senddart.ContactRetrieveTopicsInDomainAsync("ada@example.com", "yourdomain.com");
+await senddart.ContactUpdateTopicsAsync("ada@example.com", new ContactTopicsUpdateOptions
+{
+    Domain = "yourdomain.com",
+    Topics = { new ContactTopicSetting { Id = topicId, Subscription = "opt_out" } },
 });
 
 // Contact properties (custom fields / merge tags)
@@ -334,15 +386,18 @@ await senddart.ContactPropertyCreateAsync(new ContactPropertyCreateOptions { Key
 ### Campaigns, segments, topics (domain-required)
 
 ```csharp
-var campaign = await senddart.CampaignCreateAsync(new CampaignCreateOptions
+var campaign = await senddart.CampaignCreateWithIdempotencyKeyAsync(new CampaignCreateOptions
 {
     Domain = "example.com",              // REQUIRED: the contact pool it targets
     From = "Acme <hello@example.com>",
     Subject = "Product news",
     HtmlBody = "<p>…</p>",
     SegmentId = segmentId,               // optional subset
-});
+}, "spring-launch-1"); // optional key: a retried create cannot create or send a second campaign (CampaignCreateAsync has none)
 await senddart.CampaignSendAsync(campaign.Id);                  // or scheduledAt: "2026-08-01T09:00:00Z"
+// A manual batch: only the next 500 recipients not mailed yet (1–100000; repeat for the next batch).
+CampaignSendResult batch = await senddart.CampaignSendDetailedAsync(campaign.Id, new CampaignSendOptions { RecipientLimit = 500 });
+// batch.Status ("queued" | "scheduled"), batch.ScheduledAt, batch.Recipients, batch.BatchId, batch.SelectedCount
 await senddart.CampaignRetrieveStatsAsync(campaign.Id);
 await senddart.CampaignRetrieveEngagementAsync(campaign.Id);    // who opened/clicked/replied
 await senddart.CampaignTestAsync(campaign.Id, "me@example.com"); // "[Test] " subject, 1–5 recipients
@@ -357,10 +412,10 @@ var bounced = await senddart.CampaignRetrieveBouncedContactsAsync(campaign.Id);
 await senddart.CampaignRemoveBouncedContactsAsync(campaign.Id, bounced.Version); // 409 if the list changed
 
 // Follow-ups (campaign must be sending or sent; at most 5 active)
-var followup = await senddart.CampaignCreateFollowupAsync(campaign.Id, new CampaignFollowupCreateOptions
+var followup = await senddart.CampaignCreateFollowupWithIdempotencyKeyAsync(campaign.Id, new CampaignFollowupCreateOptions
 {
     Condition = "opened", DelayDays = 2, DelayHours = 0, HtmlBody = "<p>One more thing…</p>",
-});
+}, "spring-launch-followup-1"); // optional key, as on campaign create (CampaignCreateFollowupAsync has none)
 await senddart.CampaignRetrieveFollowupAsync(campaign.Id, followup.Id);   // incl. DeliveryCounts
 await senddart.CampaignUpdateFollowupAsync(campaign.Id, followup.Id, new CampaignFollowupUpdateOptions
 {
@@ -368,6 +423,10 @@ await senddart.CampaignUpdateFollowupAsync(campaign.Id, followup.Id, new Campaig
     ResendPreviouslySent = false,
 });
 await senddart.CampaignDeleteFollowupAsync(campaign.Id, followup.Id);     // cancels: { Canceled = true }
+// CampaignRetrieveAsync(id).Followups lists every follow-up with its Mode. Only "manual" / "auto"
+// ones (added with CampaignCreateFollowupAsync) are addressable above; one created INLINE through
+// CampaignCreateOptions.Followups / CampaignUpdateOptions.Followups has Mode "legacy" and answers
+// 404 there — replace those with CampaignUpdateAsync.
 
 var recipients = await senddart.CampaignListRecipientsAsync(campaign.Id, new CampaignListRecipientsOptions
 {
@@ -420,7 +479,8 @@ The template only fills fields you leave out: omit `From` / `ReplyTo` / `Subject
 and its own values apply, but a `Subject` you *do* pass wins over the template's.
 `Template` carries `FolderId` and `CreatedBy`; list one folder with
 `TemplateListAsync(new TemplateListOptions { FolderId = folderId })` (or
-`TemplateListOptions.RootFolder` for templates in none).
+`TemplateListOptions.RootFolder` for templates in none), and narrow any list
+with `Search` (name, alias or subject) and `Status` (`draft` | `published`).
 Templates must be published before they can be sent (an unpublished one is a
 422 `validation_error`), and pairing `TemplateId`/`Template` with `HtmlBody` or
 `TextBody` is rejected — pick one.
@@ -451,7 +511,8 @@ await senddart.EventSendAsync(new EventSendOptions
     Domain = "yourdomain.com",
     Email = "user@example.com",
     Data = new() { ["plan"] = "pro" },
-});
+}); // .RunLimitReached: the plan's automation-run limit kept the contact out of a NEW
+    // enrolment (the event is still recorded; this used to be a 429)
 
 // Inspect execution (optionally filtered by run status)
 var runs = await senddart.AutomationListRunsAsync(automation.Id, new AutomationRunListOptions
@@ -485,6 +546,12 @@ catch (SendDartException ex) when (ex.Name == "waiting_enrollments")
 }
 ```
 
+Enabling a scheduled (`senddart:schedule`) automation whose contact pool is
+bigger than the automation runs your plan has left throws a 409
+`insufficient_automation_runs` (never retried); `ex.Extra["contacts"]` and
+`ex.Extra["runs_left"]` give the numbers. Upgrade, or set `AllowPartial = true`
+to enable it anyway — contacts past the limit are skipped when it fires.
+
 ### Webhooks & signature verification
 
 ```csharp
@@ -514,20 +581,28 @@ What an endpoint was sent, and replays:
 
 ```csharp
 await senddart.WebhookListEventsAsync(hook.Id, new WebhookListEventsOptions { Status = "failed", Type = "email.bounced" });
-await senddart.WebhookRetrieveEventAsync(hook.Id, "msg_…");      // incl. Payload
+await senddart.WebhookRetrieveEventAsync(hook.Id, "msg_…");      // Payload = the posted { type, created_at, data }
 await senddart.WebhookListEventAttemptsAsync(hook.Id, "msg_…");  // every attempt
 await senddart.WebhookReplayEventAsync(hook.Id, "msg_…");        // one attempt, now
 ```
 
-`WebhookTestAsync` returns HTTP 200 even when the delivery failed — it does not
-throw. The outcome is `result.Ok`, with `result.Status` (your endpoint's HTTP
-status, when it responded) and `result.Error` (e.g. `lookup_failed`):
+`WebhookTestAsync` returns the result (`Ok`/`Delivered` true, `Status`) when your
+endpoint accepted the test. A **failed** delivery throws a `SendDartException`
+named `webhook_delivery_failed` (HTTP 422) — `WebhookReplayEventAsync` does the
+same — with the attempt's fields in `ex.Extra`: `delivered` (false), `status`
+(your endpoint's HTTP status, when it responded) and `error` (e.g.
+`lookup_failed`). Testing a disabled endpoint is a 422 `validation_error`.
+(Before 1.2.0 a failed test returned `Ok == false` instead.)
 
 ```csharp
-var test = await senddart.WebhookTestAsync(webhookId);
-if (!test.Ok)
+try
 {
-    Console.Error.WriteLine($"test delivery failed: {test.Error} (status {test.Status})");
+    await senddart.WebhookTestAsync(webhookId);
+}
+catch (SendDartException ex) when (ex.Name == "webhook_delivery_failed")
+{
+    ex.Extra.TryGetValue("status", out var status);
+    Console.Error.WriteLine($"test delivery failed: {ex.Message} (status {status})");
 }
 ```
 
@@ -570,7 +645,10 @@ var inbox = await senddart.InboxCreateAsync(new InboxCreateOptions
 {
     EmailAddress = "support@yourdomain.com", Name = "Support",
     Receiving = "domain",                 // when the domain does not receive yet
-});
+}); // inbox.DomainStatus: the domain's verification status, or null
+// Bring in mail sent to the address before the inbox existed (and anything missed):
+InboxImportResult import;
+do { import = await senddart.InboxImportAsync(inbox.Id); } while (import.More);
 await senddart.InboxLabelCreateAsync(inbox.Id, new InboxLabelCreateOptions { Name = "VIP", Color = "red" });
 
 var threads = await senddart.InboxThreadListAsync(inbox.Id, new InboxThreadListOptions { Unread = true, Limit = 25 });
@@ -598,6 +676,10 @@ await senddart.InboxAgentUpdateAsync(inbox.Id, new InboxAgentUpdateOptions
     Tone = new InboxAgentTone { Length = 20, Register = 40 },     // settings only
 });
 ```
+
+A reply, forward or draft send answers an `InboxSendResult` whose `Suppressed`
+lists the recipients left out because they are on the suppression list, and
+whose `SkippedAttachments` names any original files that could not be attached.
 
 Inbox-rule refusals are a 422 `validation_error` (or 404 `not_found`) with a
 machine-readable `code`, e.g. `receiving_choice_required` — read it from
@@ -662,8 +744,8 @@ await foreach (var contact in SendDartPagination.ListAllAsync(
 
 ### Idempotency
 
-`EmailSendAsync` and `EmailBatchAsync` accept an idempotency key so a retry
-cannot send twice:
+`EmailSendAsync` and `EmailBatchAsync` (and the other methods listed below)
+accept an idempotency key so a retry cannot send twice:
 
 ```csharp
 await senddart.EmailSendAsync(message, idempotencyKey: "order-123");
@@ -677,9 +759,14 @@ await senddart.EmailSendAsync(message, idempotencyKey: "order-123");
 - Replaying a completed key returns the original response. Reusing it with a
   different payload is 409 `invalid_idempotent_request`; while the first request
   is still in flight it is 409 `concurrent_idempotent_requests`.
-- **`POST /emails`, `POST /emails/batch`, received-email reply/forward and the
-  inbox sends (`InboxThreadReplyAsync`, `InboxThreadForwardAsync`,
-  `InboxDraftSendAsync`) honour the header.** The
+- **The sends honour the header** — `EmailSendAsync`, `EmailBatchAsync` /
+  `EmailBatchSendAsync`, `ReceivedEmailReplyWithIdempotencyKeyAsync` /
+  `ReceivedEmailForwardWithIdempotencyKeyAsync`, `CampaignTestAsync` and the inbox
+  sends (`InboxThreadReplyAsync`, `InboxThreadForwardAsync`, `InboxDraftSendAsync`)
+  — **and so do campaign create and follow-up create**
+  (`CampaignCreateWithIdempotencyKeyAsync`,
+  `CampaignCreateFollowupWithIdempotencyKeyAsync`): a retried create with the
+  same key cannot create or send a second campaign or follow-up. The
   `idempotencyKey` parameter on `EventSendAsync` / `EventCreateAsync` is sent but
   ignored by the API — retrying those creates a second record. De-duplicate on
   your side instead.
@@ -694,9 +781,10 @@ MIT
 
 ## Recovery and tracking contracts
 
-Use a stable, unique operation key for each intended send, batch, reply, or
-forward. Keep the same key and payload when recovering that operation. These
-are the supported idempotent send endpoints; events do not implement this
+Use a stable, unique operation key for each intended send, batch, reply,
+forward, campaign test send, inbox reply/forward/draft send, or campaign /
+follow-up create. Keep the same key and payload when recovering that operation.
+These are the supported idempotent endpoints; events do not implement this
 header. Existing calls without options still work.
 
 ```csharp
@@ -707,11 +795,15 @@ DomainTrackingHealth health = await senddart.DomainTrackingHealthAsync(domainId)
 
 Automatic retries consider only 429/503. They stop on an original email `id`,
 positive `sent_count`, nonempty `sent` or `reserved`, or `batch_incomplete`.
-An ordinary rate limit can retry; a generic 503 can retry a read or a send with
-the same supported key. Other writes retry only documented pre-processing
-rejections (`service_unavailable`, `sending_service_unavailable`,
+An ordinary rate limit (`rate_limit_exceeded`, or a `reputation_limit_exceeded`
+marked retryable) can retry; a quota 429 never does. A generic 503 can retry a
+read or a send with the same supported key. Other writes retry only documented
+pre-processing rejections (`service_unavailable`, `sending_service_unavailable`,
 `sending_configuration_unavailable`, `contacts_busy`, `contacts_timeout`).
-No network/body-read failure, 409, 422, or other 5xx is retried automatically.
+A `Retry-After` above 30 seconds is not waited out: the exception is thrown
+with the wait on `RateLimit.RetryAfter`. No network/body-read failure
+(`network_error`, timeouts included), 409, 422, or other 5xx is retried
+automatically.
 The default transport refuses redirects; a custom transport/client must enforce
 its own policy.
 

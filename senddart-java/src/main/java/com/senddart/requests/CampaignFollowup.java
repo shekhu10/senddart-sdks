@@ -10,6 +10,14 @@ import java.util.Map;
  * An engagement follow-up (max 5 per campaign): sent {@code delay} after the
  * campaign finishes to recipients matching {@code condition}, threaded as a
  * reply to the original email.
+ *
+ * <p>These inline follow-ups come back in the campaign's {@code followups[]}
+ * with {@code mode: "legacy"} and are not addressable through
+ * {@code campaigns().getFollowup / updateFollowup / removeFollowup} (those
+ * answer {@code 404 not_found}); change them by sending the whole list again
+ * with {@code campaigns().update(...)} while the campaign is a draft. For a
+ * follow-up you can read, edit and cancel one at a time, use
+ * {@code campaigns().createFollowup(...)}.
  */
 public final class CampaignFollowup implements JsonPayload {
     private final Map<String, Object> body;

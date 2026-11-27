@@ -63,20 +63,24 @@ class Webhooks extends Resource
      * Send a synchronous test delivery and return the endpoint's live result.
      * POST /webhooks/:id/test
      *
-     * A FAILED delivery is still HTTP 200, so this does NOT throw when your
-     * endpoint rejects the test — the outcome is `ok`:
+     * Returns the result when your endpoint accepted the test. When the
+     * delivery FAILED the API answers 422 and this THROWS a
+     * {@see \SendDart\Exceptions\SendDartException} named
+     * `webhook_delivery_failed`, with the attempt's fields on getBody():
+     * 'delivered' => false, 'status' (your endpoint's HTTP status when it
+     * responded at all) and 'error' (e.g. 'lookup_failed'):
      *
-     *     $result = $mb->webhooks->test($id);
-     *     if (!$result['ok']) {
-     *         error_log("test delivery failed: {$result['error']}");
+     *     try {
+     *         $mb->webhooks->test($id);
+     *     } catch (SendDartException $e) {
+     *         if ($e->getName() !== 'webhook_delivery_failed') throw $e;
+     *         error_log('test delivery failed: ' . ($e->getBody()['status'] ?? $e->getBody()['error'] ?? ''));
      *     }
      *
-     * `status` is your endpoint's HTTP status when it responded at all;
-     * `error` says why the delivery failed (e.g. 'lookup_failed',
-     * 'webhook missing or disabled'). It is a single attempt — no retries are
-     * scheduled.
+     * A disabled endpoint is a 422 validation_error (nothing was sent). It is
+     * a single attempt — no retries are scheduled.
      *
-     * @return array{object: string, id: string, ok: bool, status?: int, error?: string}
+     * @return array{object: string, id: string, ok: true, delivered: true, status?: int}
      */
     public function test(string $id): array
     {
@@ -107,7 +111,10 @@ class Webhooks extends Resource
         );
     }
 
-    /** One event, with the 'payload' that was sent. GET /webhooks/:id/events/:eventId */
+    /**
+     * One event, with the 'payload' that was sent: the full JSON body your
+     * endpoint received, ['type', 'created_at', 'data']. GET /webhooks/:id/events/:eventId
+     */
     public function getEvent(string $id, string $eventId): array
     {
         return $this->client->request('GET', '/webhooks/' . Client::e($id) . '/events/' . Client::e($eventId));
@@ -126,11 +133,13 @@ class Webhooks extends Resource
 
     /**
      * Send one event again now (same payload and message id, one attempt, no
-     * automatic retries). Needs write access. A disabled endpoint, one no
-     * longer listening for the type, or a test event is a 422
+     * automatic retries). Needs write access. A replay whose delivery FAILED
+     * throws `webhook_delivery_failed` (422) with the same fields on
+     * getBody() ('delivered' => false, 'attempt', 'event'). A disabled
+     * endpoint, one no longer listening for the type, or a test event is a 422
      * validation_error. POST /webhooks/:id/events/:eventId/replay
      *
-     * @return array ['object' => 'webhook_event_replay', 'id', 'attempt', 'event']
+     * @return array ['object' => 'webhook_event_replay', 'id', 'delivered' => true, 'attempt', 'event']
      */
     public function replayEvent(string $id, string $eventId): array
     {

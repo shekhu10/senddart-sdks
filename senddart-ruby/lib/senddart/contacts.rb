@@ -126,6 +126,13 @@ module SendDart
       # "ignore", "Company" => "company" } — "email", "first_name",
       # "last_name", "unsubscribed", "ignore" or a property key; one column
       # must be email and a field is used once.
+      #
+      # Returns { "object" => "contact_import", "imported", "updated",
+      # "skipped", "total", "invalid_rows", "limit_skipped", "system_skipped",
+      # "ignored_columns", "bad_rows", "duplicate_rows", "source_file",
+      # "contact_limit", ... }: "bad_rows" lists the first skipped rows as
+      # [{ "row", "reason" }] (row = line number in the file) and
+      # "duplicate_rows" counts rows that repeated an email from an earlier row.
       def import(params)
         audience_id = Client.opt(params, :audience_id)
         query = Client.filters(params, :on_conflict, :segment_id)
@@ -172,37 +179,48 @@ module SendDart
         )
       end
 
+      # The segment and topic calls below take a contact id or an EMAIL. The
+      # same address can be a contact on several domains, so with an email pass
+      # `domain:` ("yourdomain.com") to say which pool's contact is meant.
+
       # Add a contact to a segment. POST /contacts/:id/segments/:segment_id
-      def add_to_segment(contact_id, segment_id)
-        Client.request(:post, "/contacts/#{Client.path_escape(contact_id)}/segments/#{Client.path_escape(segment_id)}")
+      #   Contacts.add_to_segment("ada@example.com", "seg_1", { domain: "yourdomain.com" })
+      def add_to_segment(contact_id, segment_id, params = {})
+        Client.request(:post, "/contacts/#{Client.path_escape(contact_id)}/segments/#{Client.path_escape(segment_id)}",
+                       query: Client.filters(params, :domain))
       end
 
-      # Remove a contact from a segment. DELETE /contacts/:id/segments/:segment_id
-      def remove_from_segment(contact_id, segment_id)
-        Client.request(:delete, "/contacts/#{Client.path_escape(contact_id)}/segments/#{Client.path_escape(segment_id)}")
+      # Remove a contact from a segment (`domain:` as on add_to_segment).
+      # DELETE /contacts/:id/segments/:segment_id
+      def remove_from_segment(contact_id, segment_id, params = {})
+        Client.request(:delete, "/contacts/#{Client.path_escape(contact_id)}/segments/#{Client.path_escape(segment_id)}",
+                       query: Client.filters(params, :domain))
       end
 
       # List the segments a contact belongs to — items carry id/name/created_at
-      # only, not the full segment object. GET /contacts/:id/segments
+      # only, not the full segment object. Paging plus `domain:`.
+      # GET /contacts/:id/segments
       def list_segments(contact_id, params = {})
         Client.request(
           :get,
           "/contacts/#{Client.path_escape(contact_id)}/segments",
-          query: Client.pagination(params)
+          query: Client.pagination(params).merge(Client.filters(params, :domain))
         )
       end
 
-      # Get a contact's topic subscriptions. GET /contacts/:id/topics
+      # Get a contact's topic subscriptions (paging plus `domain:`).
+      # GET /contacts/:id/topics
       def get_topics(contact_id, params = {})
         Client.request(
           :get,
           "/contacts/#{Client.path_escape(contact_id)}/topics",
-          query: Client.pagination(params)
+          query: Client.pagination(params).merge(Client.filters(params, :domain))
         )
       end
 
       # Update a contact's topic subscriptions. PATCH /contacts/:id/topics
       #   Contacts.update_topics("cont_1", { topics: [{ id: "top_1", subscription: "opt_in" }] })
+      # With an email, add `domain:` to the params (it is sent in the body).
       def update_topics(contact_id, params)
         Client.request(:patch, "/contacts/#{Client.path_escape(contact_id)}/topics", body: params)
       end

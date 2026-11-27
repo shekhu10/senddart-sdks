@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -206,17 +207,45 @@ func TestWebhooksTestReadsOkField(t *testing.T) {
 	}
 }
 
-func TestWebhooksTestFailedDeliveryIs200(t *testing.T) {
+// A failed test delivery is a 422 webhook_delivery_failed: it surfaces as
+// the ordinary API error, name and result fields kept, never as a result.
+func TestWebhooksTestFailedDeliveryIsAnError(t *testing.T) {
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"object":"webhook_test","id":"wh_1","ok":false,"error":"lookup_failed"}`))
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.Write([]byte(`{"statusCode":422,"name":"webhook_delivery_failed","message":"The endpoint answered 500. The test event was not delivered.","object":"webhook_test","id":"wh_1","ok":false,"status":500,"delivered":false}`))
 	})
 
 	res, err := client.Webhooks.Test("wh_1")
-	if err != nil {
-		t.Fatalf("a failed delivery must not surface as an error: %v", err)
+	var apiErr *SendDartError
+	if res != nil || !errors.As(err, &apiErr) {
+		t.Fatalf("Test = %+v, %v; want a *SendDartError", res, err)
 	}
-	if res.Ok || res.Error != "lookup_failed" {
-		t.Errorf("unexpected result: %+v", res)
+	if apiErr.StatusCode != 422 || apiErr.Name != "webhook_delivery_failed" {
+		t.Errorf("error = %d %s", apiErr.StatusCode, apiErr.Name)
+	}
+	if apiErr.Body["delivered"] != false || apiErr.Body["status"] != float64(500) {
+		t.Errorf("error body = %#v", apiErr.Body)
+	}
+}
+
+// A replay the endpoint did not take is the same error, with the new attempt
+// and the event in its body.
+func TestWebhooksReplayFailedDeliveryIsAnError(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.Write([]byte(`{"statusCode":422,"name":"webhook_delivery_failed","message":"The endpoint timed out. The replay was not delivered.","object":"webhook_event_replay","id":"msg_1","delivered":false,` +
+			`"attempt":{"object":"webhook_event_attempt","id":"7","event_id":"msg_1","attempt":2,"status":"failed","response_status":null,"error":"timeout","created_at":"2026-11-27T00:00:00.000Z"},` +
+			`"event":{"object":"webhook_event","id":"msg_1","webhook_id":"9","type":"email.delivered","status":"failed","attempts":2}}`))
+	})
+
+	replay, err := client.Webhooks.ReplayEvent("9", "msg_1")
+	var apiErr *SendDartError
+	if replay != nil || !errors.As(err, &apiErr) || apiErr.Name != "webhook_delivery_failed" || apiErr.StatusCode != 422 {
+		t.Fatalf("ReplayEvent = %+v, %v; want webhook_delivery_failed", replay, err)
+	}
+	attempt, _ := apiErr.Body["attempt"].(map[string]any)
+	if apiErr.Body["delivered"] != false || attempt["error"] != "timeout" {
+		t.Errorf("error body = %#v", apiErr.Body)
 	}
 }
 

@@ -60,6 +60,58 @@ class EmailsTest < Minitest::Test
     assert_equal "   ", last_request["Idempotency-Key"]
   end
 
+  # The other SendDart SDKs spell it idempotencyKey. A key in that spelling
+  # used to be dropped without a word, turning a retry-safe send into a plain
+  # one; both spellings (symbol or string) now reach the header.
+  def test_idempotency_key_is_accepted_in_both_spellings
+    payload = { from: "a@b.com", to: "c@d.com", subject: "s" }
+    [{ idempotency_key: "k-1" }, { "idempotency_key" => "k-1" }, { idempotencyKey: "k-1" },
+     { "idempotencyKey" => "k-1" }].each do |options|
+      SendDart::Emails.send(payload, options)
+      assert_equal "k-1", last_request["Idempotency-Key"], options.inspect
+    end
+
+    SendDart::Batch.send([payload], { idempotencyKey: "batch-1" })
+    assert_equal "batch-1", last_request["Idempotency-Key"]
+    SendDart::Campaigns.test("camp_1", { to: ["a@yourdomain.com"] }, { idempotencyKey: "test-1" })
+    assert_equal "test-1", last_request["Idempotency-Key"]
+    SendDart::Inboxes::Drafts.send("inb_1", "drf_1", { idempotencyKey: "draft-1" })
+    assert_equal "draft-1", last_request["Idempotency-Key"]
+
+    # The documented spelling wins when both are given.
+    SendDart::Emails.send(payload, { idempotencyKey: "camel", idempotency_key: "snake" })
+    assert_equal "snake", last_request["Idempotency-Key"]
+  end
+
+  # POST /emails/batch: an inline batch may leave out unmailable emails and
+  # still answer 200 with "errors"; a batch that fails part way raises with
+  # sent / sent_count / failed_index / errors.
+  def test_batch_item_errors_and_failed_index
+    stub_response!(200, { "data" => [{ "id" => "em_1" }],
+                          "errors" => [{ "index" => 1, "name" => "validation_error", "message" => "bad address" }] })
+    result = SendDart::Batch.send([{ to: "a@x.com" }, { to: "bad" }])
+    assert_equal [{ "index" => 1, "name" => "validation_error", "message" => "bad address" }], result["errors"]
+
+    stub_response!(429, { "statusCode" => 429, "name" => "daily_quota_exceeded", "message" => "x",
+                          "sent" => [{ "id" => "em_1" }], "sent_count" => 1, "failed_index" => 2,
+                          "errors" => [{ "index" => 1, "name" => "validation_error", "message" => "bad address" }] })
+    err = assert_raises(SendDart::Error) { SendDart::Batch.send([{}, {}, {}], { idempotency_key: "b-1" }) }
+    assert_equal 2, err.failed_index
+    assert_equal 1, err.sent_count
+    assert_equal [{ "index" => 1, "name" => "validation_error", "message" => "bad address" }], err.errors
+
+    stub_response!(422, { "statusCode" => 422, "name" => "validation_error", "message" => "None could be sent.",
+                          "errors" => [{ "index" => 0, "name" => "validation_error", "message" => "x" }] })
+    err = assert_raises(SendDart::Error) { SendDart::Batch.send([{}]) }
+    assert_equal 1, err.errors.size
+    assert_nil err.failed_index
+
+    stub_response!(404, { "statusCode" => 404, "name" => "not_found", "message" => "x" })
+    err = assert_raises(SendDart::Error) { SendDart::Emails.get("em_1") }
+    assert_nil err.errors
+    assert_nil err.failed_index
+  end
+
   def test_blank_idempotency_key_sends_no_header
     SendDart::Emails.send({ from: "a@b.com", to: "c@d.com", subject: "s" }, { idempotency_key: "" })
     assert_nil last_request["Idempotency-Key"]
@@ -153,6 +205,54 @@ class EmailsTest < Minitest::Test
   def test_path_traversal_ids_are_percent_encoded
     SendDart::Emails.get("../api-keys")
     assert_request :get, "/emails/..%2Fapi-keys"
+  end
+
+  # "", "." and ".." do not survive as a path segment: "/emails/" is the list
+  # and "/campaigns/.." the parent resource, so the call would land on another
+  # endpoint. They are refused before any request is built.
+  def test_empty_dot_and_dotdot_ids_are_refused_before_any_request
+    @requests.clear
+    ["", ".", "..", nil].each do |id|
+      {
+        "Emails.get" => -> { SendDart::Emails.get(id) },
+        "Campaigns.delete" => -> { SendDart::Campaigns.delete(id) },
+        "Campaigns.delete_followup (2nd id)" => -> { SendDart::Campaigns.delete_followup("camp_1", id) },
+        "Inboxes::Threads.delete" => -> { SendDart::Inboxes::Threads.delete("inb_1", id) },
+        "Inboxes::Threads.delete (inbox id)" => -> { SendDart::Inboxes::Threads.delete(id, "thr_1") },
+        "Contacts.delete" => -> { SendDart::Contacts.delete({ id: id }) },
+        "Contacts.import (audience id)" => -> { SendDart::Contacts.import({ audience_id: id, csv: "email" }) }
+      }.each do |name, call|
+        err = assert_raises(SendDart::Error, "#{name} #{id.inspect}", &call)
+        assert_equal "validation_error", err.name
+        assert_equal 0, err.status_code
+        assert_nil err.response
+      end
+    end
+    assert_empty @requests, "nothing was sent"
+  end
+
+  def test_ids_that_merely_contain_dots_still_work
+    SendDart::Emails.get("...")
+    assert_request :get, "/emails/..."
+    SendDart::Contacts.get({ id: "a.b@yourdomain.com" })
+    assert_request :get, "/contacts/a.b%40yourdomain.com"
+    SendDart::Emails.get(" ")
+    assert_request :get, "/emails/%20"
+    assert_equal "a%20b%2Fc..%2B%2A", SendDart::Client.path_escape("a b/c..+*")
+    assert_equal "42", SendDart::Client.path_escape(42)
+  end
+
+  # Loading the gem must not print anything: `require "cgi"` warns on Ruby 4.0,
+  # where only cgi/escape is still part of the standard library.
+  def test_requiring_the_gem_prints_no_warnings
+    require "open3"
+    require "rbconfig"
+    lib = File.expand_path("../lib", __dir__)
+    out, err, status = Open3.capture3(RbConfig.ruby, "-W", "-I", lib, "-e",
+                                      'require "senddart"; print SendDart::Client.path_escape("a b")')
+    assert status.success?, err
+    assert_equal "a%20b", out
+    assert_equal "", err
   end
 
   def test_receiving_surface

@@ -142,17 +142,49 @@ $mb->webhooks->rotate('wh_1');
 check_same('webhooks.rotate: path', '/webhooks/wh_1/rotate', $t->lastPath());
 $mb->webhooks->test('wh_1');
 check_same('webhooks.test: path', '/webhooks/wh_1/test', $t->lastPath());
-// A FAILED test delivery is still HTTP 200 — it must not throw, and the real
-// outcome is 'ok', never the status code.
-$t->queue(200, ['object' => 'webhook_test', 'id' => 'wh_1', 'ok' => false, 'error' => 'lookup_failed']);
-$failed = $mb->webhooks->test('wh_1');
-check_same('webhooks.test: failed delivery reports ok=false', false, $failed['ok']);
-check_same('webhooks.test: failed delivery names the reason', 'lookup_failed', $failed['error']);
-check('webhooks.test: failed delivery carries no endpoint status', !isset($failed['status']));
-$t->queue(200, ['object' => 'webhook_test', 'id' => 'wh_1', 'ok' => true, 'status' => 200]);
+// A FAILED test delivery is a 422 webhook_delivery_failed (it used to be a 200
+// with ok=false): it throws, with the name and the attempt's fields kept, so no
+// caller can read a failure as a success.
+$t->queue(422, ['statusCode' => 422, 'name' => 'webhook_delivery_failed', 'message' => 'Your endpoint answered HTTP 500.',
+    'object' => 'webhook_test', 'id' => 'wh_1', 'ok' => false, 'status' => 500, 'delivered' => false]);
+$caught = null;
+try {
+    $mb->webhooks->test('wh_1');
+} catch (\SendDart\Exceptions\SendDartException $e) {
+    $caught = $e;
+}
+check_same('webhooks.test: failed delivery throws webhook_delivery_failed', 'webhook_delivery_failed', $caught?->getName());
+check_same('webhooks.test: … with status 422', 422, $caught?->getStatusCode());
+check_same('webhooks.test: … and the attempt on getBody()', [false, 500], [$caught?->getBody()['delivered'] ?? null, $caught?->getBody()['status'] ?? null]);
+$t->queue(422, ['statusCode' => 422, 'name' => 'validation_error', 'message' => 'This endpoint is disabled. Enable it, then send a test.']);
+$caught = null;
+try {
+    $mb->webhooks->test('wh_1');
+} catch (\SendDart\Exceptions\SendDartException $e) {
+    $caught = $e;
+}
+check_same('webhooks.test: a disabled endpoint is a validation_error', 'validation_error', $caught?->getName());
+$t->queue(200, ['object' => 'webhook_test', 'id' => 'wh_1', 'ok' => true, 'status' => 200, 'delivered' => true]);
 $delivered = $mb->webhooks->test('wh_1');
-check_same('webhooks.test: successful delivery reports ok=true', true, $delivered['ok']);
+check_same('webhooks.test: successful delivery reports delivered=true', true, $delivered['delivered']);
 check_same('webhooks.test: successful delivery carries the endpoint status', 200, $delivered['status']);
+// A failed replay throws the same way, with the attempt and the event on the body.
+$attempt = ['object' => 'webhook_event_attempt', 'id' => 'att_2', 'event_id' => 'msg_1', 'attempt' => 2,
+    'status' => 'failed', 'response_status' => null, 'error' => 'lookup_failed'];
+$t->queue(422, ['statusCode' => 422, 'name' => 'webhook_delivery_failed', 'message' => 'x', 'object' => 'webhook_event_replay',
+    'id' => 'msg_1', 'delivered' => false, 'attempt' => $attempt, 'event' => ['id' => 'msg_1', 'status' => 'failed']]);
+$caught = null;
+try {
+    $mb->webhooks->replayEvent('wh_1', 'msg_1');
+} catch (\SendDart\Exceptions\SendDartException $e) {
+    $caught = $e;
+}
+check_same('webhooks.replayEvent: failed delivery throws webhook_delivery_failed', 'webhook_delivery_failed', $caught?->getName());
+check_same('webhooks.replayEvent: … with the attempt on getBody()', $attempt, $caught?->getBody()['attempt'] ?? null);
+// getEvent(): 'payload' is the envelope that was posted.
+$envelope = ['type' => 'email.delivered', 'created_at' => '2026-11-27T10:00:00.000Z', 'data' => ['email_id' => 'em_1']];
+$t->queue(200, ['object' => 'webhook_event', 'id' => 'msg_1', 'type' => 'email.delivered', 'payload' => $envelope]);
+check_same('webhooks.getEvent: payload is the posted envelope', $envelope, $mb->webhooks->getEvent('wh_1', 'msg_1')['payload']);
 $mb->webhooks->update('wh_1', ['status' => 'disabled']);
 check_same('webhooks.update: method', 'PATCH', $t->last()['method']);
 $mb->webhooks->remove('wh_1');
@@ -214,3 +246,89 @@ $mb->polls->list(['limit' => 10]);
 check_same('polls.list: path', '/polls?limit=10', $t->lastPath());
 $mb->polls->get('em_1');
 check_same('polls.get: path', '/polls/em_1', $t->lastPath());
+
+// ---- campaigns: manual batch send with recipient_limit (SD5) ----
+[$mb, $t] = make_client();
+$t->queue(200, ['id' => 'cmp_1', 'batch_id' => 'cb_1', 'selected_count' => 500, 'status' => 'queued',
+    'scheduled_at' => null, 'recipients' => 500]);
+$sent = $mb->campaigns->send('cmp_1', ['recipient_limit' => 500]);
+check_same('campaigns.send (recipient_limit): path', '/campaigns/cmp_1/send', $t->lastPath());
+check_same('campaigns.send (recipient_limit): body', ['recipient_limit' => 500], $t->lastJson());
+check_same('campaigns.send (recipient_limit): all six answer fields come back', [
+    'id' => 'cmp_1', 'batch_id' => 'cb_1', 'selected_count' => 500, 'status' => 'queued',
+    'scheduled_at' => null, 'recipients' => 500,
+], $sent);
+$t->queue(200, ['id' => 'cmp_1', 'status' => 'scheduled', 'scheduled_at' => '2026-12-01T09:00:00.000Z', 'recipients' => 50]);
+$sent = $mb->campaigns->send('cmp_1', ['recipient_limit' => 50, 'scheduled_at' => '2026-12-01T09:00:00Z', 'schedule_timezone' => 'Asia/Kolkata']);
+check_same('campaigns.send (scheduled batch): body',
+    ['recipient_limit' => 50, 'scheduled_at' => '2026-12-01T09:00:00Z', 'schedule_timezone' => 'Asia/Kolkata'], $t->lastJson());
+check_same('campaigns.send (scheduled batch): status', 'scheduled', $sent['status'] ?? null);
+
+// ---- campaigns: optional Idempotency-Key on create and createFollowup (lead addition) ----
+$idemOf = static function (array $request): ?string {
+    foreach ($request['headers'] as $header) {
+        if (str_starts_with($header, 'Idempotency-Key: ')) {
+            return substr($header, strlen('Idempotency-Key: '));
+        }
+    }
+    return null;
+};
+$campaign = ['domain' => 'yourdomain.com', 'from' => 'a@yourdomain.com', 'subject' => 'S', 'html' => '<p>x</p>'];
+$followup = ['condition' => 'opened', 'delay_days' => 2, 'delay_hours' => 0, 'html' => '<p>x</p>'];
+$mb->campaigns->create($campaign, ['idempotencyKey' => 'launch-1']);
+check_same('campaigns.create: idempotency header', 'launch-1', $idemOf($t->last()));
+check_same('campaigns.create: key not in body', $campaign, $t->lastJson());
+$mb->campaigns->createFollowup('cmp_1', $followup, ['idempotency_key' => 'launch-1-fu']);
+check_same('campaigns.createFollowup: path', '/campaigns/cmp_1/followups', $t->lastPath());
+check_same('campaigns.createFollowup: idempotency header (snake spelling)', 'launch-1-fu', $idemOf($t->last()));
+check_same('campaigns.createFollowup: body', $followup, $t->lastJson());
+$mb->campaigns->create($campaign);
+check_same('campaigns.create: no key → no header', null, $idemOf($t->last()));
+$mb->campaigns->createFollowup('cmp_1', $followup);
+check_same('campaigns.createFollowup: no key → no header', null, $idemOf($t->last()));
+
+// ---- campaigns.get: each follow-up carries its mode (SD6) ----
+$t->queue(200, ['object' => 'campaign', 'id' => 'cmp_1', 'followups' => [
+    ['id' => 'fu_inline', 'mode' => 'legacy', 'condition' => 'not_opened'],
+    ['id' => 'fu_managed', 'mode' => 'auto', 'condition' => 'opened', 'auto_followup' => true],
+]]);
+$got = $mb->campaigns->get('cmp_1');
+check_same('campaigns.get: follow-up modes', ['legacy', 'auto'], array_column($got['followups'], 'mode'));
+
+// ---- events: an empty payload / schema is a JSON object, not [] (SD9) ----
+$mb->events->send(['event' => 'signup.completed', 'domain' => 'yourdomain.com', 'email' => 'u@example.com', 'payload' => []]);
+check_same('events.send: empty payload sent as {}',
+    '{"event":"signup.completed","domain":"yourdomain.com","email":"u@example.com","payload":{}}', $t->last()['body']);
+$mb->events->send(['event' => 'signup.completed', 'domain' => 'yourdomain.com', 'email' => 'u@example.com', 'data' => []]);
+check('events.send: empty data alias sent as {}', str_ends_with($t->last()['body'], '"data":{}}'));
+$mb->events->create(['name' => 'signup.completed', 'schema' => []]);
+check_same('events.create: empty schema sent as {}', '{"name":"signup.completed","schema":{}}', $t->last()['body']);
+$mb->events->update('evt_1', ['schema' => []]);
+check_same('events.update: empty schema sent as {}', '{"schema":{}}', $t->last()['body']);
+$mb->events->update('evt_1', ['schema' => null]);
+check_same('events.update: null schema still clears', '{"schema":null}', $t->last()['body']);
+$mb->events->send(['event' => 'x', 'domain' => 'yourdomain.com', 'email' => 'u@example.com', 'payload' => ['plan' => 'pro']]);
+check_same('events.send: non-empty payload unchanged', ['plan' => 'pro'], $t->lastJson()['payload'] ?? null);
+
+// ---- a filtered batch / recipient list is still a JSON array (SD9) ----
+$items = [
+    ['from' => 'a@yourdomain.com', 'to' => ['x@example.com'], 'subject' => '1', 'html' => 'h'],
+    ['from' => 'a@yourdomain.com', 'to' => ['skip@example.com'], 'subject' => '2', 'html' => 'h'],
+    ['from' => 'a@yourdomain.com', 'to' => array_filter(['', 'y@example.com', 'z@example.com']), 'subject' => '3', 'html' => 'h',
+        'cc' => [1 => 'c@example.com'], 'bcc' => [3 => 'b@example.com'], 'reply_to' => [2 => 'r@example.com']],
+];
+unset($items[1]);
+$mb->batch->send($items);
+$sentBody = json_decode($t->last()['body']);
+check('batch.send: unset() item list re-indexed into a JSON array', is_array($sentBody));
+check_same('batch.send: two items', 2, count($sentBody));
+check_same('batch.send: an item\'s filtered `to` is a JSON array', ['y@example.com', 'z@example.com'], $sentBody[1]->to ?? null);
+check_same('batch.send: cc / bcc / reply_to re-indexed', [['c@example.com'], ['b@example.com'], ['r@example.com']],
+    [$sentBody[1]->cc ?? null, $sentBody[1]->bcc ?? null, $sentBody[1]->reply_to ?? null]);
+$mb->emails->send(['from' => 'a@yourdomain.com', 'to' => [2 => 'x@example.com', 5 => 'y@example.com'], 'subject' => 's', 'html' => 'h',
+    'headers' => ['X-Entity-Ref-ID' => '42']]);
+check_same('emails.send: filtered `to` sent as a JSON array',
+    '{"from":"a@yourdomain.com","to":["x@example.com","y@example.com"],"subject":"s","html":"h","headers":{"X-Entity-Ref-ID":"42"}}',
+    $t->last()['body']);
+$mb->campaigns->test('cmp_1', ['to' => [1 => 'me@yourdomain.com']]);
+check_same('campaigns.test: filtered `to` sent as a JSON array', '{"to":["me@yourdomain.com"]}', $t->last()['body']);

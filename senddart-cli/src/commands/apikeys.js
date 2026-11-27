@@ -39,8 +39,11 @@ function register({ group, leaf, act }) {
     },
   );
 
-  act(leaf(apiKeys, 'delete <id>', 'Revoke an API key (it stops working at once)'), ({ client, args: [id] }) =>
-    client.apiKeys.remove(id),
+  act(
+    leaf(apiKeys, 'delete <id>', 'Revoke an API key (it stops working at once)', {
+      confirm: ({ args: [id] }) => `This would revoke API key ${id}; it stops working at once.`,
+    }),
+    ({ client, args: [id] }) => client.apiKeys.remove(id),
   );
 }
 

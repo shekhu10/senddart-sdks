@@ -7,7 +7,7 @@ import com.senddart.requests.CreateContactPropertyRequest;
 
 import java.util.Collections;
 
-/** Custom contact properties (merge tags) — {@code senddart.comntactProperties()}. */
+/** Custom contact properties (merge tags) — {@code senddart.contactProperties()}. */
 public final class ContactProperties extends Resource {
     public ContactProperties(ApiClient api) { super(api); }
 

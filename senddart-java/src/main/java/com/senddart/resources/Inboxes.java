@@ -13,7 +13,9 @@ import com.senddart.requests.UpdateInboxRequest;
  *
  * <p>An inbox is {@code { object: 'inbox', id, address, name, from_name,
  * view_mode, domain_id, domain, receiving ('forward' | 'ready' | 'pending' |
- * 'off'), forward_address, unread, drafts, last_received_at, created_at }}.
+ * 'off'), forward_address, unread, drafts, last_received_at, created_at,
+ * domain_status }} — {@code domain_status} is the domain's status (e.g.
+ * {@code verified}) or {@code null}.
  * Lists are {@code { object: 'list', has_more, data }}. Reads need read scope,
  * changes write scope, and every send (reply, forward, draft send) a
  * full-access key (write AND send). Inbox-rule refusals are
@@ -66,6 +68,18 @@ public final class Inboxes extends Resource {
     /** {@code GET /inboxes/:id} */
     public SendDartResponse get(String id) {
         return api.request("GET", "/inboxes/" + enc(id));
+    }
+
+    /**
+     * File mail sent to the inbox's address that is not in it yet — mail from
+     * before the inbox existed, and anything the live filing missed — into its
+     * conversations. Answers {@code { object: 'inbox_import', inbox_id,
+     * imported, more }}; each call files what fits in a few seconds, so call
+     * again while {@code more} is true. Safe to repeat: mail already in the
+     * inbox is skipped. {@code POST /inboxes/:id/import}
+     */
+    public SendDartResponse importMail(String id) {
+        return api.request("POST", "/inboxes/" + enc(id) + "/import");
     }
 
     /** Rename it, change its sender name or view. {@code PATCH /inboxes/:id} */

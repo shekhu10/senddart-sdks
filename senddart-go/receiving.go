@@ -2,6 +2,7 @@ package senddart
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -20,6 +21,29 @@ type ReceivedAttachment struct {
 	ExpiresAt          string `json:"expires_at,omitempty"`
 	// Url is a backward-compatible relative-path alias.
 	Url string `json:"url,omitempty"`
+}
+
+// UnmarshalJSON accepts the attachment id as a JSON string or a JSON number:
+// attachments stored before ids were strings carry a numeric one. Id is a
+// string either way, ready to pass to Receiving.GetAttachment.
+func (a *ReceivedAttachment) UnmarshalJSON(data []byte) error {
+	type alias ReceivedAttachment // strips UnmarshalJSON, so no recursion
+	aux := struct {
+		*alias
+		Id json.RawMessage `json:"id"`
+	}{alias: (*alias)(a)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	a.Id = ""
+	var text string
+	var number json.Number
+	if json.Unmarshal(aux.Id, &text) == nil {
+		a.Id = text
+	} else if json.Unmarshal(aux.Id, &number) == nil {
+		a.Id = number.String()
+	}
+	return nil
 }
 
 // ReceivedEmailRaw points at the original RFC822 message download.
@@ -252,7 +276,9 @@ func (s *ReceivingService) GetRawWithContext(ctx context.Context, id string) ([]
 	return requestRaw(ctx, s.client, http.MethodGet, "/emails/receiving/"+esc(id)+"/raw")
 }
 
-// Forward forwards a received email. POST /emails/receiving/:id/forward
+// Forward forwards a received email. It needs a full-access API key. Original
+// files that could not be loaded are left out and named in the result's
+// SkippedAttachments. POST /emails/receiving/:id/forward
 func (s *ReceivingService) Forward(id string, params *ForwardReceivedEmailRequest) (*CreateEmailResponse, error) {
 	return s.ForwardWithContext(context.Background(), id, params)
 }
@@ -268,7 +294,7 @@ func (s *ReceivingService) ForwardWithOptions(ctx context.Context, id string, pa
 }
 
 // Reply replies to a received email's sender, threaded into the same
-// conversation. POST /emails/receiving/:id/reply
+// conversation. It needs a full-access API key. POST /emails/receiving/:id/reply
 func (s *ReceivingService) Reply(id string, params *ReplyReceivedEmailRequest) (*CreateEmailResponse, error) {
 	return s.ReplyWithContext(context.Background(), id, params)
 }

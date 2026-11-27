@@ -2,6 +2,7 @@ package senddart
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 )
@@ -90,7 +91,8 @@ type TemplateListItem struct {
 // in no folder.
 const TemplateFolderRoot = "root"
 
-// ListTemplatesRequest lists templates with an optional folder filter.
+// ListTemplatesRequest lists templates with optional folder, search and
+// status filters; they combine. An empty field is not sent.
 type ListTemplatesRequest struct {
 	Limit  int
 	After  string
@@ -98,6 +100,12 @@ type ListTemplatesRequest struct {
 	// FolderId keeps the templates of one folder, or TemplateFolderRoot for
 	// those in no folder.
 	FolderId string
+	// Search keeps the templates whose name, alias or subject contains it
+	// (up to 200 characters; the server cuts a longer one).
+	Search string
+	// Status keeps "draft" or "published" templates; any other value is a
+	// 422 validation_error.
+	Status string
 }
 
 // Template field limits enforced by the API. Exceeding one is a 422
@@ -142,7 +150,8 @@ type UpdateTemplateRequest struct {
 	Name string `json:"name,omitempty"`
 	// Every field below is clearable: a field present with null clears it
 	// server-side, so use Set(v) to change it and Clear[T]() to remove it.
-	// Leave a field nil to keep the stored value.
+	// Leave a field nil to keep the stored value. Variables replaces the
+	// declared variables: nil keeps them, a non-nil empty slice removes them.
 	Alias     *Null[string]           `json:"alias,omitempty"`
 	Subject   *Null[string]           `json:"subject,omitempty"`
 	From      *Null[string]           `json:"from,omitempty"`
@@ -150,6 +159,19 @@ type UpdateTemplateRequest struct {
 	Html      *Null[string]           `json:"html,omitempty"`
 	Text      *Null[string]           `json:"text,omitempty"`
 	Variables []TemplateVariableInput `json:"variables,omitempty"`
+}
+
+// MarshalJSON sends a non-nil empty Variables as [] so it can remove every
+// declared variable; omitempty alone would drop it and change nothing.
+func (r UpdateTemplateRequest) MarshalJSON() ([]byte, error) {
+	type alias UpdateTemplateRequest // strips MarshalJSON, so no recursion
+	if r.Variables == nil || len(r.Variables) > 0 {
+		return json.Marshal(alias(r))
+	}
+	return json.Marshal(struct {
+		alias
+		Variables []TemplateVariableInput `json:"variables"`
+	}{alias(r), r.Variables})
 }
 
 // DuplicateTemplateRequest is the optional body for Templates.Duplicate.
@@ -197,8 +219,8 @@ func (s *TemplatesService) ListWithContext(ctx context.Context, params *ListPara
 	return request[ListResponse[TemplateListItem]](ctx, s.client, http.MethodGet, listPath("/templates", params), nil, nil)
 }
 
-// ListFiltered lists templates with an optional folder filter.
-// GET /templates?folder_id=
+// ListFiltered lists templates with optional folder, search and status
+// filters. GET /templates?folder_id=&search=&status=
 func (s *TemplatesService) ListFiltered(params *ListTemplatesRequest) (*ListResponse[TemplateListItem], error) {
 	return s.ListFilteredWithContext(context.Background(), params)
 }
@@ -210,6 +232,12 @@ func (s *TemplatesService) ListFilteredWithContext(ctx context.Context, params *
 		(&ListParams{Limit: params.Limit, After: params.After, Before: params.Before}).apply(q)
 		if params.FolderId != "" {
 			q.Set("folder_id", params.FolderId)
+		}
+		if params.Search != "" {
+			q.Set("search", params.Search)
+		}
+		if params.Status != "" {
+			q.Set("status", params.Status)
 		}
 	}
 	path := "/templates"

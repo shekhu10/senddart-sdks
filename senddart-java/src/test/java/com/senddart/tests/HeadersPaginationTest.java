@@ -166,13 +166,52 @@ public final class HeadersPaginationTest {
                 "[https://api.test/emails?limit=100&engagement=bounced]", p.urls.toString());
         Check.isTrue("Pages next() past the end throws", throwsNoSuchElement(none::next));
 
-        // has_more=true but an empty page must not loop forever.
+        // has_more=true but an empty page must not loop forever — and must not
+        // pass for the end of the list either: it is a pagination_error.
         p.urls.clear();
         p.respond(200, "{\"object\":\"list\",\"has_more\":true,\"data\":[]}");
+        Iterator<Map<String, Object>> stuck = Pages.iterate(after -> pg.campaigns().list()).iterator();
+        try {
+            stuck.hasNext();
+            Check.isTrue("Pages empty has_more page throws", false);
+        } catch (SendDartException e) {
+            Check.eq("Pages empty has_more page: pagination_error", "pagination_error", e.getName());
+            Check.eq("Pages empty has_more page: status 0", 0, e.getStatusCode());
+        }
+        Check.eq("Pages empty has_more page: one request", 1, p.urls.size());
+        Check.isTrue("Pages after the pagination_error: ended", !stuck.hasNext());
+
+        // A last row with a blank id: its page is still handed out, then the walk fails.
+        p.urls.clear();
+        p.respond(200, "{\"object\":\"list\",\"has_more\":true,\"data\":[{\"id\":\"c_1\"},{\"id\":\"\"}]}");
+        List<Object> got = new ArrayList<>();
+        try {
+            for (Map<String, Object> c : Pages.iterate(after -> pg.campaigns().list())) got.add(c.get("id"));
+            Check.isTrue("Pages blank cursor throws", false);
+        } catch (SendDartException e) {
+            Check.eq("Pages blank cursor: pagination_error", "pagination_error", e.getName());
+        }
+        Check.eq("Pages blank cursor: the page's rows came first", "[c_1, ]", got.toString());
+        Check.eq("Pages blank cursor: one request", 1, p.urls.size());
+
+        // Poll rows have no id: they are keyed, and paged, by email_id.
+        p.urls.clear();
+        p.queue("{\"object\":\"list\",\"has_more\":true,\"data\":[{\"object\":\"poll\",\"email_id\":\"em_1\"},{\"object\":\"poll\",\"email_id\":\"em_2\"}]}",
+                "{\"object\":\"list\",\"has_more\":false,\"data\":[{\"object\":\"poll\",\"email_id\":\"em_3\"}]}");
+        List<Object> polls = new ArrayList<>();
+        for (Map<String, Object> row : Pages.iterate(after ->
+                pg.polls().list(ListParams.builder().limit(2).after(after).build()))) polls.add(row.get("email_id"));
+        Check.eq("Pages walks polls by email_id", "[em_1, em_2, em_3]", polls.toString());
+        Check.eq("Pages polls cursor", "[https://api.test/polls?limit=2, https://api.test/polls?limit=2&after=em_2]",
+                p.urls.toString());
+
+        // The same cursor twice in a row still stops instead of looping.
+        p.urls.clear();
+        p.respond(200, "{\"object\":\"list\",\"has_more\":true,\"data\":[{\"id\":\"c_9\"}]}");
         int n = 0;
         for (Map<String, Object> ignored : Pages.iterate(after -> pg.campaigns().list())) n++;
-        Check.eq("Pages stops on an empty page even if has_more", 0, n);
-        Check.eq("Pages empty has_more page: one request", 1, p.urls.size());
+        Check.eq("Pages same cursor again: stops", 2, n);
+        Check.eq("Pages same cursor again: two requests", 2, p.urls.size());
 
         // An API error surfaces from the iterator as SendDartException.
         p.respond(401, "{\"statusCode\":401,\"name\":\"missing_api_key\",\"message\":\"no\"}");

@@ -77,6 +77,14 @@ check_same('automations.runs: string status unchanged', '/automations/a_1/runs?l
 // ---- templates folder filter; contacts import mapping ----
 $mb->templates->list(['folder_id' => 'root', 'limit' => 10]);
 check_same('templates.list: folder_id', '/templates?folder_id=root&limit=10', $t->lastPath());
+// search (name, alias or subject) and status (draft | published) combine with
+// folder_id; unset filters are not sent.
+$mb->templates->list(['search' => 'welcome mail', 'status' => 'published', 'folder_id' => 'f_1', 'limit' => 5]);
+check_same('templates.list: search + status + folder_id', '/templates?search=welcome%20mail&status=published&folder_id=f_1&limit=5', $t->lastPath());
+$mb->templates->list(['status' => 'draft', 'folderId' => 'root']);
+check_same('templates.list: status with the folderId spelling', '/templates?status=draft&folder_id=root', $t->lastPath());
+$mb->templates->list(['search' => null, 'status' => null]);
+check_same('templates.list: unset filters send nothing', '/templates', $t->lastPath());
 
 $mapping = ['E-mail' => 'email', 'Notes' => 'ignore'];
 $mb->contacts->previewImport(['audienceId' => 'aud_1', 'storage_key' => 'k', 'mapping' => $mapping]);

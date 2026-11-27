@@ -115,17 +115,26 @@ pub struct CreateWebhookResponse {
     pub signing_secret: String,
 }
 
-/// Result of a synchronous test delivery (`POST /webhooks/:id/test`).
+/// Result of a synchronous test delivery (`POST /webhooks/:id/test`) that
+/// your endpoint accepted.
 ///
-/// **A FAILED DELIVERY IS STILL HTTP 200.** The route answers `200` whether or
-/// not your endpoint accepted the event, so `webhooks.test(..)` returns `Ok`
-/// either way — branch on [`ok`](Self::ok), never on the absence of an error:
+/// A delivery that FAILED is not a result: the route answers
+/// `422 webhook_delivery_failed`, so `webhooks.test(..)` returns
+/// [`Error::Api`](crate::Error::Api) with that name, and the error's
+/// [`body`](crate::ApiError::body) keeps the same fields (`delivered: false`,
+/// `status`, `error`). Testing a disabled endpoint is a `422
+/// validation_error`.
 ///
 /// ```no_run
 /// # async fn run(mb: senddart::SendDart) -> senddart::Result<()> {
-/// let result = mb.webhooks.test("42").await?;
-/// if !result.ok {
-///     eprintln!("delivery failed: {:?}", result.error);
+/// match mb.webhooks.test("42").await {
+///     Ok(result) => println!("delivered, endpoint answered {:?}", result.status),
+///     Err(err) => match err.api() {
+///         Some(api) if api.name == "webhook_delivery_failed" => {
+///             eprintln!("delivery failed: {}", api.message)
+///         }
+///         _ => return Err(err),
+///     },
 /// }
 /// # Ok(())
 /// # }
@@ -134,14 +143,16 @@ pub struct CreateWebhookResponse {
 pub struct WebhookTestResult {
     pub object: String,
     pub id: String,
-    /// Whether the endpoint accepted the test delivery. `false` means the
-    /// delivery FAILED even though the HTTP status was 200.
+    /// Whether the endpoint accepted the test delivery — `true` on a
+    /// returned result (a failed delivery is an `Err`, see above).
     #[serde(default)]
     pub ok: bool,
+    /// The same answer as [`ok`](Self::ok), under the name the replay uses.
+    #[serde(default)]
+    pub delivered: Option<bool>,
     /// The HTTP status your endpoint returned, when it responded at all.
     pub status: Option<u16>,
-    /// Why the delivery failed when [`ok`](Self::ok) is `false`, e.g.
-    /// `lookup_failed` or `webhook missing or disabled`.
+    /// A failure reason; `None` on a returned result.
     pub error: Option<String>,
     /// Any further fields the route grows, kept verbatim.
     #[serde(flatten)]
@@ -445,8 +456,9 @@ impl WebhooksSvc {
     /// Send a synchronous test delivery and return the endpoint's live
     /// result. `POST /webhooks/:id/test`
     ///
-    /// A failed delivery is still HTTP 200, so this returns `Ok` even then —
-    /// inspect [`WebhookTestResult::ok`].
+    /// A delivery that failed is an [`Error::Api`](crate::Error::Api) named
+    /// `webhook_delivery_failed` (`422`); its `body` holds `delivered: false`
+    /// and the endpoint's `status` / `error`.
     pub async fn test(&self, webhook_id: &str) -> Result<WebhookTestResult> {
         let path = format!("/webhooks/{}/test", seg(webhook_id));
         self.config

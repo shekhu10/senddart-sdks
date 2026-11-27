@@ -54,7 +54,10 @@ public class WebhookEvent
     [JsonPropertyName("last_attempt_at")]
     public string? LastAttemptAt { get; set; }
 
-    /// <summary>The payload that was sent — only on <c>WebhookRetrieveEventAsync</c>.</summary>
+    /// <summary>
+    /// The JSON body that was posted to your endpoint — the full envelope
+    /// <c>{ type, created_at, data }</c> — only on <c>WebhookRetrieveEventAsync</c>.
+    /// </summary>
     [JsonPropertyName("payload")]
     public JsonElement? Payload { get; set; }
 }
@@ -88,7 +91,13 @@ public class WebhookEventAttempt
     public string CreatedAt { get; set; } = null!;
 }
 
-/// <summary>Answer of POST /webhooks/:id/events/:event_id/replay: the new attempt and the event after it.</summary>
+/// <summary>
+/// Answer of POST /webhooks/:id/events/:event_id/replay when your endpoint took
+/// the event: the new attempt and the event after it. A replay whose delivery
+/// failed is not returned — it throws <see cref="SendDartException"/>
+/// <c>webhook_delivery_failed</c> (422) with <c>delivered</c>, <c>attempt</c>
+/// and <c>event</c> in <see cref="SendDartException.Extra"/>.
+/// </summary>
 public class WebhookEventReplay
 {
     [JsonPropertyName("object")]
@@ -96,6 +105,10 @@ public class WebhookEventReplay
 
     [JsonPropertyName("id")]
     public string Id { get; set; } = null!;
+
+    /// <summary>Whether the replay was delivered (<c>true</c> here); null from an older server.</summary>
+    [JsonPropertyName("delivered")]
+    public bool? Delivered { get; set; }
 
     [JsonPropertyName("attempt")]
     public WebhookEventAttempt Attempt { get; set; } = new();

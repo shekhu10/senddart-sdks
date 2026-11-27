@@ -64,7 +64,7 @@ test('inboxes create / list / get / update / delete', async () => {
   assert.deepEqual(await one(['inboxes', 'list', '--limit', '5']), ['inboxes', 'list', [{ limit: 5 }]]);
   assert.deepEqual(await one(['inboxes', 'get', 'inb_1']), ['inboxes', 'get', ['inb_1']]);
   assert.deepEqual(await one(['inboxes', 'update', 'inb_1', '--view-mode', 'board']), ['inboxes', 'update', ['inb_1', { view_mode: 'board' }]]);
-  assert.deepEqual(await one(['inboxes', 'delete', 'inb_1']), ['inboxes', 'remove', ['inb_1']]);
+  assert.deepEqual(await one(['inboxes', 'delete', 'inb_1', '--yes']), ['inboxes', 'remove', ['inb_1']]);
 });
 
 test('inboxes labels create / list / update / delete', async () => {
@@ -151,7 +151,7 @@ test('suppressions add / list / get / delete / batch-add / batch-remove', async 
   assert.deepEqual(await one(['suppressions', 'list', '--origin', 'bounce', '--search', 'x.com', '--limit', '10', '--created-after', '2026-01-01']),
     ['suppressions', 'list', [{ limit: 10, origin: 'bounce', search: 'x.com', created_after: '2026-01-01' }]]);
   assert.deepEqual(await one(['suppressions', 'get', '42']), ['suppressions', 'get', ['42']]);
-  assert.deepEqual(await one(['suppressions', 'delete', 'a@x.com']), ['suppressions', 'remove', ['a@x.com']]);
+  assert.deepEqual(await one(['suppressions', 'delete', 'a@x.com', '--yes']), ['suppressions', 'remove', ['a@x.com']]);
   assert.deepEqual(await one(['suppressions', 'batch-add', '--emails', 'a@x.com,b@x.com']),
     ['suppressions', 'batchAdd', [{ emails: ['a@x.com', 'b@x.com'] }]]);
   assert.deepEqual(await one(['suppressions', 'batch-remove', '--ids', '1,2', '--emails', 'c@x.com']),
@@ -227,7 +227,7 @@ test('every new command reaches a real method of the local senddart SDK', async 
       ['suppressions', 'batch-remove', '--ids', '1'],
       ['usage', 'get'],
       ['webhooks', 'replay-event', '3', 'msg_1'],
-      ['api-keys', 'delete', '9'],
+      ['api-keys', 'delete', '9', '--yes'],
       ['campaigns', 'clicked-links', 'c1'],
       ['automations', 'cancel-run', 'a1', 'r1'],
       ['emails', 'share', 'e1'],

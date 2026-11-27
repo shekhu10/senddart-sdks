@@ -33,8 +33,8 @@ class Batch:
         ``bcc`` stays inline at any size.
 
         An inline batch near the 40-email boundary can take ~100s server-side,
-        far past the 30s default ``senddart.timeout`` — raise it if you send
-        batches that large, and always pass ``options={"idempotency_key": ...}``,
-        since a client that gives up mid-request cannot tell what was already
-        sent."""
+        so this call waits at least 120s whatever ``senddart.timeout`` says (a
+        larger ``senddart.timeout`` is kept). Always pass
+        ``options={"idempotency_key": ...}``, since a client that gives up
+        mid-request cannot tell what was already sent."""
         return http_client.request("POST", "/emails/batch", params, options)

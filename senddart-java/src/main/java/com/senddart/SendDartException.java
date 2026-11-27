@@ -213,6 +213,33 @@ public class SendDartException extends RuntimeException {
         return sent == null ? null : sent.size();
     }
 
+    /**
+     * The request position of the email that stopped a batch part way
+     * through, else {@code null}.
+     */
+    public Integer getFailedIndex() {
+        Object v = body.get("failed_index");
+        return v instanceof Number ? ((Number) v).intValue() : null;
+    }
+
+    /**
+     * The batch emails left out because they could not be mailed, by request
+     * position — each {@code { index, name, message }} — on a batch that failed
+     * part way through and on the 422 when none could be sent; else
+     * {@code null}. (A batch that succeeds with some left out answers 200 with
+     * the same {@code errors} list in its body.) Also {@code null} when the
+     * body's {@code errors} has another shape.
+     */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> getErrors() {
+        Object v = body.get("errors");
+        if (!(v instanceof List)) return null;
+        for (Object item : (List<?>) v) {
+            if (!(item instanceof Map)) return null;
+        }
+        return (List<Map<String, Object>>) v;
+    }
+
     @Override
     public String toString() {
         return "SendDartException{statusCode=" + statusCode + ", name=" + name

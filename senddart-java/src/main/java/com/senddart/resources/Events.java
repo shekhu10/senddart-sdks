@@ -11,15 +11,21 @@ import com.senddart.requests.UpdateEventRequest;
  * Custom automation events — {@code senddart.events()}. Sending an event
  * REQUIRES a {@code domain} (only that domain's automations trigger).
  *
- * <p>None of these routes honour {@code Idempotency-Key} — only
- * {@code POST /emails} and {@code POST /emails/batch} do. A retried event send
+ * <p>None of these routes honour {@code Idempotency-Key} (see
+ * {@code SendDart.IDEMPOTENCY_KEY_MAX_LENGTH} for the routes that do). A retried event send
  * ingests a second event and can enroll the contact twice, so dedupe on your
  * side before calling.
  */
 public final class Events extends Resource {
     public Events(ApiClient api) { super(api); }
 
-    /** Send a custom event that automations can trigger on. {@code POST /events/send} */
+    /**
+     * Send a custom event that automations can trigger on. Answers
+     * {@code { object: 'event', id, event, contact_id, enrolled, run_limit_reached }}:
+     * {@code run_limit_reached} is true when the plan's automation-run limit
+     * kept the contact out of an automation — the event is still recorded and
+     * the limit no longer answers 429. {@code POST /events/send}
+     */
     public SendDartResponse send(SendEventRequest request) {
         return api.request("POST", "/events/send", request);
     }

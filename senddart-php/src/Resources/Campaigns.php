@@ -24,13 +24,25 @@ class Campaigns extends Resource
      *                       schedule_timezone (IANA zone the schedule + daily
      *                       batching are evaluated in), daily_batch_size (max
      *                       recipients per batch-day, 1-100000).
+     * @param array $options 'idempotencyKey' (1-255 characters; optional) so a
+     *                       retried create with the same key cannot create — or,
+     *                       with 'send' => true, send — a second campaign.
      */
-    public function create(array $payload): array
+    public function create(array $payload, array $options = []): array
     {
-        return $this->client->request('POST', '/campaigns', $payload);
+        return $this->client->request('POST', '/campaigns', $payload, $options);
     }
 
-    /** Retrieve a campaign (includes statistics and 'updated_at'). GET /campaigns/:id */
+    /**
+     * Retrieve a campaign (includes statistics and 'updated_at'). GET /campaigns/:id
+     *
+     * ['followups'] lists every follow-up with its 'mode'. 'manual' / 'auto'
+     * ones were added with {@see createFollowup()} and are the only ones
+     * {@see getFollowup()}, {@see updateFollowup()} and {@see removeFollowup()}
+     * can address. A 'legacy' one was created inline (the 'followups' field of
+     * create/update) and answers 404 there — replace those through
+     * update($id, ['followups' => [...]]) instead.
+     */
     public function get(string $id): array
     {
         return $this->client->request('GET', '/campaigns/' . Client::e($id));
@@ -67,6 +79,24 @@ class Campaigns extends Resource
      * Send now, or schedule with ['scheduled_at' => …]. An optional
      * 'schedule_timezone' (IANA name) is persisted onto the campaign so daily
      * batching evaluates batch-days in that zone. POST /campaigns/:id/send
+     *
+     * Pass 'recipient_limit' (int, 1-100000) to send a manual batch: only that
+     * many of the recipients not mailed yet, now or at 'scheduled_at'. Repeat
+     * it to work through the audience batch by batch (a 'sent' campaign
+     * accepts another batch; {@see batches()} shows the history). Not
+     * available on A/B or recurring campaigns.
+     *
+     * @param array $payload ['scheduled_at' => …, 'schedule_timezone' => …,
+     *                       'recipient_limit' => 1-100000]
+     *
+     * @return array{id: string, status?: 'queued'|'scheduled', scheduled_at?: ?string,
+     *               recipients?: int, batch_id?: string, selected_count?: int}
+     *               'id' always; the others as the API reports them — 'status'
+     *               ('scheduled' for a future 'scheduled_at'), 'scheduled_at'
+     *               (null unless scheduled), 'recipients' (how many this send
+     *               covers) and, for a manual batch, 'batch_id' and
+     *               'selected_count'. Read them with ?? since an older server
+     *               may answer only the id.
      */
     public function send(string $id, array $payload = []): array
     {
@@ -231,12 +261,19 @@ class Campaigns extends Resource
      *                       'html' => REQUIRED,
      *                       'subject' => omitted or '' reuses the campaign subject,
      *                       'auto_followup' => bool]
+     * @param array $options 'idempotencyKey' (1-255 characters; optional) so a
+     *                       retried create with the same key cannot create or
+     *                       send a second follow-up.
+     *
+     * These follow-ups ('mode' 'manual' or 'auto') are the ones the
+     * get/update/removeFollowup methods address; one created inline with the
+     * campaign ('mode' 'legacy') is not — see {@see get()}.
      *
      * @return array{object: 'campaign_followup', id: string, recipients: int}
      */
-    public function createFollowup(string $id, array $payload): array
+    public function createFollowup(string $id, array $payload, array $options = []): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/followups', $payload);
+        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/followups', $payload, $options);
     }
 
     /**

@@ -23,7 +23,8 @@ pub const DEFAULT_BASE_URL: &str = "https://www.senddart.com/api";
 
 /// Default per-request timeout, in seconds. Overridable via
 /// [`SendDartBuilder::timeout`]; `0` / [`SendDartBuilder::no_timeout`]
-/// disables it.
+/// disables it. The long-running routes are given more — see
+/// [`SendDartBuilder::timeout`].
 pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 
 /// Default number of automatic retries (up to `1 + max_retries` total
@@ -31,9 +32,38 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// retrying.
 pub const DEFAULT_MAX_RETRIES: u32 = 2;
 
-/// Upper bound (seconds) on any single backoff wait, whether it comes from a
-/// `Retry-After` header or exponential backoff.
+/// Upper bound (seconds) on any single backoff wait. Exponential backoff is
+/// clamped to it; a `Retry-After` longer than it is not waited out at all —
+/// the error is returned instead (see [`Config::execute`]).
 const MAX_BACKOFF_SECS: f64 = 30.0;
+
+/// Stands in for an id that must never reach the URL path (see [`seg`]). No
+/// real segment can contain it: [`seg`] percent-encodes `!`.
+const INVALID_SEGMENT: &str = "!invalid-id!";
+
+/// The least time a request to a long-running route is given, or `None` for
+/// every other request. Only `POST`s have a floor. A request to one of these
+/// routes uses `max(configured timeout, floor)`: giving up sooner would
+/// abandon work the server is still doing, leaving the caller unable to tell
+/// whether it took effect.
+fn timeout_floor(method: &Method, path: &str) -> Option<Duration> {
+    if method != Method::POST {
+        return None;
+    }
+    let path = path.split('?').next().unwrap_or(path);
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let secs = match parts.as_slice() {
+        ["emails", "batch"] | ["contacts", "batch"] => 120,
+        ["audiences", _, "contacts", "batch"] => 120,
+        ["audiences", _, "contacts", "import-sheet"] => 120,
+        ["audiences", _, "contacts", "import"] => 300,
+        ["audiences", _, "contacts", "import", "preview"] => 300,
+        ["automations", _, "ai"] => 120,
+        ["segments", _, "move"] => 300,
+        _ => return None,
+    };
+    Some(Duration::from_secs(secs))
+}
 
 /// This crate's version (kept in sync with `Cargo.toml`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -46,10 +76,13 @@ pub const USER_AGENT: &str = concat!("senddart-rust/", env!("CARGO_PKG_VERSION")
 /// storage column is `VARCHAR(255)`) — not 256. Anything outside it is a
 /// `400 invalid_idempotency_key`.
 ///
-/// The header is honoured by `POST /emails`, `POST /emails/batch`, and received-email reply/forward
-/// (`emails.send_with_idempotency_key`, `batch.send_emails_with_idempotency_key`).
-/// Every other endpoint ignores it, so a retry there creates a second
-/// resource.
+/// The header is honoured by the sends — `POST /emails`, `POST /emails/batch`,
+/// received-email reply/forward, campaign test sends, inbox reply/forward and
+/// inbox draft send — and by campaign create and campaign follow-up create.
+/// Those are the methods named `..._with_idempotency_key`, except
+/// `events.send_with_idempotency_key`, which is deprecated because that
+/// endpoint ignores the header. Every other endpoint ignores it too, so a
+/// retry there creates a second resource.
 ///
 /// This crate does not check the length itself — the server is the
 /// authority. The constant is exported so the rule is discoverable.
@@ -60,6 +93,10 @@ pub(crate) struct Config {
     api_key: String,
     base_url: String,
     client: reqwest::Client,
+    /// The timeout the SDK-built `client` carries, so a long-running route
+    /// can be given its floor. `None` when there is no timeout, and for a
+    /// caller-supplied client, whose timeout cannot be read.
+    timeout: Option<Duration>,
     /// Max automatic retries on 429/503 (see [`Config::execute`]).
     max_retries: u32,
     /// Status + headers of the last final response (see
@@ -77,12 +114,20 @@ impl fmt::Debug for Config {
 }
 
 impl Config {
-    /// Start a request against `path` (leading slash) with auth + UA set.
+    /// Start a request against `path` (leading slash) with auth + UA set. A
+    /// long-running route (see [`timeout_floor`]) is given its floor when the
+    /// configured timeout is shorter.
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        self.client
+        let floor = timeout_floor(&method, path);
+        let req = self
+            .client
             .request(method, format!("{}{}", self.base_url, path))
             .bearer_auth(&self.api_key)
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::USER_AGENT, USER_AGENT);
+        match (self.timeout, floor) {
+            (Some(configured), Some(floor)) if floor > configured => req.timeout(floor),
+            _ => req,
+        }
     }
 
     /// The single request chokepoint: send `req`, and on HTTP `429`/`503`
@@ -94,7 +139,15 @@ impl Config {
     ///
     /// Only eligible `429` and `503` responses retry. Partial work stops retries;
     /// writes need a pre-processing rejection or a supported operation key.
+    /// A `429` retries only for a throttle that waiting clears
+    /// (`rate_limit_exceeded`, or `reputation_limit_exceeded` marked
+    /// retryable) — never for a quota. A `Retry-After` longer than
+    /// [`MAX_BACKOFF_SECS`] is neither slept through nor shortened: the
+    /// response is returned as it is, so the error carries the real wait.
     /// Other `5xx`, network errors and timeouts are never retried.
+    ///
+    /// A path holding an empty id, `.` or `..` (see [`seg`]) fails here with a
+    /// `validation_error` of status `0`, before anything is sent.
     ///
     /// The final response's status and headers are also recorded for
     /// [`SendDart::last_response`] (intermediate retried attempts are not).
@@ -103,6 +156,18 @@ impl Config {
         req: RequestBuilder,
     ) -> Result<(reqwest::StatusCode, HashMap<String, String>, Vec<u8>)> {
         let descriptor = req.try_clone().and_then(|r| r.build().ok());
+        if descriptor
+            .as_ref()
+            .is_some_and(|r| r.url().path().contains(INVALID_SEGMENT))
+        {
+            return Err(Error::Api(Box::new(ApiError {
+                status_code: 0,
+                name: "validation_error".to_owned(),
+                message: "an id in the request path is empty, \".\" or \"..\" — nothing was sent"
+                    .to_owned(),
+                ..Default::default()
+            })));
+        }
         // Buffer the request so it can be rebuilt per attempt. `try_clone`
         // yields a fresh builder for the in-memory bodies this SDK sends
         // (`.json(..)`); a non-cloneable streaming body returns `None`, in
@@ -120,7 +185,12 @@ impl Config {
             let status = resp.status();
             let code = status.as_u16();
             let retryable = code == 429 || code == 503;
-            let wait = parse_retry_after(resp.headers()).unwrap_or_else(|| backoff_delay(attempt));
+            let retry_after = parse_retry_after(resp.headers());
+            // Asked to wait longer than this client sits through: hand the
+            // response back, `Retry-After` included, rather than retry early.
+            let too_long =
+                retry_after.is_some_and(|wait| wait > Duration::from_secs_f64(MAX_BACKOFF_SECS));
+            let wait = retry_after.unwrap_or_else(|| backoff_delay(attempt));
             let headers = header_map(resp.headers());
             // Read/drop the response before retrying. Partial or reserved work
             // is a terminal result even when its HTTP status is normally retryable.
@@ -128,6 +198,7 @@ impl Config {
             if !retryable
                 || attempt >= self.max_retries
                 || spare.is_none()
+                || too_long
                 || !retry_allowed(code, &bytes, descriptor.as_ref())
             {
                 self.record(code, &headers);
@@ -208,7 +279,18 @@ fn retry_allowed(status: u16, raw: &[u8], request: Option<&reqwest::Request>) ->
     let Some(req) = request else {
         return false;
     };
-    if status != 503 || req.method() == Method::GET || req.method() == Method::HEAD {
+    if status == 429 {
+        // Only a throttle that waiting clears. The quota 429s
+        // (daily_quota_exceeded, monthly_quota_exceeded, contact_limit_reached,
+        // automation_quota_exceeded, ai_credits_exceeded, max_active_keys) and
+        // any 429 this version cannot name are returned at once.
+        return match body["name"].as_str() {
+            Some("rate_limit_exceeded") => true,
+            Some("reputation_limit_exceeded") => body["reputation"]["retryable"] == true,
+            _ => false,
+        };
+    }
+    if req.method() == Method::GET || req.method() == Method::HEAD {
         return true;
     }
     if matches!(
@@ -258,14 +340,12 @@ fn retry_allowed(status: u16, raw: &[u8], request: Option<&reqwest::Request>) ->
             .is_some_and(|key| !key.trim().is_empty())
 }
 
-/// Parse a `Retry-After` header into a wait duration, capped at
-/// [`MAX_BACKOFF_SECS`]. Accepts an integer/decimal number of seconds
-/// (negative treated as `0`) or an HTTP-date; returns `None` when the header
-/// is absent or unparseable.
+/// Parse a `Retry-After` header into a wait duration, uncapped. Accepts an
+/// integer/decimal number of seconds (negative treated as `0`) or an
+/// HTTP-date; returns `None` when the header is absent or unparseable.
 fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
-    // Seconds (negative → 0) or an HTTP-date (never negative), then capped.
-    retry_after_wait(raw).map(|wait| wait.min(Duration::from_secs_f64(MAX_BACKOFF_SECS)))
+    retry_after_wait(raw)
 }
 
 /// Exponential backoff for retry `attempt` (0-based): `min(30s, 0.5s * 2^attempt)`.
@@ -330,7 +410,15 @@ fn api_error_with_headers(status: u16, body: &[u8], headers: HashMap<String, Str
 /// pass through) so an id like `user@example.com` — or a hostile one like
 /// `../api-keys` — can never traverse the URL path and hit a different
 /// endpoint.
+///
+/// An empty id, `.` and `..` are refused: dots are unreserved, so `..` would
+/// address the parent resource and an empty id the collection. They come back
+/// as [`INVALID_SEGMENT`], which [`Config::execute`] turns into an error
+/// before any request is sent.
 pub(crate) fn seg(s: &str) -> String {
+    if s.is_empty() || s == "." || s == ".." {
+        return INVALID_SEGMENT.to_owned();
+    }
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
@@ -354,7 +442,7 @@ pub(crate) fn page_query(params: Option<&PaginationParams>) -> Vec<(&'static str
 /// use senddart::SendDart;
 ///
 /// let senddart = SendDart::new("mb_xxxxxxxxx");
-/// // senddart.emails, senddart.domains, senddart.comntacts, …
+/// // senddart.emails, senddart.domains, senddart.contacts, …
 /// ```
 #[derive(Clone, Debug)]
 pub struct SendDart {
@@ -427,9 +515,10 @@ impl SendDart {
 
     /// Full control: bring your own [`reqwest::Client`] (timeouts, proxies,
     /// connection pools). The supplied client's own timeout applies; the
-    /// builder's `timeout` is not imposed on a user-supplied client. The
-    /// default retry policy still applies — use [`SendDart::builder`] to
-    /// change it.
+    /// builder's `timeout` is not imposed on a user-supplied client, and
+    /// neither are the long-route floors — see [`SendDartBuilder::client`]
+    /// for what that means. The default retry policy still applies — use
+    /// [`SendDart::builder`] to change it.
     pub fn with_client(
         api_key: impl Into<String>,
         base_url: impl Into<String>,
@@ -491,6 +580,20 @@ impl SendDartBuilder {
     /// Set the per-request timeout applied to every call (JSON and raw). A
     /// zero duration disables it (equivalent to [`Self::no_timeout`]). Ignored
     /// when a client is supplied via [`Self::client`].
+    ///
+    /// The routes that legitimately run longer use `max(timeout, floor)`, so
+    /// a short timeout never abandons work the server is still doing:
+    ///
+    /// | Route | Floor |
+    /// |---|---|
+    /// | `POST /emails/batch` | 120 s |
+    /// | `POST /contacts/batch`, `POST /audiences/:id/contacts/batch` | 120 s |
+    /// | `POST /audiences/:id/contacts/import`, `.../import/preview` | 300 s |
+    /// | `POST /audiences/:id/contacts/import-sheet` | 120 s |
+    /// | `POST /automations/:id/ai` | 120 s |
+    /// | `POST /segments/:id/move` | 300 s |
+    ///
+    /// With no timeout at all, those routes stay unbounded too.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = if timeout.is_zero() {
             None
@@ -516,6 +619,16 @@ impl SendDartBuilder {
     /// Escape hatch: use a fully custom [`reqwest::Client`]. Its own timeout,
     /// proxy, and pool settings apply as-is; the builder's [`Self::timeout`]
     /// is not imposed on it.
+    ///
+    /// Two things the built-in client does are then yours to keep:
+    ///
+    /// * **Long-route floors.** The crate cannot read your client's timeout,
+    ///   so it does not raise it on the long-running routes listed under
+    ///   [`Self::timeout`]. Give your client no timeout, or one of at least
+    ///   300 s, or a batch send or contact import can be cut off while the
+    ///   server is still working on it.
+    /// * **No redirects.** The built-in client refuses them; build yours
+    ///   with `.redirect(reqwest::redirect::Policy::none())` to do the same.
     pub fn client(mut self, client: reqwest::Client) -> Self {
         self.client = Some(client);
         self
@@ -523,6 +636,13 @@ impl SendDartBuilder {
 
     /// Build the [`SendDart`] client.
     pub fn build(self) -> SendDart {
+        // A caller-supplied client keeps its own timeout, which the crate
+        // cannot read — so there is none to raise to a long route's floor.
+        let timeout = if self.client.is_some() {
+            None
+        } else {
+            self.timeout
+        };
         let client = self.client.unwrap_or_else(|| {
             let mut builder =
                 reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
@@ -536,6 +656,7 @@ impl SendDartBuilder {
             api_key: self.api_key,
             base_url: self.base_url.trim_end_matches('/').to_owned(),
             client,
+            timeout,
             max_retries: self.max_retries,
             last_response: Mutex::new(None),
         });
@@ -606,6 +727,161 @@ mod tests {
         assert_eq!(seg("user@example.com"), "user%40example.com");
         assert_eq!(seg("../api-keys"), "..%2Fapi-keys");
         assert_eq!(seg("a b"), "a%20b");
+        // Dots inside a longer id are an ordinary id.
+        assert_eq!(seg("..."), "...");
+        assert_eq!(seg(".a"), ".a");
+        assert_eq!(seg("a..b"), "a..b");
+    }
+
+    /// An empty id, `.` and `..` would address the collection or the parent
+    /// resource, so they never become a path segment.
+    #[test]
+    fn seg_refuses_empty_and_dot_segments() {
+        for id in ["", ".", ".."] {
+            assert_eq!(seg(id), INVALID_SEGMENT, "{id:?}");
+        }
+        // The stand-in survives URL parsing as written and cannot be spelled
+        // through `seg` itself, so a real id never trips the check.
+        let url = reqwest::Url::parse(&format!("https://x.test/api/emails/{}", seg(".."))).unwrap();
+        assert!(url.path().contains(INVALID_SEGMENT));
+        assert_ne!(seg(INVALID_SEGMENT), INVALID_SEGMENT);
+    }
+
+    /// The long-running routes get a floor; everything else, and every
+    /// non-POST, gets none.
+    #[test]
+    fn timeout_floor_covers_only_the_long_running_posts() {
+        let floor = |method: Method, path: &str| timeout_floor(&method, path).map(|d| d.as_secs());
+        for (path, secs) in [
+            ("/emails/batch", 120),
+            ("/contacts/batch", 120),
+            ("/audiences/aud_1/contacts/batch", 120),
+            ("/audiences/aud_1/contacts/import", 300),
+            ("/audiences/aud_1/contacts/import/preview", 300),
+            ("/audiences/aud_1/contacts/import-sheet", 120),
+            ("/automations/aut_1/ai", 120),
+            ("/segments/seg_1/move", 300),
+            ("/contacts/batch?on_conflict=skip", 120),
+        ] {
+            assert_eq!(floor(Method::POST, path), Some(secs), "{path}");
+        }
+        for path in [
+            "/emails",
+            "/audiences/aud_1/contacts/import/upload",
+            "/suppressions/batch/add",
+            "/campaigns/cmp_1/send",
+        ] {
+            assert_eq!(floor(Method::POST, path), None, "{path}");
+        }
+        assert_eq!(floor(Method::GET, "/emails/batch"), None);
+        assert_eq!(floor(Method::GET, "/segments/seg_1/move"), None);
+    }
+
+    /// A long route's request carries `max(configured, floor)`; an ordinary
+    /// one, and any request with no configured timeout, carries no override.
+    #[test]
+    fn requests_to_long_routes_carry_the_floor() {
+        let config = |timeout: Option<Duration>| Config {
+            api_key: "mb_test".into(),
+            base_url: "http://127.0.0.1".into(),
+            client: reqwest::Client::new(),
+            timeout,
+            max_retries: 0,
+            last_response: Default::default(),
+        };
+        let timeout_of = |c: &Config, method: Method, path: &str| {
+            c.request(method, path).build().unwrap().timeout().copied()
+        };
+        let secs = Duration::from_secs;
+
+        let short = config(Some(secs(5)));
+        assert_eq!(
+            timeout_of(&short, Method::POST, "/emails/batch"),
+            Some(secs(120))
+        );
+        assert_eq!(
+            timeout_of(&short, Method::POST, "/segments/seg_1/move"),
+            Some(secs(300))
+        );
+        assert_eq!(timeout_of(&short, Method::POST, "/emails"), None);
+        assert_eq!(timeout_of(&short, Method::GET, "/emails/batch"), None);
+
+        // Above the floor, the configured timeout (carried by the client) stands.
+        let long = config(Some(secs(600)));
+        assert_eq!(timeout_of(&long, Method::POST, "/emails/batch"), None);
+
+        // No timeout — or a caller's own client — is never given one.
+        let none = config(None);
+        assert_eq!(timeout_of(&none, Method::POST, "/emails/batch"), None);
+    }
+
+    /// The builder records the timeout only for the client it builds itself.
+    #[test]
+    fn builder_tracks_the_timeout_it_configured() {
+        let secs = Duration::from_secs;
+        assert_eq!(SendDart::new("mb_test").config.timeout, Some(secs(30)));
+        let custom = SendDart::builder("mb_test").timeout(secs(5)).build();
+        assert_eq!(custom.config.timeout, Some(secs(5)));
+        assert_eq!(
+            SendDart::builder("mb_test")
+                .no_timeout()
+                .build()
+                .config
+                .timeout,
+            None
+        );
+        let own = SendDart::builder("mb_test")
+            .timeout(secs(5))
+            .client(reqwest::Client::new())
+            .build();
+        assert_eq!(
+            own.config.timeout, None,
+            "a supplied client's timeout is unknown"
+        );
+    }
+
+    /// A 429 retries only for a throttle that waiting clears.
+    #[test]
+    fn a_429_retries_only_for_transient_throttles() {
+        let post = reqwest::Client::new()
+            .post("http://127.0.0.1/api/emails")
+            .build()
+            .unwrap();
+        let get = reqwest::Client::new()
+            .get("http://127.0.0.1/api/domains")
+            .build()
+            .unwrap();
+        for (body, retry) in [
+            (r#"{"name":"rate_limit_exceeded"}"#, true),
+            (
+                r#"{"name":"reputation_limit_exceeded","reputation":{"retryable":true,"scope":"domain"}}"#,
+                true,
+            ),
+            (
+                r#"{"name":"reputation_limit_exceeded","reputation":{"retryable":false,"scope":"tenant"}}"#,
+                false,
+            ),
+            (r#"{"name":"reputation_limit_exceeded"}"#, false),
+            (r#"{"name":"daily_quota_exceeded"}"#, false),
+            (r#"{"name":"monthly_quota_exceeded"}"#, false),
+            (r#"{"name":"contact_limit_reached"}"#, false),
+            (r#"{"name":"automation_quota_exceeded"}"#, false),
+            (r#"{"name":"ai_credits_exceeded"}"#, false),
+            (r#"{"name":"max_active_keys"}"#, false),
+            (r#"{}"#, false),
+            ("too many requests", false),
+        ] {
+            assert_eq!(
+                retry_allowed(429, body.as_bytes(), Some(&post)),
+                retry,
+                "POST {body}"
+            );
+            assert_eq!(
+                retry_allowed(429, body.as_bytes(), Some(&get)),
+                retry,
+                "GET {body}"
+            );
+        }
     }
 
     /// Grab the `ApiError` out of an `Error`, failing the test otherwise.
@@ -772,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_parses_seconds_and_dates_with_cap() {
+    fn retry_after_parses_seconds_and_dates_uncapped() {
         use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
         let parse = |v: &str| {
@@ -784,9 +1060,10 @@ mod tests {
         // Integer / decimal seconds.
         assert_eq!(parse("5"), Some(Duration::from_secs(5)));
         assert_eq!(parse("0.5"), Some(Duration::from_millis(500)));
-        // Negative is treated as 0; oversized is capped at 30s.
+        // Negative is treated as 0; oversized is reported as it is — the
+        // retry loop returns the error rather than wait that long.
         assert_eq!(parse("-3"), Some(Duration::ZERO));
-        assert_eq!(parse("120"), Some(Duration::from_secs(30)));
+        assert_eq!(parse("120"), Some(Duration::from_secs(120)));
         // Unparseable / absent → None (falls back to exponential backoff).
         assert_eq!(parse("soon"), None);
         assert_eq!(parse_retry_after(&HeaderMap::new()), None);
@@ -795,8 +1072,9 @@ mod tests {
         let past = httpdate::fmt_http_date(std::time::UNIX_EPOCH + Duration::from_secs(1));
         assert_eq!(parse(&past), Some(Duration::ZERO));
 
-        // HTTP-date far in the future → capped at 30s.
+        // HTTP-date far in the future → the real wait, not a 30s cap.
         let future = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(600));
-        assert_eq!(parse(&future), Some(Duration::from_secs(30)));
+        let wait = parse(&future).expect("a future HTTP-date parses");
+        assert!(wait > Duration::from_secs(590) && wait <= Duration::from_secs(600));
     }
 }

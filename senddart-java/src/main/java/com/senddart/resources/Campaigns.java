@@ -24,10 +24,27 @@ public final class Campaigns extends Resource {
 
     /** {@code POST /campaigns} */
     public SendDartResponse create(CreateCampaignRequest request) {
-        return api.request("POST", "/campaigns", request);
+        return create(request, null);
     }
 
-    /** The campaign, incl. {@code updated_at}. {@code GET /campaigns/:id} */
+    /**
+     * {@link #create(CreateCampaignRequest)} with an {@code Idempotency-Key} (1–255
+     * characters): a repeat with the same key and body gets the first answer back
+     * instead of a second campaign — and, with {@code send(true)}, a second send to
+     * the whole audience. {@code null} sends no key.
+     */
+    public SendDartResponse create(CreateCampaignRequest request, String idempotencyKey) {
+        return api.request("POST", "/campaigns", request, idempotencyKey);
+    }
+
+    /**
+     * The campaign, incl. {@code updated_at} and {@code followups[]}. Each
+     * follow-up carries {@code mode}: {@code manual} or {@code auto} (made with
+     * {@link #createFollowup}) or {@code legacy} (created inline with the
+     * campaign) — a {@code legacy} one answers 404 in {@link #getFollowup},
+     * {@link #updateFollowup} and {@link #removeFollowup}.
+     * {@code GET /campaigns/:id}
+     */
     public SendDartResponse get(String id) {
         return api.request("GET", "/campaigns/" + enc(id));
     }
@@ -53,7 +70,11 @@ public final class Campaigns extends Resource {
         return api.request("PATCH", "/campaigns/" + enc(id), request);
     }
 
-    /** Send now. {@code POST /campaigns/:id/send} */
+    /**
+     * Send now. Answers {@code { id, status, scheduled_at, recipients }} —
+     * {@code status} is {@code queued} (sending has started) or {@code scheduled}.
+     * {@code POST /campaigns/:id/send}
+     */
     public SendDartResponse send(String id) {
         return api.request("POST", "/campaigns/" + enc(id) + "/send", Collections.emptyMap());
     }
@@ -75,6 +96,37 @@ public final class Campaigns extends Resource {
         Map<String, Object> body = new LinkedHashMap<>();
         if (scheduledAt != null) body.put("scheduled_at", scheduledAt);
         if (scheduleTimezone != null) body.put("schedule_timezone", scheduleTimezone);
+        return api.request("POST", "/campaigns/" + enc(id) + "/send", body);
+    }
+
+    /**
+     * Send a manual batch now: only the next {@code recipientLimit} recipients
+     * (1–100000) not attempted yet. Works on a {@code draft} campaign and again on
+     * a {@code sent} one, so a large audience can go out in steps; one-time
+     * campaigns without A/B testing only. Answers
+     * {@code { id, batch_id, selected_count, status, scheduled_at, recipients }}
+     * ({@code selected_count} can be fewer than asked for); {@link #batches(String)}
+     * shows what is left.
+     *
+     * <p>Not idempotent: a repeated call after a batch finished sends the NEXT
+     * batch. After a timeout or network error, read {@link #batches(String)}
+     * before calling again.
+     * {@code POST /campaigns/:id/send} with {@code { recipient_limit }}
+     */
+    public SendDartResponse sendBatch(String id, int recipientLimit) {
+        return sendBatch(id, recipientLimit, null, null);
+    }
+
+    /**
+     * {@link #sendBatch(String, int)}, scheduled for {@code scheduledAt} and/or
+     * evaluated in the IANA {@code scheduleTimezone}; either may be {@code null}
+     * to omit it.
+     */
+    public SendDartResponse sendBatch(String id, int recipientLimit, String scheduledAt, String scheduleTimezone) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (scheduledAt != null) body.put("scheduled_at", scheduledAt);
+        if (scheduleTimezone != null) body.put("schedule_timezone", scheduleTimezone);
+        body.put("recipient_limit", recipientLimit);
         return api.request("POST", "/campaigns/" + enc(id) + "/send", body);
     }
 
@@ -270,16 +322,32 @@ public final class Campaigns extends Resource {
      * Add a managed follow-up to a campaign that is {@code sending} or
      * {@code sent} (at most 5 active; more is a 422). Needs write and send
      * scope. Answers 201 {@code { object: 'campaign_followup', id, recipients }}.
+     *
+     * <p>Only follow-ups made here ({@code mode} {@code manual} / {@code auto})
+     * can be read, replaced or canceled one at a time; the inline ones set with
+     * {@code CreateCampaignRequest.followup(...)} ({@code mode: "legacy"}) answer
+     * 404 in those methods.
      * {@code POST /campaigns/:id/followups}
      */
     public SendDartResponse createFollowup(String id, CampaignFollowupRequest request) {
-        return api.request("POST", "/campaigns/" + enc(id) + "/followups", request);
+        return createFollowup(id, request, null);
+    }
+
+    /**
+     * {@link #createFollowup(String, CampaignFollowupRequest)} with an
+     * {@code Idempotency-Key} (1–255 characters): a repeat with the same key and
+     * body gets the first answer back instead of a second follow-up to the same
+     * people. {@code null} sends no key.
+     */
+    public SendDartResponse createFollowup(String id, CampaignFollowupRequest request, String idempotencyKey) {
+        return api.request("POST", "/campaigns/" + enc(id) + "/followups", request, idempotencyKey);
     }
 
     /**
      * One follow-up: {@code condition}, {@code delay_days}, {@code delay_hours},
      * {@code delay}, {@code subject}, {@code html}, {@code status},
-     * {@code mode} ({@code manual} | {@code auto}), {@code auto_followup},
+     * {@code mode} ({@code manual} | {@code auto}; a {@code legacy} inline
+     * follow-up is a {@code 404 not_found} here), {@code auto_followup},
      * {@code run_at}, {@code sent_count}, {@code content_version},
      * {@code active}, {@code delivery_counts} ({@code pending}, {@code sending},
      * {@code sent}, {@code failed}, {@code canceled}), {@code created_at},
@@ -293,7 +361,8 @@ public final class Campaigns extends Resource {
      * Replace a follow-up. Send the FULL body again (it is validated like
      * {@link #createFollowup}); set {@code resendPreviouslySent(true)} to also
      * re-send the edited version to contacts who got the old one. Answers
-     * {@code { object: 'campaign_followup', id, recipients }}.
+     * {@code { object: 'campaign_followup', id, recipients }}. Follow-ups made
+     * with {@link #createFollowup} only; a {@code legacy} one is a 404.
      * {@code PATCH /campaigns/:id/followups/:followupId}
      */
     public SendDartResponse updateFollowup(String id, String followupId, CampaignFollowupRequest request) {
@@ -303,7 +372,8 @@ public final class Campaigns extends Resource {
     /**
      * Cancel a follow-up: its pending deliveries stop and its sent history is
      * kept. Answers {@code { object: 'campaign_followup', id, canceled: true }}
-     * (not the usual {@code deleted} ack).
+     * (not the usual {@code deleted} ack). Follow-ups made with
+     * {@link #createFollowup} only; a {@code legacy} one is a 404.
      * {@code DELETE /campaigns/:id/followups/:followupId}
      */
     public SendDartResponse removeFollowup(String id, String followupId) {

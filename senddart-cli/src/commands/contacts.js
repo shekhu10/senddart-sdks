@@ -7,6 +7,17 @@ const { CliError, parseJson, clean, withPagination, pagination } = require('../h
 /** Help for `--mapping` on `contacts import` and `contacts import-preview`. */
 const MAPPING_HELP = 'column mapping as JSON: {"<CSV header>": "email" | "first_name" | "last_name" | "unsubscribed" | "ignore" | "<property key>"}; one column must map to email';
 
+/** `--domain` on the contact segment / topic commands. */
+const EMAIL_DOMAIN_HELP = "when <id> is an email: the domain whose contact is meant (it can be a contact in several)";
+
+/**
+ * The segment add/remove calls' trailing `{ domain }` option, or no argument
+ * at all when `--domain` is absent, so the call is exactly what it was before.
+ */
+function byDomain(opts) {
+  return opts.domain ? [{ domain: opts.domain }] : [];
+}
+
 /**
  * A contact lives either in a sending domain's pool (`--domain`, the
  * domain-first default) or in a plain audience (`--audience-id`, the nested
@@ -115,32 +126,36 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    leaf(contacts, 'add-to-segment <id> <segmentId>', 'Add a contact to a segment'),
-    ({ client, args: [id, segmentId] }) => client.contacts.addToSegment(id, segmentId),
+    leaf(contacts, 'add-to-segment <id> <segmentId>', 'Add a contact to a segment')
+      .option('--domain <domain>', EMAIL_DOMAIN_HELP),
+    ({ client, opts, args: [id, segmentId] }) => client.contacts.addToSegment(id, segmentId, ...byDomain(opts)),
   );
 
   act(
-    withPagination(leaf(contacts, 'segments <id>', 'List the segments a contact belongs to')),
-    ({ client, opts, args: [id] }) => client.contacts.listSegments(id, pagination(opts)),
+    withPagination(leaf(contacts, 'segments <id>', 'List the segments a contact belongs to'))
+      .option('--domain <domain>', EMAIL_DOMAIN_HELP),
+    ({ client, opts, args: [id] }) => client.contacts.listSegments(id, clean({ ...pagination(opts), domain: opts.domain })),
   );
 
   act(
-    leaf(contacts, 'remove-from-segment <id> <segmentId>', 'Remove a contact from a segment'),
-    ({ client, args: [id, segmentId] }) => client.contacts.removeFromSegment(id, segmentId),
+    leaf(contacts, 'remove-from-segment <id> <segmentId>', 'Remove a contact from a segment')
+      .option('--domain <domain>', EMAIL_DOMAIN_HELP),
+    ({ client, opts, args: [id, segmentId] }) => client.contacts.removeFromSegment(id, segmentId, ...byDomain(opts)),
   );
 
   act(
-    withPagination(leaf(contacts, 'topics <id>', "Get a contact's topic subscriptions")),
-    ({ client, opts, args: [id] }) => client.contacts.getTopics(id, pagination(opts)),
+    withPagination(leaf(contacts, 'topics <id>', "Get a contact's topic subscriptions"))
+      .option('--domain <domain>', EMAIL_DOMAIN_HELP),
+    ({ client, opts, args: [id] }) => client.contacts.getTopics(id, clean({ ...pagination(opts), domain: opts.domain })),
   );
 
   act(
     leaf(contacts, 'set-topics <id>', "Update a contact's topic subscriptions").requiredOption(
       '--topics <json>',
       'JSON array of {"id","subscription"} objects, e.g. \'[{"id":"top_1","subscription":"opt_in"}]\'',
-    ),
+    ).option('--domain <domain>', EMAIL_DOMAIN_HELP),
     ({ client, opts, args: [id] }) =>
-      client.contacts.updateTopics(id, { topics: parseJson(opts.topics, '--topics') }),
+      client.contacts.updateTopics(id, clean({ topics: parseJson(opts.topics, '--topics'), domain: opts.domain })),
   );
 
   // Bulk import — from a JSON array of contacts, or a CSV file (SDK-3).

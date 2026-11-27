@@ -134,4 +134,47 @@ class InboxesTest < Minitest::Test
     assert_request :patch, "/inboxes/7/agent"
     assert_equal({ "instructions" => "Be brief.", "tone" => { "register" => 20 } }, last_body)
   end
+
+  # POST /inboxes/:id/import files earlier mail in slices; call again while "more".
+  def test_import_until_done
+    pages = [{ "object" => "inbox_import", "inbox_id" => "7", "imported" => 40, "more" => true },
+             { "object" => "inbox_import", "inbox_id" => "7", "imported" => 3, "more" => false }]
+    requests = @requests
+    SendDart::Client.define_singleton_method(:deliver) do |req, uri|
+      requests << { request: req, uri: uri }
+      ClientStubHelper::FakeResponse.new("200", JSON.generate(pages.shift), {})
+    end
+    total = 0
+    loop do
+      result = SendDart::Inboxes.import("7")
+      assert_request :post, "/inboxes/7/import"
+      assert_nil last_request.body
+      total += result["imported"]
+      break unless result["more"]
+    end
+    assert_equal 43, total
+    assert_equal 2, @requests.size
+  end
+
+  # Sends carry "suppressed" (always) and "skipped_attachments" (when files
+  # could not be attached); inboxes carry "domain_status". Passed through as-is.
+  def test_send_results_and_inbox_carry_the_new_fields
+    stub_response!(200, SENT.merge("suppressed" => ["gone@example.com"], "skipped_attachments" => ["big.pdf"]))
+    sent = SendDart::Inboxes::Threads.forward("7", "t_1", "e_1", { to: "a@example.com" })
+    assert_equal ["gone@example.com"], sent["suppressed"]
+    assert_equal ["big.pdf"], sent["skipped_attachments"]
+
+    stub_response!(200, SENT.merge("suppressed" => []))
+    sent = SendDart::Inboxes::Drafts.send("7", "d_1")
+    assert_equal [], sent["suppressed"]
+    refute sent.key?("skipped_attachments")
+
+    stub_response!(200, { "object" => "email", "id" => "em_2", "skipped_attachments" => ["a.zip"] })
+    assert_equal ["a.zip"], SendDart::Emails::Receiving.forward("rcv_1", { to: "a@example.com" })["skipped_attachments"]
+
+    stub_response!(200, { "object" => "inbox", "id" => "7", "domain_status" => nil })
+    inbox = SendDart::Inboxes.get("7")
+    assert inbox.key?("domain_status")
+    assert_nil inbox["domain_status"]
+  end
 end

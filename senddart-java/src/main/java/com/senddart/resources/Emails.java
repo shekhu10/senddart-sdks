@@ -272,7 +272,12 @@ public final class Emails extends Resource {
             return api.requestRaw("GET", "/emails/receiving/" + enc(id) + "/raw");
         }
 
-        /** Forward a received email. {@code POST /emails/receiving/:id/forward} */
+        /**
+         * Forward a received email. Needs a full-access key. Answers
+         * {@code { object: 'email', id }}, plus {@code skipped_attachments}
+         * naming original files that could not be loaded.
+         * {@code POST /emails/receiving/:id/forward}
+         */
         public SendDartResponse forward(String id, ForwardEmailRequest request) {
             return forward(id, request, null);
         }
@@ -282,7 +287,10 @@ public final class Emails extends Resource {
             return api.request("POST", "/emails/receiving/" + enc(id) + "/forward", request, idempotencyKey);
         }
 
-        /** Reply to a received email's sender, threaded. {@code POST /emails/receiving/:id/reply} */
+        /**
+         * Reply to a received email's sender, threaded. Needs a full-access key.
+         * {@code POST /emails/receiving/:id/reply}
+         */
         public SendDartResponse reply(String id, ReplyEmailRequest request) {
             return reply(id, request, null);
         }

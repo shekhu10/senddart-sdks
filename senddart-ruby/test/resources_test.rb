@@ -226,6 +226,31 @@ class ResourcesTest < Minitest::Test
     assert_equal({ "status" => "enabled", "on_waiting" => "skip_waiting" }, last_body)
   end
 
+  # Enabling a scheduled automation bigger than the runs left: 409
+  # insufficient_automation_runs (not retried); allow_partial: true goes through.
+  def test_insufficient_automation_runs_and_allow_partial
+    stub_response!(409, { "statusCode" => 409, "name" => "insufficient_automation_runs", "message" => "x",
+                          "contacts" => 1200, "runs_left" => 200 })
+    err = assert_raises(SendDart::Error) { SendDart::Automations.update("auto_1", { status: "enabled" }) }
+    assert_equal ["insufficient_automation_runs", 409, 1200, 200],
+                 [err.name, err.status_code, err.body["contacts"], err.body["runs_left"]]
+    assert_equal 1, @requests.size
+
+    stub_response!(200, { "object" => "automation", "id" => "auto_1", "status" => "enabled" })
+    SendDart::Automations.update("auto_1", { status: "enabled", allow_partial: true })
+    assert_request :patch, "/automations/auto_1"
+    assert_equal({ "status" => "enabled", "allow_partial" => true }, last_body)
+  end
+
+  # The event is always recorded; the run limit is reported, not a 429.
+  def test_event_send_reports_run_limit_reached
+    stub_response!(200, { "object" => "event", "id" => "ev_1", "event" => "signup.completed", "contact_id" => "c_1",
+                          "enrolled" => 0, "run_limit_reached" => true })
+    result = SendDart::Events.send({ event: "signup.completed", domain: "yourdomain.com", email: "a@b.com" })
+    assert_equal true, result["run_limit_reached"]
+    assert_equal 0, result["enrolled"]
+  end
+
   def test_waiting_enrollments_409_exposes_waiting_and_oldest_and_is_not_retried
     stub_response!(409, { "statusCode" => 409, "name" => "waiting_enrollments",
                           "message" => "12 contacts have been waiting.", "waiting" => 12,

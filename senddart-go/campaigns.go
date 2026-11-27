@@ -57,6 +57,13 @@ type CampaignFollowupInput struct {
 // Follow-ups created with Campaigns.CreateFollowup ("manual" / "auto" Mode)
 // also carry DelayDays/DelayHours, ContentVersion, Active and DeliveryCounts;
 // those stay zero on the legacy rules set through CreateCampaignRequest.
+//
+// Check Mode before passing an Id to GetFollowup, UpdateFollowup or
+// RemoveFollowup: those methods address "manual" and "auto" follow-ups only.
+// A "legacy" follow-up — one created inline with the campaign, through
+// CreateCampaignRequest.Followups or UpdateCampaignRequest.Followups — is
+// listed here but answers 404 not_found there. Change inline follow-ups by
+// sending the whole list again in UpdateCampaignRequest.Followups.
 type CampaignFollowup struct {
 	// Object is "campaign_followup" on Campaigns.GetFollowup; empty inside
 	// Campaign.Followups.
@@ -72,7 +79,9 @@ type CampaignFollowup struct {
 	SentCount int    `json:"sent_count"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at,omitempty"`
-	// Mode is "manual", "auto" or "legacy".
+	// Mode is "manual" or "auto" (created with Campaigns.CreateFollowup) or
+	// "legacy" (created inline with the campaign; not addressable through
+	// the follow-up methods).
 	Mode string `json:"mode,omitempty"`
 	// AutoFollowup is true when Mode is "auto".
 	AutoFollowup   bool `json:"auto_followup,omitempty"`
@@ -199,7 +208,10 @@ type CreateCampaignRequest struct {
 	// (1-365). Defaults to 1.
 	RecurrenceEvery int             `json:"recurrence_every,omitempty"`
 	AbTest          *CampaignAbTest `json:"ab_test,omitempty"`
-	// Followups are engagement follow-ups (max 5).
+	// Followups are engagement follow-ups (max 5). Follow-ups created here
+	// come back with Mode "legacy" and cannot be read, changed or canceled
+	// one at a time (GetFollowup / UpdateFollowup / RemoveFollowup answer
+	// 404): replace the list through UpdateCampaignRequest.Followups.
 	Followups []CampaignFollowupInput `json:"followups,omitempty"`
 	// ListTo shows a generated mailing-list address as the visible To.
 	// Delivery stays individual.
@@ -279,6 +291,36 @@ type SendCampaignRequest struct {
 	// ScheduleTimezone (IANA name) is persisted onto the campaign so daily
 	// batching evaluates batch-days in that zone.
 	ScheduleTimezone string `json:"schedule_timezone,omitempty"`
+	// RecipientLimit sends a manual batch: only the next RecipientLimit
+	// recipients who have not been sent this campaign yet (1-100000). Repeat
+	// the call to send the next batch — it is accepted on a draft and on a
+	// campaign whose earlier batch has finished; see Campaigns.Batches for
+	// what remains. Not available on A/B or recurring campaigns. 0 (omitted)
+	// sends to the whole audience. Send takes no Idempotency-Key: after a
+	// timeout, read Campaigns.Batches before calling again, since a repeat
+	// once the batch has finished sends the NEXT batch.
+	RecipientLimit int `json:"recipient_limit,omitempty"`
+}
+
+// CampaignSendResult is the full answer of POST /campaigns/:id/send, as
+// returned by Campaigns.SendDetailed. Only Id is always present; a field the
+// server did not send stays at its zero value.
+type CampaignSendResult struct {
+	// Id is the campaign id.
+	Id string `json:"id"`
+	// Status is the campaign's status after the call (e.g. "queued" or
+	// "scheduled").
+	Status string `json:"status,omitempty"`
+	// ScheduledAt is when the send is due (ISO 8601); empty for a send that
+	// starts now.
+	ScheduledAt string `json:"scheduled_at,omitempty"`
+	// Recipients is how many recipients this call queued.
+	Recipients int `json:"recipients,omitempty"`
+	// BatchId identifies the manual batch a RecipientLimit send created.
+	BatchId string `json:"batch_id,omitempty"`
+	// SelectedCount is how many recipients that batch selected — at most
+	// RecipientLimit, fewer when fewer remained.
+	SelectedCount int `json:"selected_count,omitempty"`
 }
 
 // CampaignStatsLink is one tracked link's click tally.
@@ -419,7 +461,15 @@ func (s *CampaignsService) Create(params *CreateCampaignRequest) (*IdResponse, e
 
 // CreateWithContext creates a campaign. POST /campaigns
 func (s *CampaignsService) CreateWithContext(ctx context.Context, params *CreateCampaignRequest) (*IdResponse, error) {
-	return request[IdResponse](ctx, s.client, http.MethodPost, "/campaigns", params, nil)
+	return s.CreateWithOptions(ctx, params, nil)
+}
+
+// CreateWithOptions creates a campaign with per-request options: an
+// IdempotencyKey (1-255 characters) makes a repeat with the same key and body
+// return the first answer instead of creating a second campaign — and, with
+// Send set, sending to the audience a second time. POST /campaigns
+func (s *CampaignsService) CreateWithOptions(ctx context.Context, params *CreateCampaignRequest, opts *RequestOptions) (*IdResponse, error) {
+	return request[IdResponse](ctx, s.client, http.MethodPost, "/campaigns", params, opts)
 }
 
 // Get retrieves a campaign. GET /campaigns/:id
@@ -457,7 +507,9 @@ func (s *CampaignsService) UpdateWithContext(ctx context.Context, id string, par
 }
 
 // Send sends a campaign now, or schedules it with ScheduledAt (nil params =
-// send now). POST /campaigns/:id/send
+// send now). Set RecipientLimit to send a manual batch. Use SendDetailed to
+// read the status, schedule and recipient count of the answer.
+// POST /campaigns/:id/send
 func (s *CampaignsService) Send(id string, params *SendCampaignRequest) (*IdResponse, error) {
 	return s.SendWithContext(context.Background(), id, params)
 }
@@ -469,6 +521,24 @@ func (s *CampaignsService) SendWithContext(ctx context.Context, id string, param
 		body = &SendCampaignRequest{}
 	}
 	return request[IdResponse](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/send", body, nil)
+}
+
+// SendDetailed is Send returning the whole answer — the campaign's status,
+// its schedule, how many recipients were queued and, for a manual batch
+// (SendCampaignRequest.RecipientLimit), the batch that was created — where
+// Send returns the id alone. POST /campaigns/:id/send
+func (s *CampaignsService) SendDetailed(id string, params *SendCampaignRequest) (*CampaignSendResult, error) {
+	return s.SendDetailedWithContext(context.Background(), id, params)
+}
+
+// SendDetailedWithContext sends a campaign and returns the whole answer.
+// POST /campaigns/:id/send
+func (s *CampaignsService) SendDetailedWithContext(ctx context.Context, id string, params *SendCampaignRequest) (*CampaignSendResult, error) {
+	body := params
+	if body == nil {
+		body = &SendCampaignRequest{}
+	}
+	return request[CampaignSendResult](ctx, s.client, http.MethodPost, "/campaigns/"+esc(id)+"/send", body, nil)
 }
 
 // Cancel stops a campaign's remaining work. Accepted only on scheduled,

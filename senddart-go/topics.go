@@ -95,6 +95,9 @@ func (s *TopicsService) List(params *ListTopicsRequest) (*ListResponse[Topic], e
 
 // ListWithContext lists a domain's topics. GET /topics?domain=...
 func (s *TopicsService) ListWithContext(ctx context.Context, params *ListTopicsRequest) (*ListResponse[Topic], error) {
+	if params == nil {
+		params = &ListTopicsRequest{}
+	}
 	q := url.Values{}
 	q.Set("domain", params.Domain)
 	if params.Limit > 0 {

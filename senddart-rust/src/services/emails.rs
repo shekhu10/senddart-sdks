@@ -456,7 +456,10 @@ impl ReceivingSvc {
             .await
     }
 
-    /// Forward a received email. `POST /emails/receiving/:id/forward`
+    /// Forward a received email. Needs a full-access API key. Original files
+    /// that could not be loaded are left out and named in
+    /// [`CreateEmailResponse::skipped_attachments`].
+    /// `POST /emails/receiving/:id/forward`
     pub async fn forward(
         &self,
         email_id: &str,
@@ -490,7 +493,8 @@ impl ReceivingSvc {
     }
 
     /// Reply to a received email's sender, threaded into the same conversation
-    /// (In-Reply-To; subject defaults to `Re: …`). `POST /emails/receiving/:id/reply`
+    /// (In-Reply-To; subject defaults to `Re: …`). Needs a full-access API key.
+    /// `POST /emails/receiving/:id/reply`
     pub async fn reply(
         &self,
         email_id: &str,
@@ -585,7 +589,7 @@ impl EmailsSvc {
     /// Send up to 100 emails in one request (alias of `senddart.batch.send`).
     /// `POST /emails/batch`
     #[deprecated(
-        since = "1.2.0",
+        since = "1.0.0",
         note = "use `senddart.batch.send_emails` — batch items reject `attachments` and `scheduled_at`, which `BatchEmailOptions` enforces at compile time"
     )]
     pub async fn batch(&self, emails: Vec<SendEmailOptions>) -> Result<SendEmailBatchResponse> {
@@ -700,7 +704,7 @@ impl BatchSvc {
 
     /// Send up to 100 emails in one request. `POST /emails/batch`
     #[deprecated(
-        since = "1.2.0",
+        since = "1.0.0",
         note = "use `send_emails` — batch items reject `attachments` and `scheduled_at`, which `BatchEmailOptions` enforces at compile time"
     )]
     pub async fn send(&self, emails: Vec<SendEmailOptions>) -> Result<SendEmailBatchResponse> {
@@ -715,7 +719,7 @@ impl BatchSvc {
 
     /// Like [`send`](Self::send), with an `Idempotency-Key` header.
     #[deprecated(
-        since = "1.2.0",
+        since = "1.0.0",
         note = "use `send_emails_with_idempotency_key` — batch items reject `attachments` and `scheduled_at`, which `BatchEmailOptions` enforces at compile time"
     )]
     pub async fn send_with_idempotency_key(

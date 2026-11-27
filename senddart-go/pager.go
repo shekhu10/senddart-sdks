@@ -32,8 +32,13 @@ var ErrStopPaging = errors.New("senddart: stop paging")
 //			return nil
 //		})
 //
-// The item type must have an exported string field named Id, as every list
-// row of this package does.
+// The cursor is the last row's Id, or its EmailId for rows that have no Id
+// (Polls.List rows are keyed by the email they belong to). The item type must
+// have one of those as an exported string field, as every list row of this
+// package does. A page that says HasMore but offers no cursor — it is empty,
+// or its last row's id is blank — ends the walk with a *SendDartError named
+// pagination_error (StatusCode 0) rather than passing for the end of the
+// list.
 func ForEach[T any](ctx context.Context, params *ListParams, list func(context.Context, *ListParams) (*ListResponse[T], error), fn func(T) error) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -59,22 +64,33 @@ func ForEach[T any](ctx context.Context, params *ListParams, list func(context.C
 				return err
 			}
 		}
-		if !page.HasMore || len(page.Data) == 0 {
+		if !page.HasMore {
 			return nil
 		}
-		next, err := itemId(page.Data[len(page.Data)-1])
-		if err != nil {
-			return err
+		next := ""
+		if len(page.Data) > 0 {
+			if next, err = itemId(page.Data[len(page.Data)-1]); err != nil {
+				return err
+			}
 		}
-		if next == "" || next == p.After {
-			// No usable cursor: stop rather than loop on the same page.
+		if next == "" {
+			// More rows exist but nothing says where they start. Returning
+			// nil here would pass a truncated walk off as a complete one.
+			return &SendDartError{
+				Name:    "pagination_error",
+				Message: "the list reported more rows but the page has no cursor (id or email_id) to continue from",
+			}
+		}
+		if next == p.After {
+			// The same cursor again: stop rather than loop on one page.
 			return nil
 		}
 		p.After = next
 	}
 }
 
-// itemId reads the exported string field Id of a list row.
+// itemId reads the cursor of a list row: its exported string field Id, or
+// EmailId when the row has no Id (poll rows).
 func itemId(item any) (string, error) {
 	v := reflect.ValueOf(item)
 	for v.Kind() == reflect.Pointer {
@@ -84,9 +100,11 @@ func itemId(item any) (string, error) {
 		v = v.Elem()
 	}
 	if v.Kind() == reflect.Struct {
-		if f := v.FieldByName("Id"); f.IsValid() && f.Kind() == reflect.String {
-			return f.String(), nil
+		for _, name := range []string{"Id", "EmailId"} {
+			if f := v.FieldByName(name); f.IsValid() && f.Kind() == reflect.String {
+				return f.String(), nil
+			}
 		}
 	}
-	return "", fmt.Errorf("senddart: ForEach needs list rows with a string Id field, got %T", item)
+	return "", fmt.Errorf("senddart: ForEach needs list rows with a string Id or EmailId field, got %T", item)
 }

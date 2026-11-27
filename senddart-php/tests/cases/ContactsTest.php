@@ -162,3 +162,94 @@ $mb->contacts->updateTopics('cont_1', ['topics' => [['id' => 'top_1', 'subscript
 check_same('contacts.updateTopics: method', 'PATCH', $t->last()['method']);
 check_same('contacts.updateTopics: path', '/contacts/cont_1/topics', $t->lastPath());
 check_same('contacts.updateTopics: body', ['topics' => [['id' => 'top_1', 'subscription' => 'opt_in']]], $t->lastJson());
+
+// ---- option keys the SDK reads are accepted in either spelling (SD11) ----
+// 'audience_id' used to be posted to the FLAT route as a stray body field.
+[$mb, $t] = make_client();
+$mb->contacts->create(['audience_id' => 'aud_1', 'domain' => 'yourdomain.com', 'email' => 'a@b.com']);
+check_same('contacts.create (audience_id): nested route', '/audiences/aud_1/contacts', $t->lastPath());
+check_same('contacts.create (audience_id): routing key not in body', ['email' => 'a@b.com'], $t->lastJson());
+$mb->contacts->update(['id' => 'cont_1', 'audience_id' => 'aud_1', 'first_name' => 'Ada']);
+check_same('contacts.update (audience_id): nested route', '/audiences/aud_1/contacts/cont_1', $t->lastPath());
+check_same('contacts.update (audience_id): body', ['first_name' => 'Ada'], $t->lastJson());
+$mb->contacts->get(['id' => 'cont_1', 'audience_id' => 'aud_1']);
+check_same('contacts.get (audience_id): nested route', '/audiences/aud_1/contacts/cont_1', $t->lastPath());
+$mb->contacts->remove(['id' => 'cont_1', 'audience_id' => 'aud_1']);
+check_same('contacts.remove (audience_id): nested route', '/audiences/aud_1/contacts/cont_1', $t->lastPath());
+$mb->contacts->list(['audience_id' => 'aud_1', 'segmentId' => 'seg_1', 'limit' => 5]);
+check_same('contacts.list (audience_id, segmentId): query', '/audiences/aud_1/contacts?limit=5&segment_id=seg_1', $t->lastPath());
+$mb->contacts->batch(['audience_id' => 'aud_1', 'contacts' => [['email' => 'a@b.com']], 'onConflict' => 'skip']);
+check_same('contacts.batch (audience_id, onConflict): route', '/audiences/aud_1/contacts/batch?on_conflict=skip', $t->lastPath());
+$mb->contacts->import(['audience_id' => 'aud_1', 'csv' => "email\na@b.com", 'createProperties' => false,
+    'segmentId' => 'seg_1', 'fileName' => 'list.csv']);
+check_same('contacts.import (camelCase options): route', '/audiences/aud_1/contacts/import?create_properties=false&segment_id=seg_1', $t->lastPath());
+check_same('contacts.import (camelCase options): body', ['csv' => "email\na@b.com", 'file_name' => 'list.csv'], $t->lastJson());
+$mb->contacts->previewImport(['audience_id' => 'aud_1', 'storageKey' => 'k']);
+check_same('contacts.previewImport (storageKey): body', ['storage_key' => 'k'], $t->lastJson());
+$mb->contacts->createImportUpload(['audience_id' => 'aud_1', 'filename' => 'list.csv', 'size' => 10]);
+check_same('contacts.createImportUpload (audience_id): route', '/audiences/aud_1/contacts/import/upload', $t->lastPath());
+// The documented spelling wins when both are given.
+$mb->contacts->get(['id' => 'cont_1', 'audienceId' => 'aud_doc', 'audience_id' => 'aud_twin']);
+check_same('contacts.get: documented spelling wins', '/audiences/aud_doc/contacts/cont_1', $t->lastPath());
+// Query filters too: a mis-cased filter is applied, not dropped.
+$mb->templates->list(['folderId' => 'root', 'limit' => 5]);
+check_same('templates.list (folderId): filter applied', '/templates?folder_id=root&limit=5', $t->lastPath());
+$mb->templates->list(['folderId' => 'twin', 'folder_id' => 'doc']);
+check_same('templates.list: documented spelling wins', '/templates?folder_id=doc', $t->lastPath());
+$mb->automations->runs('auto_1', ['createdAfter' => '2026-01-01', 'limit' => 2]);
+check_same('automations.runs (createdAfter): filter applied', '/automations/auto_1/runs?created_after=2026-01-01&limit=2', $t->lastPath());
+
+// ---- an empty mapping is a JSON object; a contacts list with gaps stays a JSON array (SD9) ----
+$mb->contacts->import(['audienceId' => 'aud_1', 'storage_key' => 'k', 'mapping' => []]);
+check_same('contacts.import: empty mapping sent as {}', '{"storage_key":"k","mapping":{}}', $t->last()['body']);
+$mb->contacts->previewImport(['audienceId' => 'aud_1', 'storage_key' => 'k', 'mapping' => []]);
+check_same('contacts.previewImport: empty mapping sent as {}', '{"storage_key":"k","mapping":{}}', $t->last()['body']);
+$mb->contacts->import(['audienceId' => 'aud_1', 'storage_key' => 'k', 'mapping' => ['E-mail' => 'email']]);
+check_same('contacts.import: a mapping stays an object', ['E-mail' => 'email'], $t->lastJson()['mapping'] ?? null);
+$filtered = array_filter([['email' => 'a@b.com'], ['email' => ''], ['email' => 'c@d.com']], static fn (array $c): bool => $c['email'] !== '');
+$mb->contacts->batch(['domain' => 'yourdomain.com', 'contacts' => $filtered]);
+check_same('contacts.batch: filtered list re-indexed into a JSON array',
+    '{"contacts":[{"email":"a@b.com"},{"email":"c@d.com"}],"domain":"yourdomain.com"}', $t->last()['body']);
+
+// ---- contact segment / topic calls by EMAIL take a 'domain' ----
+[$mb, $t] = make_client();
+$mb->contacts->addToSegment('ada@example.com', 'seg_1', ['domain' => 'yourdomain.com']);
+check_same('contacts.addToSegment (domain): path', '/contacts/ada%40example.com/segments/seg_1?domain=yourdomain.com', $t->lastPath());
+check_same('contacts.addToSegment (domain): no body', null, $t->last()['body']);
+$mb->contacts->removeFromSegment('ada@example.com', 'seg_1', ['domain' => 'yourdomain.com']);
+check_same('contacts.removeFromSegment (domain): path', '/contacts/ada%40example.com/segments/seg_1?domain=yourdomain.com', $t->lastPath());
+$mb->contacts->listSegments('ada@example.com', ['domain' => 'yourdomain.com', 'limit' => 5]);
+check_same('contacts.listSegments (domain): query', '/contacts/ada%40example.com/segments?domain=yourdomain.com&limit=5', $t->lastPath());
+$mb->contacts->getTopics('ada@example.com', ['domain' => 'yourdomain.com']);
+check_same('contacts.getTopics (domain): query', '/contacts/ada%40example.com/topics?domain=yourdomain.com', $t->lastPath());
+$mb->contacts->updateTopics('ada@example.com', ['domain' => 'yourdomain.com', 'topics' => []]);
+check_same('contacts.updateTopics (domain): in body', 'yourdomain.com', $t->lastJson()['domain'] ?? null);
+$mb->contacts->addToSegment('cont_1', 'seg_1');
+check_same('contacts.addToSegment: no domain → no query', '/contacts/cont_1/segments/seg_1', $t->lastPath());
+
+// ---- CSV import results carry bad_rows and duplicate_rows ----
+$t->queue(200, ['object' => 'contact_import', 'imported' => 8, 'skipped' => 2, 'invalid_rows' => 1,
+    'bad_rows' => [['row' => 7, 'reason' => 'Not a valid email address.']], 'duplicate_rows' => 1]);
+$res = $mb->contacts->import(['audienceId' => 'aud_1', 'csv' => "email\na@b.com"]);
+check_same('contacts.import: bad_rows', [['row' => 7, 'reason' => 'Not a valid email address.']], $res['bad_rows']);
+check_same('contacts.import: duplicate_rows', 1, $res['duplicate_rows']);
+
+// ---- automations: insufficient_automation_runs (409, not retried) and allow_partial ----
+$t->queue(409, ['statusCode' => 409, 'name' => 'insufficient_automation_runs', 'message' => 'x', 'contacts' => 1200, 'runs_left' => 200]);
+$before = count($t->requests);
+$caught = null;
+try {
+    $mb->automations->update('auto_1', ['status' => 'enabled']);
+} catch (\SendDart\Exceptions\SendDartException $e) {
+    $caught = $e;
+}
+check_same('automations.update: insufficient_automation_runs', ['insufficient_automation_runs', 409, 1200, 200],
+    [$caught?->getName(), $caught?->getStatusCode(), $caught?->getBody()['contacts'] ?? null, $caught?->getBody()['runs_left'] ?? null]);
+check_same('automations.update: 409 sent once', 1, count($t->requests) - $before);
+$mb->automations->update('auto_1', ['status' => 'enabled', 'allow_partial' => true]);
+check_same('automations.update: allow_partial in body', ['status' => 'enabled', 'allow_partial' => true], $t->lastJson());
+
+// ---- events.send: run_limit_reached instead of a 429 ----
+$t->queue(200, ['object' => 'event', 'id' => 'ev_1', 'event' => 'signup.completed', 'contact_id' => 'c_1', 'enrolled' => 0, 'run_limit_reached' => true]);
+$res = $mb->events->send(['event' => 'signup.completed', 'domain' => 'yourdomain.com', 'email' => 'a@b.com']);
+check_same('events.send: run_limit_reached', true, $res['run_limit_reached']);

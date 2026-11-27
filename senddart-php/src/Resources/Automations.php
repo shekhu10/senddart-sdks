@@ -69,8 +69,16 @@ class Automations extends Resource
      * 'on_waiting' => 'resume' (run their next step now) or 'skip_waiting'
      * (skip them and enable for new contacts only).
      *
+     * Enabling a 'senddart:schedule' automation whose contact pool is larger
+     * than the automation runs the plan has left answers 409
+     * `insufficient_automation_runs` (not retried); getBody()['contacts'] and
+     * getBody()['runs_left'] give the numbers. Upgrade, or repeat the call with
+     * 'allow_partial' => true to enable it anyway (contacts past the limit are
+     * skipped when it fires).
+     *
      * @param array $payload name, status, domain, trigger, trigger_config,
-     *                       connections, on_waiting ('resume'|'skip_waiting').
+     *                       connections, on_waiting ('resume'|'skip_waiting'),
+     *                       allow_partial (bool).
      */
     public function update(string $id, array $payload): array
     {

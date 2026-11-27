@@ -86,6 +86,14 @@ exception and return `null` on an ordinary error:
 }
 ```
 
+Three names are raised by the SDK itself, with `getStatusCode()` 0 because no
+response is involved: `network_error` (a timeout, DNS failure, refused or reset
+connection — never retried automatically, since the server may already have
+applied the request; repeat a send with the SAME `idempotencyKey`),
+`validation_error` when an id is empty, `'.'` or `'..'` (it could not be put in
+the URL without landing on a different endpoint; nothing is sent), and
+`pagination_error` from `autoPaginate()` (see [Pagination](#pagination)).
+
 `$e->getBody()` is the whole parsed error body, so a field newer than this SDK
 version is still reachable — inbox refusals, for example, carry a machine
 `'code'` there (e.g. `'receiving_choice_required'`). A key without the scope a
@@ -115,13 +123,36 @@ $senddart->emails->send([
 $senddart = SendDart::client('mb_xxxxxxxxx', [
     'baseUrl' => 'https://www.senddart.com/api', // override your API host
     'timeout' => 30,     // per-request timeout in seconds (0 = no timeout)
-    'maxRetries' => 2,   // automatic retries on 429/503 (0 disables)
+    'maxRetries' => 2,   // automatic retries of a rate-limit 429 or a 503 (0 disables)
     // 'transport' => $fake, // any TransportInterface — see Testing
 ]);
 ```
 
 `timeout` and `maxRetries` configure the default curl transport only; a
 `transport` you supply is used as-is.
+
+A few requests keep the server busy for longer than 30 seconds, so they run
+with a **floor** — the larger of your `timeout` and the value below — instead
+of being abandoned half way (and then repeated by your code while the first
+one is still running):
+
+| Request | Floor |
+|---|---|
+| `batch->send()` / `emails->batch()` | 120 s |
+| `contacts->batch()` | 120 s |
+| `contacts->import()`, `contacts->previewImport()` | 300 s |
+| `audiences->importSheet()` | 120 s |
+| `automations->createWithAi()` | 120 s |
+| `segments->move()` | 300 s |
+
+A `timeout` longer than the floor wins, and a `timeout` of `0` stays off
+(`CurlTransport::TIMEOUT_FLOORS` holds the table).
+
+Option keys the SDK reads itself are accepted in both spellings: the
+documented one (`idempotencyKey`, `audienceId`, `on_conflict`, `folder_id`, …)
+and its snake_case / camelCase twin (`idempotency_key`, `audience_id`,
+`onConflict`, `folderId`, …), so a mis-cased key is never dropped silently. The
+documented spelling wins when both are set.
 
 ## Resources
 
@@ -163,8 +194,8 @@ $senddart->emails->receiving->list(['query' => 'invoice', 'created_after' => '20
 $senddart->emails->receiving->listAddresses();                    // per-address inbound stats
 $senddart->emails->receiving->get($id);
 $senddart->emails->receiving->update($id, ['read' => true]);      // mark read/unread → 'read', 'read_at'
-$senddart->emails->receiving->forward($id, ['from' => 'me@yourdomain.com', 'to' => 'team@you.com']);
-$senddart->emails->receiving->reply($id, ['from' => 'me@yourdomain.com', 'text' => 'Thanks!']);
+$senddart->emails->receiving->forward($id, ['from' => 'me@yourdomain.com', 'to' => 'team@you.com']); // full-access key; may carry 'skipped_attachments'
+$senddart->emails->receiving->reply($id, ['from' => 'me@yourdomain.com', 'text' => 'Thanks!']);       // full-access key
 $bytes = $senddart->emails->receiving->getAttachment($id, $attachmentId); // raw bytes
 $mime = $senddart->emails->receiving->getRaw($id);                        // raw RFC822
 
@@ -174,6 +205,9 @@ $res = $senddart->batch->send([ /* up to 100 email payloads */ ]);
 // $res['queued'] === true and $res['queued_count'] === count($res['data']), and
 // the mail has NOT gone out yet — the worker sends it on its next tick.
 if ($res['queued'] ?? false) { /* not transmitted yet — poll $senddart->emails->get($id) */ }
+// An inline batch can leave out emails that cannot be mailed at all and still answer 200:
+// $res['errors'] = [['index' => 1, 'name' => …, 'message' => …]] (absent when none). A batch that
+// fails part way throws: getSent(), getSentCount(), getFailedIndex() (the email that stopped it), getErrors().
 
 // Domains (incl. claiming a domain verified elsewhere)
 $senddart->domains->create(['name' => 'example.com']);
@@ -208,9 +242,15 @@ $senddart->contacts->import(['audienceId' => $audienceId, 'storage_key' => $slot
 // the preview answers 'header_row', 'header_is_data' and the 'mapping' it used.
 $mapping = ['E-mail' => 'email', 'Given name' => 'first_name', 'Notes' => 'ignore', 'Company' => 'company'];
 $senddart->contacts->previewImport(['audienceId' => $audienceId, 'storage_key' => $slot['storage_key'], 'mapping' => $mapping]);
-$senddart->contacts->import(['audienceId' => $audienceId, 'storage_key' => $slot['storage_key'], 'mapping' => $mapping]);
+$result = $senddart->contacts->import(['audienceId' => $audienceId, 'storage_key' => $slot['storage_key'], 'mapping' => $mapping]);
+$result['bad_rows'];       // [['row' => 7, 'reason' => …]] — the first skipped rows (line numbers)
+$result['duplicate_rows']; // rows that repeated an email from an earlier row
 $senddart->contacts->addToSegment($contactId, $segmentId);
 $senddart->contacts->updateTopics($contactId, ['topics' => [['id' => 'top_1', 'subscription' => 'opt_in']]]);
+// Addressing the contact by EMAIL? Say which domain's contact you mean:
+$senddart->contacts->addToSegment('ada@example.com', $segmentId, ['domain' => 'yourdomain.com']);
+$senddart->contacts->getTopics('ada@example.com', ['domain' => 'yourdomain.com']);
+$senddart->contacts->updateTopics('ada@example.com', ['domain' => 'yourdomain.com', 'topics' => [['id' => 'top_1', 'subscription' => 'opt_out']]]);
 
 // Contact properties (custom fields)
 $senddart->contactProperties->create(['key' => 'plan', 'type' => 'string']);
@@ -218,8 +258,13 @@ $senddart->contactProperties->create(['key' => 'plan', 'type' => 'string']);
 // Campaigns, Segments — also domain-first: 'domain' picks the contact pool the
 // campaign/segment targets. Segment names are unique per domain (reusable
 // across domains), and every domain carries an auto-created "General" segment.
-$senddart->campaigns->create(['domain' => 'example.com', 'from' => …, 'subject' => …, 'html' => …, 'segment_id' => $segmentId]);
+$senddart->campaigns->create(['domain' => 'example.com', 'from' => …, 'subject' => …, 'html' => …, 'segment_id' => $segmentId],
+    ['idempotencyKey' => 'spring-launch-1']); // optional: a retried create with the same key cannot create or send a second campaign
 $senddart->campaigns->send($id, ['scheduled_at' => $ts]);
+// A manual batch: only the next 500 recipients not mailed yet (1-100000; repeat for the next batch).
+// Answers 'id' plus, when the API reports them, 'status' ('queued' | 'scheduled'), 'scheduled_at',
+// 'recipients' and, for a batch, 'batch_id' / 'selected_count'.
+$senddart->campaigns->send($id, ['recipient_limit' => 500]);
 $senddart->campaigns->stats($id);       // counts, rates, top links
 $senddart->campaigns->engagement($id);  // who opened / clicked / replied
 $senddart->campaigns->recipients($id, ['type' => 'clicked', 'limit' => 50]); // page with 'after' => last id
@@ -237,10 +282,14 @@ $senddart->campaigns->removeBouncedContacts($id, ['version' => $bounced['version
 $fu = $senddart->campaigns->createFollowup($id, [
     'condition' => 'opened', 'delay_days' => 2, 'delay_hours' => 0, // delivered | opened | clicked | replied
     'html' => '<p>In case you missed it…</p>',                    // 'subject' omitted → the campaign's subject
-]);
+], ['idempotencyKey' => 'spring-launch-followup-1']);              // optional, as on campaigns->create()
 $senddart->campaigns->getFollowup($id, $fu['id']);                  // incl. delivery_counts
 $senddart->campaigns->updateFollowup($id, $fu['id'], [/* the FULL create payload */ 'resend_previously_sent' => false]);
 $senddart->campaigns->removeFollowup($id, $fu['id']);               // cancels → ['canceled' => true]
+// campaigns->get($id)['followups'] lists every follow-up with its 'mode'. Only 'manual' / 'auto'
+// ones (added with createFollowup) are addressable above; a follow-up created INLINE through the
+// 'followups' field of create/update has mode 'legacy' and answers 404 there — replace those with
+// campaigns->update($id, ['followups' => [...]]).
 
 $senddart->segments->create(['domain' => 'yourdomain.com', 'name' => 'VIP']);
 $senddart->segments->list(['domain' => 'yourdomain.com']);
@@ -253,6 +302,7 @@ $senddart->templates->create(['name' => $name, 'subject' => $subject, 'html' => 
 $senddart->templates->duplicate($id);
 $senddart->templates->publish($id);
 $senddart->templates->list(['folder_id' => 'root']); // or a folder id; rows carry 'folder_id'
+$senddart->templates->list(['search' => 'welcome', 'status' => 'published']); // name/alias/subject; 'draft' | 'published'
 $senddart->emails->send(['from' => …, 'to' => …, 'template_id' => $templateId, 'variables' => ['first_name' => 'Ada']]);
 
 // Audiences (incl. Google Sheet import)
@@ -307,6 +357,9 @@ AI agent settings. Path ids come first, in path order, then one params array.
 $inbox = $senddart->inboxes->create(['email_address' => 'support@yourdomain.com', 'name' => 'Support']);
 $senddart->inboxes->list();
 $senddart->inboxes->update($inbox['id'], ['from_name' => 'Acme Support']);
+$inbox['domain_status']; // the domain's verification status, or null
+// Bring in mail sent to the address before the inbox existed (and anything missed); repeat while 'more'.
+do { $page = $senddart->inboxes->import($inbox['id']); } while ($page['more']); // ['object' => 'inbox_import', 'inbox_id', 'imported', 'more']
 
 $label = $senddart->inboxes->labels->create($inbox['id'], ['name' => 'Billing', 'color' => 'amber']);
 $senddart->inboxes->labels->list($inbox['id']);
@@ -331,7 +384,9 @@ $senddart->inboxes->agent->update($inbox['id'], ['instructions' => 'Be brief.', 
 ```
 
 Replying, forwarding and sending a draft need a full-access key and honour
-`idempotencyKey`.
+`idempotencyKey`. Their answer carries `'suppressed'` (recipients left out
+because they are on the suppression list; always present) and, when some of the
+original files could not be attached, `'skipped_attachments'` (their names).
 
 ### Topics
 
@@ -385,6 +440,10 @@ $senddart->automations->createWithAi($automation['id'], ['prompt' => 'Welcome ne
 // $e->getOldest()) — repeat with 'on_waiting' => 'resume' | 'skip_waiting'.
 $senddart->automations->update($automation['id'], ['status' => 'enabled']);
 $senddart->automations->update($automation['id'], ['status' => 'enabled', 'on_waiting' => 'resume']);
+// A scheduled automation whose pool is bigger than the runs left throws a 409
+// insufficient_automation_runs ($e->getBody()['contacts'], ['runs_left']) —
+// upgrade, or enable it anyway (contacts past the limit are skipped when it fires):
+$senddart->automations->update($automation['id'], ['status' => 'enabled', 'allow_partial' => true]);
 
 $senddart->automations->duplicate($automation['id']); // full copy, status 'disabled'
 // automations->list() rows also carry 'runs' (total run count); 'status' may
@@ -396,7 +455,9 @@ $senddart->events->send([
     'domain' => 'yourdomain.com',
     'email' => 'delivered@test.senddart.com',
     'payload' => ['plan' => 'pro'],
-]);
+]); // ['object' => 'event', 'id', 'event', 'contact_id', 'enrolled', 'run_limit_reached']
+// The event is always recorded; 'run_limit_reached' => true means the plan's
+// automation-run limit kept the contact out of a NEW enrolment (no longer a 429).
 
 // Inspect execution ('status' takes a list or a comma-separated list)
 $runs = $senddart->automations->runs($automation['id'], [
@@ -420,18 +481,23 @@ $senddart->webhooks->list();
 $senddart->webhooks->update($hook['id'], ['status' => 'disabled']);
 $senddart->webhooks->rotate($hook['id']); // new signing_secret, revealed once
 
-// A failed delivery still returns HTTP 200 and does NOT throw — the outcome is
-// $result['ok'], with $result['status'] (your endpoint's HTTP status, when it
-// responded) and $result['error'] (e.g. 'lookup_failed').
-$result = $senddart->webhooks->test($hook['id']);
-if (!$result['ok']) {
-    error_log("test delivery failed: {$result['error']}");
+// A FAILED delivery throws `webhook_delivery_failed` (HTTP 422; replayEvent() too),
+// with 'delivered' => false, 'status' (your endpoint's HTTP status, when it
+// responded) and 'error' (e.g. 'lookup_failed') on getBody(). A disabled endpoint
+// is a 422 validation_error. (Before 1.2.0 a failed test was a 200 with ok=false.)
+try {
+    $senddart->webhooks->test($hook['id']); // ['ok' => true, 'delivered' => true, 'status' => 200, …]
+} catch (SendDartException $e) {
+    if ($e->getName() !== 'webhook_delivery_failed') {
+        throw $e;
+    }
+    error_log('test delivery failed: ' . ($e->getBody()['status'] ?? $e->getBody()['error'] ?? ''));
 }
 
 // What the endpoint was sent, and redelivery
 $events = $senddart->webhooks->listEvents($hook['id'], ['status' => 'failed', 'type' => 'email.bounced']);
 $eventId = $events['data'][0]['id'];
-$senddart->webhooks->getEvent($hook['id'], $eventId);            // with 'payload'
+$senddart->webhooks->getEvent($hook['id'], $eventId);            // 'payload' = the body posted: type, created_at, data
 $senddart->webhooks->listEventAttempts($hook['id'], $eventId);
 $senddart->webhooks->replayEvent($hook['id'], $eventId);         // one attempt, now
 ```
@@ -509,6 +575,13 @@ $contacts = $senddart->autoPaginate(
 It pages forward only (an `after` you pass is the starting cursor; `before` is
 rejected), and an API error on any page is thrown from the loop.
 
+The cursor is the last row's `id`, or its `email_id` for rows that have no id
+of their own — so `autoPaginate([$senddart->polls, 'list'])` walks polls too. If
+a page says `has_more` but gives nothing to continue from (no rows, or a last
+row with neither key), the loop throws a `SendDartException` named
+`pagination_error` instead of ending early with a partial list; a cursor that
+repeats simply ends the walk.
+
 Note that some list endpoints skip the 20-row default when you pass no
 pagination params at all, returning everything up to a hard ceiling of **1,000
 rows** instead — `domains`, `apiKeys`, `topics`, `campaigns`, `contacts`,
@@ -536,10 +609,18 @@ The SDK sends the key verbatim and lets the **server** be the authority: an
 out-of-range key comes back as a 400 `invalid_idempotency_key`.
 
 Replaying a key returns the original response; reusing it with a different
-payload is a 409. `emails->send()`, `batch->send()`, and received-email reply/forward honour it — every
-other endpoint, including `events->send()`, still accepts an `idempotencyKey`
-option and forwards it, but the API ignores it there, so a retry creates a
-second resource. De-duplicate on your side instead.
+payload is a 409. The header is honoured by the **sends** — `emails->send()`,
+`batch->send()` / `emails->batch()`, `emails->receiving->reply()` /
+`->forward()`, `campaigns->test()`, and the inbox sends
+`inboxes->threads->reply()` / `->forward()` and `inboxes->drafts->send()` — and
+by `campaigns->create()` and `campaigns->createFollowup()`, where a retried
+create with the same key cannot create or send a second campaign or
+follow-up. Do not rely on it anywhere else: `events->send()`, for one, still
+accepts an `idempotencyKey` option and forwards it, but the API ignores it
+there, so a retry creates a second resource. De-duplicate on your side instead.
+
+The option is spelled `idempotencyKey`; `idempotency_key` is accepted too, so a
+mis-cased key is never dropped silently.
 
 ### Rate limits
 
@@ -549,8 +630,23 @@ listings) are NOT subject to that cap — paging a large list no longer risks a
 429. Capped responses carry
 `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` headers on success
 too. `automations->createWithAi()` is separately limited to 20 requests per minute per
-account. The default transport retries a 429 or 503 automatically (honouring
-`Retry-After`) up to `maxRetries` times.
+account. The default transport retries a rate-limit 429 or a 503 automatically
+(honouring `Retry-After`) up to `maxRetries` times.
+
+Not every 429 is a rate limit. Only `rate_limit_exceeded` is retried, plus
+`reputation_limit_exceeded` when the response marks it `'retryable' => true`.
+The quota and cap errors that share the status — `daily_quota_exceeded`,
+`monthly_quota_exceeded`, `contact_limit_reached`, `automation_quota_exceeded`,
+`ai_credits_exceeded`, `max_active_keys` — are thrown at once: waiting and
+asking again cannot clear them. And when `Retry-After` is longer than 30
+seconds the transport neither sleeps nor retries early; the exception is
+thrown straight away with the wait on it:
+
+```php
+} catch (SendDartException $e) {
+    $e->getRetryAfter(); // 120 — seconds the server asked for (null when it sent no Retry-After)
+}
+```
 
 Resource methods return the plain decoded array, so the response headers are
 on the client: `lastResponse()` holds the status and headers of the most recent
@@ -602,9 +698,10 @@ MIT
 
 ## Recovery and tracking contracts
 
-Use a stable, unique operation key for each intended send, batch, reply, or
-forward. Keep the same key and payload when recovering that operation. These
-are the supported idempotent send endpoints; events do not implement this
+Use a stable, unique operation key for each intended send, batch, reply,
+forward, campaign test send, inbox reply/forward/draft send, or campaign /
+follow-up create. Keep the same key and payload when recovering that operation.
+These are the supported idempotent endpoints; events do not implement this
 header. Existing calls without options still work.
 
 ```php
@@ -615,11 +712,14 @@ $health = $senddart->domains->trackingHealth($domainId);
 
 Automatic retries consider only 429/503. They stop on an original email `id`,
 positive `sent_count`, nonempty `sent` or `reserved`, or `batch_incomplete`.
-An ordinary rate limit can retry; a generic 503 can retry a read or a send with
-the same supported key. Other writes retry only documented pre-processing
-rejections (`service_unavailable`, `sending_service_unavailable`,
+An ordinary rate limit (`rate_limit_exceeded`, or a `reputation_limit_exceeded`
+marked retryable) can retry; a quota 429 never does. A generic 503 can retry a
+read or a send with the same supported key. Other writes retry only documented
+pre-processing rejections (`service_unavailable`, `sending_service_unavailable`,
 `sending_configuration_unavailable`, `contacts_busy`, `contacts_timeout`).
-No network/body-read failure, 409, 422, or other 5xx is retried automatically.
+A `Retry-After` above 30 seconds is not waited out: the exception is thrown
+with the wait on `getRetryAfter()`. No network/body-read failure
+(`network_error`), 409, 422, or other 5xx is retried automatically.
 The default transport refuses redirects; a custom transport/client must enforce
 its own policy.
 

@@ -39,6 +39,14 @@ module SendDart
       # `on_waiting:` "resume" (run their next step now) or "skip_waiting"
       # (skip them; enable for new contacts only):
       #   Automations.update(id, { status: "enabled", on_waiting: "resume" })
+      #
+      # Enabling a "senddart:schedule" automation whose contact pool is larger
+      # than the automation runs your plan has left answers 409
+      # `insufficient_automation_runs` (not retried): e.body["contacts"] and
+      # e.body["runs_left"] give the numbers. Upgrade, or repeat the call with
+      # `allow_partial: true` to enable it anyway (contacts past the limit are
+      # skipped when it fires):
+      #   Automations.update(id, { status: "enabled", allow_partial: true })
       def update(automation_id, params)
         Client.request(:patch, "/automations/#{Client.path_escape(automation_id)}", body: params)
       end

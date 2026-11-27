@@ -96,6 +96,16 @@ public class CampaignFollowupInfo
     [JsonPropertyName("id")]
     public string Id { get; set; } = null!;
 
+    /// <summary>
+    /// <c>manual</c> or <c>auto</c> for a follow-up added with
+    /// <see cref="ISendDart.CampaignCreateFollowupAsync"/> — the only kind the
+    /// Retrieve/Update/DeleteFollowup methods address; <c>legacy</c> for one
+    /// created inline with the campaign, which answers 404 there. Null from a
+    /// server that does not report it.
+    /// </summary>
+    [JsonPropertyName("mode")]
+    public string? Mode { get; set; }
+
     [JsonPropertyName("condition")]
     public string Condition { get; set; } = null!;
 
@@ -471,6 +481,42 @@ public class CampaignSendOptions
     /// </summary>
     [JsonPropertyName("schedule_timezone")]
     public string? ScheduleTimezone { get; set; }
+
+    /// <summary>
+    /// Send a manual batch: only this many (1–100000) of the recipients not
+    /// mailed yet, now or at <see cref="ScheduledAt"/>. Repeat to work through the
+    /// audience batch by batch (a <c>sent</c> campaign accepts another batch).
+    /// Not available on A/B or recurring campaigns. Null sends the whole campaign.
+    /// </summary>
+    [JsonPropertyName("recipient_limit")]
+    public int? RecipientLimit { get; set; }
+}
+
+/// <summary>
+/// The answer of POST /campaigns/:id/send. <see cref="IdResponse.Id"/> always;
+/// the rest as the API reports them (null when it did not).
+/// </summary>
+public class CampaignSendResult : IdResponse
+{
+    /// <summary><c>queued</c> (sending has started) or <c>scheduled</c> (a future <c>scheduled_at</c>).</summary>
+    [JsonPropertyName("status")]
+    public string? Status { get; set; }
+
+    /// <summary>When it is scheduled for (ISO 8601); null unless scheduled.</summary>
+    [JsonPropertyName("scheduled_at")]
+    public string? ScheduledAt { get; set; }
+
+    /// <summary>How many recipients this send covers.</summary>
+    [JsonPropertyName("recipients")]
+    public int? Recipients { get; set; }
+
+    /// <summary>The manual batch this send created (only with <see cref="CampaignSendOptions.RecipientLimit"/>).</summary>
+    [JsonPropertyName("batch_id")]
+    public string? BatchId { get; set; }
+
+    /// <summary>How many recipients the manual batch selected — at most the limit asked for.</summary>
+    [JsonPropertyName("selected_count")]
+    public int? SelectedCount { get; set; }
 }
 
 /// <summary>Per-campaign analytics (GET /campaigns/:id/stats).</summary>

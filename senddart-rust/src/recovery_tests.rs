@@ -137,6 +137,7 @@ async fn shared_recovery_corpus() {
                 .timeout(Duration::from_secs(2))
                 .build()
                 .unwrap(),
+            timeout: None,
             max_retries: 1,
             last_response: Default::default(),
         };
@@ -348,6 +349,7 @@ async fn inbox_send_paths_treat_trailing_slash_and_query_like_emails() {
                 .timeout(Duration::from_secs(2))
                 .build()
                 .unwrap(),
+            timeout: None,
             max_retries: 2,
             last_response: Default::default(),
         };

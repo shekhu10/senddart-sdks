@@ -52,7 +52,7 @@ import java.time.Duration;
  */
 public class SendDart {
     public static final String DEFAULT_BASE_URL = "https://www.senddart.com/api";
-    public static final String VERSION = "1.1.1";
+    public static final String VERSION = "1.2.0";
     public static final String USER_AGENT = "senddart-java/" + VERSION;
 
     /**
@@ -62,9 +62,10 @@ public class SendDart {
      * outside it is a {@code 400 invalid_idempotency_key}.
      *
      * <p>The header is honoured by {@code POST /emails} and
-     * {@code POST /emails/batch}, plus received-email reply/forward and the
-     * inbox sends (thread reply/forward, draft send). Every other endpoint ignores it, so a
-     * retry there creates a second resource.
+     * {@code POST /emails/batch}, plus received-email reply/forward, the
+     * inbox sends (thread reply/forward, draft send), campaign test sends, and
+     * campaign create and campaign follow-up create. Every other endpoint ignores
+     * it, so a retry there creates a second resource.
      *
      * <p>This SDK does not check the length itself — the server is the
      * authority. The constant is exported so the rule is discoverable.
@@ -106,7 +107,11 @@ public class SendDart {
      * Override the API host and the HTTP-core robustness policy.
      *
      * @param timeout    per-request (and connect) timeout; {@code null} or a non-positive
-     *                   value means "no timeout". Defaults to 30 seconds.
+     *                   value means "no timeout". Defaults to 30 seconds. The long-running
+     *                   routes use {@code max(timeout, floor)} — 120s for batch sends,
+     *                   contacts batch, sheet import and AI automation creation; 300s for
+     *                   contact import, import preview and segment move (see
+     *                   {@link DefaultHttpTransport#timeoutFor}).
      * @param maxRetries extra automatic attempts on HTTP 429/503 (0 disables retries).
      *                   Defaults to 2 (up to 3 total attempts).
      */
@@ -114,7 +119,13 @@ public class SendDart {
         this(apiKey, baseUrl, new DefaultHttpTransport(timeout, maxRetries));
     }
 
-    /** Inject a custom {@link HttpTransport} (used by the test suite). */
+    /**
+     * Inject a custom {@link HttpTransport} (used by the test suite). Your transport
+     * receives each request as it is: timeouts, the long-route floors and retries are
+     * all its own to apply ({@link DefaultHttpTransport#timeoutFor} gives the floor of a
+     * route). The default transport never follows a redirect (the API never sends
+     * one, and following it would replay the request elsewhere); yours should not either.
+     */
     public SendDart(String apiKey, String baseUrl, HttpTransport transport) {
         ApiClient api = new ApiClient(apiKey, baseUrl, USER_AGENT, transport);
         this.api = api;

@@ -11,7 +11,15 @@ module SendDart
       # Identify the contact by `contact_id` OR `email`. Event names cannot
       # start with the reserved "senddart:" prefix.
       #
-      # NOTE: only POST /emails, POST /emails/batch, and received-email reply/forward honour `Idempotency-Key`.
+      # Returns { "object" => "event", "id", "event", "contact_id", "enrolled",
+      # "run_limit_reached" }. The event is always recorded (and wakes the
+      # contact's runs already waiting for it); "run_limit_reached" => true
+      # means the plan's automation-run limit kept the contact out of at least
+      # one NEW enrolment. That is no longer a 429.
+      #
+      # NOTE: `Idempotency-Key` is honoured by the sends (POST /emails,
+      # POST /emails/batch, received-email reply/forward, campaign test sends,
+      # inbox reply/forward/draft send) and by campaign / follow-up create.
       # An `idempotency_key` passed here is still forwarded, but the server
       # ignores it, so a retry ingests a SECOND event and can enroll the contact
       # twice — de-duplicate on your side instead.

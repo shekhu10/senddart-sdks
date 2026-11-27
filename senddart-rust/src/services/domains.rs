@@ -124,6 +124,10 @@ pub struct CreateDomainOptions {
     /// Custom tracking host label, e.g. `email` ⇒ `email.<domain>`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking_subdomain: Option<String>,
+    /// Serve open/click tracking from your own subdomain instead of the
+    /// shared host. Defaults to `false`; a `tracking_subdomain` implies it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_tracking: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls: Option<Tls>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,6 +167,12 @@ impl CreateDomainOptions {
         self
     }
 
+    /// Serve open/click tracking from your own subdomain.
+    pub fn with_custom_tracking(mut self, custom_tracking: bool) -> Self {
+        self.custom_tracking = Some(custom_tracking);
+        self
+    }
+
     pub fn with_tls(mut self, tls: Tls) -> Self {
         self.tls = Some(tls);
         self
@@ -189,6 +199,10 @@ pub struct UpdateDomainOptions {
     /// Enable/disable the custom open/click tracking host for this domain.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_tracking: Option<bool>,
+    /// Change the MAIL FROM subdomain (Return-Path), e.g. `send` or `mail`
+    /// — a single DNS label; anything else is a `422 validation_error`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_return_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls: Option<Tls>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -217,6 +231,12 @@ impl UpdateDomainOptions {
 
     pub fn with_custom_tracking(mut self, custom_tracking: bool) -> Self {
         self.custom_tracking = Some(custom_tracking);
+        self
+    }
+
+    /// Change the MAIL FROM subdomain (Return-Path).
+    pub fn with_custom_return_path(mut self, custom_return_path: impl Into<String>) -> Self {
+        self.custom_return_path = Some(custom_return_path.into());
         self
     }
 

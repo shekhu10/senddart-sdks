@@ -20,7 +20,7 @@ public class RecoveryTests
             var first = Bodies.Count == 1;
             if (first) _mutate();
             var response = new HttpResponseMessage(first ? HttpStatusCode.TooManyRequests : HttpStatusCode.OK) {
-                Content = new StringContent(first ? "{}" : "{\"id\":\"em_one\"}") };
+                Content = new StringContent(first ? "{\"name\":\"rate_limit_exceeded\"}" : "{\"id\":\"em_one\"}") };
             response.Headers.TryAddWithoutValidation("Retry-After", "0");
             return response;
         }
@@ -138,7 +138,10 @@ public class RecoveryTests
         try {
             var call = client.EmailRetrieveAsync("em_one");
             var error = await Assert.ThrowsAsync<SendDartException>(async () => await call.WaitAsync(TimeSpan.FromSeconds(3)));
-            Assert.Equal(0, error.StatusCode); Assert.Equal("timeout", error.Name);
+            // network_error like every other SDK (it was "timeout" before 1.2.0);
+            // IsTimeout / the inner TimeoutException tell a timeout apart.
+            Assert.Equal(0, error.StatusCode); Assert.Equal("network_error", error.Name);
+            Assert.True(error.IsTimeout); Assert.IsType<TimeoutException>(error.InnerException);
         } finally { release.TrySetResult(); await response; }
     }
 

@@ -623,30 +623,81 @@ public class SendDartClientTests
         Assert.Equal("soon", ex.Extra["limit"].GetString());
     }
 
+    /// <summary>
+    /// A failed test delivery is a 422 webhook_delivery_failed (it used to be a
+    /// 200 with ok:false): it throws with the name and the attempt's fields kept.
+    /// </summary>
     [Fact]
-    public async Task WebhookTest_FailedDeliveryIsStill200AndReadsFromOk()
+    public async Task WebhookTest_FailedDeliveryThrowsWebhookDeliveryFailed()
     {
         var (client, stub) = CreateClient(
-            """{"object":"webhook_test","id":"wh_1","ok":false,"error":"lookup_failed"}""");
+            """
+            {"statusCode":422,"name":"webhook_delivery_failed","message":"Your endpoint answered HTTP 500. The test event was not delivered.",
+             "object":"webhook_test","id":"wh_1","ok":false,"status":500,"delivered":false}
+            """,
+            HttpStatusCode.UnprocessableEntity);
 
-        var result = await client.WebhookTestAsync("wh_1");
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.WebhookTestAsync("wh_1"));
 
         Assert.Equal("https://www.senddart.com/api/webhooks/wh_1/test", stub.LastRequest.RequestUri!.AbsoluteUri);
-        Assert.False(result.Ok);
-        Assert.Equal("lookup_failed", result.Error);
-        Assert.Null(result.Status);
+        Assert.Equal(422, ex.StatusCode);
+        Assert.Equal("webhook_delivery_failed", ex.Name);
+        Assert.Equal(JsonValueKind.False, ex.Extra["delivered"].ValueKind);
+        Assert.Equal(500, ex.Extra["status"].GetInt32());
+        Assert.Single(stub.Requests);
+
+        stub.ResponseBody = """{"statusCode":422,"name":"validation_error","message":"This endpoint is disabled. Enable it, then send a test."}""";
+        ex = await Assert.ThrowsAsync<SendDartException>(() => client.WebhookTestAsync("wh_1"));
+        Assert.Equal("validation_error", ex.Name);
     }
 
     [Fact]
     public async Task WebhookTest_SuccessfulDeliveryCarriesTheEndpointStatus()
     {
-        var (client, _) = CreateClient("""{"object":"webhook_test","id":"wh_1","ok":true,"status":200}""");
+        var (client, _) = CreateClient("""{"object":"webhook_test","id":"wh_1","ok":true,"status":200,"delivered":true}""");
 
         var result = await client.WebhookTestAsync("wh_1");
 
         Assert.True(result.Ok);
+        Assert.True(result.Delivered);
         Assert.Equal(200, result.Status);
         Assert.Null(result.Error);
+    }
+
+    [Fact]
+    public async Task WebhookReplay_FailedDeliveryThrowsWithTheAttempt_AndEventPayloadIsTheEnvelope()
+    {
+        var (client, stub) = CreateClient(
+            """
+            {"statusCode":422,"name":"webhook_delivery_failed","message":"x","object":"webhook_event_replay","id":"msg_1",
+             "delivered":false,"attempt":{"object":"webhook_event_attempt","id":"att_2","event_id":"msg_1","attempt":2,
+             "status":"failed","response_status":null,"error":"lookup_failed","created_at":"2026-11-27T10:00:00.000Z"},
+             "event":{"object":"webhook_event","id":"msg_1","status":"failed"}}
+            """,
+            HttpStatusCode.UnprocessableEntity);
+
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.WebhookReplayEventAsync("wh_1", "msg_1"));
+        Assert.Equal("webhook_delivery_failed", ex.Name);
+        Assert.Equal(2, ex.Extra["attempt"].GetProperty("attempt").GetInt32());
+        Assert.Equal("lookup_failed", ex.Extra["attempt"].GetProperty("error").GetString());
+
+        stub.StatusCode = HttpStatusCode.OK;
+        stub.ResponseBody = """
+            {"object":"webhook_event_replay","id":"msg_1","delivered":true,"attempt":{"object":"webhook_event_attempt","id":"att_3",
+             "event_id":"msg_1","attempt":3,"status":"succeeded","response_status":200,"created_at":"2026-11-27T10:01:00.000Z"},
+             "event":{"object":"webhook_event","id":"msg_1","status":"delivered"}}
+            """;
+        var replay = await client.WebhookReplayEventAsync("wh_1", "msg_1");
+        Assert.True(replay.Delivered);
+        Assert.Equal("succeeded", replay.Attempt.Status);
+
+        stub.ResponseBody = """
+            {"object":"webhook_event","id":"msg_1","type":"email.delivered","status":"delivered","created_at":"2026-11-27T10:00:00.000Z",
+             "payload":{"type":"email.delivered","created_at":"2026-11-27T10:00:00.000Z","data":{"email_id":"em_1"}}}
+            """;
+        var ev = await client.WebhookRetrieveEventAsync("wh_1", "msg_1");
+        Assert.Equal("email.delivered", ev.Payload!.Value.GetProperty("type").GetString());
+        Assert.Equal("em_1", ev.Payload.Value.GetProperty("data").GetProperty("email_id").GetString());
     }
 
     [Fact]
@@ -852,7 +903,7 @@ public class SendDartClientTests
     {
         var stub = new StubHttpMessageHandler();
         // First attempt rate-limited (Retry-After: 0 keeps the test fast), then 200.
-        stub.ScriptedResponses.Enqueue((HttpStatusCode.TooManyRequests, """{"name":"rate_limited","message":"slow down"}""", "0"));
+        stub.ScriptedResponses.Enqueue((HttpStatusCode.TooManyRequests, """{"name":"rate_limit_exceeded","message":"slow down"}""", "0"));
         stub.ScriptedResponses.Enqueue((HttpStatusCode.OK, """{"id":"em_123"}""", null));
         var client = SendDartClient.Create("mb_test_key", new SendDartClientOptions { HttpMessageHandler = stub });
 
@@ -1087,5 +1138,388 @@ public class SendDartClientTests
         Assert.Equal(JsonValueKind.Null, filter.GetProperty("engagement").ValueKind);
         Assert.Equal(JsonValueKind.Array, filter.GetProperty("property_filters").ValueKind);
         Assert.Equal(0, filter.GetProperty("property_filters").GetArrayLength());
+    }
+}
+
+/// <summary>
+/// 1.2.0 behaviour: which 429s are retried, Retry-After over the cap, timeouts
+/// as network_error with per-route floors, the raw body of an unreadable 2xx,
+/// the path-segment guard, manual campaign batches, keyed campaign creates,
+/// follow-up modes and numeric attachment ids.
+/// </summary>
+public class ReliabilityTests
+{
+    private static (SendDartClient Client, StubHttpMessageHandler Stub) Create(TimeSpan? timeout = null)
+    {
+        var stub = new StubHttpMessageHandler();
+        var options = new SendDartClientOptions { HttpMessageHandler = stub };
+        if (timeout is TimeSpan t) options.Timeout = t;
+        return (new SendDartClient("mb_test_key", options), stub);
+    }
+
+    private static string? IdempotencyKeyOf(HttpRequestMessage request)
+        => request.Headers.TryGetValues("Idempotency-Key", out var values) ? values.Single() : null;
+
+    // ---- which 429s are retried ----
+
+    [Theory]
+    [InlineData("daily_quota_exceeded")]
+    [InlineData("monthly_quota_exceeded")]
+    [InlineData("contact_limit_reached")]
+    [InlineData("automation_quota_exceeded")]
+    [InlineData("ai_credits_exceeded")]
+    [InlineData("max_active_keys")]
+    public async Task PermanentQuota429_IsNeverRetried(string name)
+    {
+        var (client, stub) = Create();
+        stub.ScriptedResponses.Enqueue((HttpStatusCode.TooManyRequests, $$"""{"statusCode":429,"name":"{{name}}","message":"x"}""", "0"));
+        stub.ResponseBody = """{"id":"em_retry"}""";
+
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.EmailSendAsync(
+            new EmailMessage { From = "a@acme.com", To = "b@example.com", Subject = "Hi" }));
+
+        Assert.Equal(429, ex.StatusCode);
+        Assert.Equal(name, ex.Name);
+        Assert.Single(stub.Requests);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("proxy says no")]
+    [InlineData("""{"name":"something_new"}""")]
+    public async Task A429WithoutARateLimitName_IsNotRetried(string body)
+    {
+        var (client, stub) = Create();
+        stub.ScriptedResponses.Enqueue((HttpStatusCode.TooManyRequests, body, "0"));
+
+        await Assert.ThrowsAsync<SendDartException>(() => client.EmailRetrieveAsync("em_1"));
+
+        Assert.Single(stub.Requests);
+    }
+
+    [Fact]
+    public async Task ReputationLimit429_IsRetriedOnlyWhenMarkedRetryable()
+    {
+        var (client, stub) = Create();
+        stub.ScriptedResponses.Enqueue((HttpStatusCode.TooManyRequests,
+            """{"name":"reputation_limit_exceeded","message":"x","reputation":{"retryable":true,"scope":"domain"}}""", "0"));
+        stub.ResponseBody = """{"id":"em_1"}""";
+        Assert.Equal("em_1", (await client.EmailRetrieveAsync("em_1")).Id);
+        Assert.Equal(2, stub.Requests.Count);
+
+        foreach (var reputation in new[] { """{"retryable":false}""", """{"retryable":"true"}""", """{"scope":"tenant"}""", "null" })
+        {
+            (client, stub) = Create();
+            stub.ScriptedResponses.Enqueue((HttpStatusCode.TooManyRequests,
+                $$"""{"name":"reputation_limit_exceeded","message":"x","reputation":{{reputation}}}""", "0"));
+            await Assert.ThrowsAsync<SendDartException>(() => client.EmailRetrieveAsync("em_1"));
+            Assert.Single(stub.Requests);
+        }
+    }
+
+    // ---- Retry-After over the 30 s cap ----
+
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, """{"name":"rate_limit_exceeded","message":"Slow down."}""")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{}")]
+    public async Task RetryAfterOverTheCap_SurfacesTheErrorWithTheWait_WithoutSleeping(HttpStatusCode status, string body)
+    {
+        var (client, stub) = Create();
+        stub.ScriptedResponses.Enqueue((status, body, "999"));
+        stub.ResponseBody = """{"id":"em_1"}""";
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.EmailRetrieveAsync("em_1"));
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"waited {clock.Elapsed}");
+        Assert.Equal((int)status, ex.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(999), ex.RateLimit!.RetryAfter);
+        Assert.Single(stub.Requests);
+        Assert.Equal((int)status, client.LastResponse!.StatusCode);
+    }
+
+    // ---- timeouts: network_error, never retried, per-route floors ----
+
+    private sealed class SlowHandler : HttpMessageHandler
+    {
+        private readonly TimeSpan _delay;
+        public List<string> Paths { get; } = new();
+        public SlowHandler(TimeSpan delay) { _delay = delay; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Paths.Add(request.RequestUri!.AbsolutePath);
+            await Task.Delay(_delay, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"id":"x"}""") };
+        }
+    }
+
+    [Fact]
+    public async Task Timeout_IsANetworkError_KeepsTimeoutDiscoverable_AndIsAttemptedOnce()
+    {
+        var handler = new SlowHandler(TimeSpan.FromSeconds(5));
+        using var client = new SendDartClient("mb_test_key", new SendDartClientOptions
+        {
+            HttpMessageHandler = handler, Timeout = TimeSpan.FromMilliseconds(100),
+        });
+
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.EmailSendAsync(
+            new EmailMessage { From = "a@acme.com", To = "b@example.com", Subject = "Hi" }, idempotencyKey: "order-1"));
+
+        Assert.Equal("network_error", ex.Name);
+        Assert.Equal(0, ex.StatusCode);
+        Assert.True(ex.IsTimeout);
+        Assert.IsType<TimeoutException>(ex.InnerException);
+        Assert.Empty(ex.Headers);
+        Assert.Single(handler.Paths); // a keyed POST is still not re-sent after a timeout
+    }
+
+    private sealed class FailingHandler : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            throw new HttpRequestException("Connection refused");
+        }
+    }
+
+    [Fact]
+    public async Task ConnectionFailure_IsANetworkErrorThatIsNotATimeout()
+    {
+        var handler = new FailingHandler();
+        using var client = new SendDartClient("mb_test_key", new SendDartClientOptions { HttpMessageHandler = handler });
+
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.InboxThreadDeleteAsync("inb_1", "thr_1"));
+
+        Assert.Equal("network_error", ex.Name);
+        Assert.False(ex.IsTimeout);
+        Assert.IsType<HttpRequestException>(ex.InnerException);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task LongRunningRoutes_OutliveTheConfiguredTimeout_OthersDoNot()
+    {
+        var handler = new SlowHandler(TimeSpan.FromMilliseconds(400));
+        using var client = new SendDartClient("mb_test_key", new SendDartClientOptions
+        {
+            HttpMessageHandler = handler, Timeout = TimeSpan.FromMilliseconds(100),
+        });
+
+        // POST /segments/:id/move reads with a 300 s floor and POST
+        // /audiences/:id/contacts/batch with 120 s: both outlive 100 ms.
+        await client.SegmentMoveAsync("seg_1", new SegmentMoveOptions { DestinationId = "seg_2", All = true });
+        await client.ContactBatchAsync("aud_1", new List<ContactInput>());
+
+        // The same delay on an ordinary POST or a GET times out.
+        var send = await Assert.ThrowsAsync<SendDartException>(() => client.EmailSendAsync(
+            new EmailMessage { From = "a@acme.com", To = "b@example.com", Subject = "Hi" }));
+        Assert.True(send.IsTimeout);
+        var read = await Assert.ThrowsAsync<SendDartException>(() => client.EmailRetrieveAsync("em_1"));
+        Assert.True(read.IsTimeout);
+    }
+
+    private static TimeSpan EffectiveTimeout(TimeSpan configured, HttpMethod method, string path)
+        => (TimeSpan)typeof(SendDartClient).GetMethod("EffectiveTimeout", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, new object[] { configured, method, path })!;
+
+    [Theory]
+    [InlineData("/api/emails/batch", 120)]
+    [InlineData("/api/contacts/batch", 120)]
+    [InlineData("/api/audiences/aud_1/contacts/batch", 120)]
+    [InlineData("/api/audiences/aud_1/contacts/import", 300)]
+    [InlineData("/api/audiences/aud_1/contacts/import/preview", 300)]
+    [InlineData("/api/audiences/aud_1/contacts/import-sheet", 120)]
+    [InlineData("/api/automations/auto_1/ai", 120)]
+    [InlineData("/api/segments/seg_1/move", 300)]
+    [InlineData("/api/emails", 30)]
+    [InlineData("/api/audiences/aud_1/contacts/import/upload", 30)]
+    [InlineData("/api/segments", 30)]
+    [InlineData("/api/contacts/c_1/segments/move", 30)]
+    public void TimeoutFloors_RaiseTheConfiguredTimeoutOnLongRunningPosts(string path, int expectedSeconds)
+    {
+        var thirty = TimeSpan.FromSeconds(30);
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), EffectiveTimeout(thirty, HttpMethod.Post, path));
+        Assert.Equal(thirty, EffectiveTimeout(thirty, HttpMethod.Get, path));                       // POST only
+        Assert.Equal(TimeSpan.Zero, EffectiveTimeout(TimeSpan.Zero, HttpMethod.Post, path));        // off stays off
+        Assert.Equal(TimeSpan.FromMinutes(10), EffectiveTimeout(TimeSpan.FromMinutes(10), HttpMethod.Post, path)); // longer wins
+    }
+
+    // ---- an unreadable 2xx keeps its body ----
+
+    [Theory]
+    [InlineData("<html>proxy page</html>")]
+    [InlineData("null")]
+    public async Task UnreadableSuccess_ExposesTheRawBody(string body)
+    {
+        var (client, stub) = Create();
+        stub.ResponseBody = body;
+        stub.ResponseHeaders["X-Request-Id"] = "req_1";
+
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.EmailSendAsync(
+            new EmailMessage { From = "a@acme.com", To = "b@example.com", Subject = "Hi" }));
+
+        Assert.Equal("invalid_response", ex.Name);
+        Assert.Equal(200, ex.StatusCode);
+        Assert.Equal(body, ex.RawBody);
+        Assert.Equal("req_1", ex.Headers["X-Request-Id"]);
+        Assert.Single(stub.Requests);
+    }
+
+    [Fact]
+    public async Task ApiErrors_CarryNoRawBody()
+    {
+        var (client, stub) = Create();
+        stub.StatusCode = HttpStatusCode.NotFound;
+        stub.ResponseBody = """{"name":"not_found","message":"x"}""";
+        var ex = await Assert.ThrowsAsync<SendDartException>(() => client.EmailRetrieveAsync("em_1"));
+        Assert.Null(ex.RawBody);
+    }
+
+    // ---- the path-segment guard ----
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".")]
+    [InlineData("..")]
+    public async Task EmptyDotAndDotDotIds_AreRefusedBeforeAnyRequest(string id)
+    {
+        var (client, stub) = Create();
+        var calls = new Func<Task>[]
+        {
+            () => client.EmailRetrieveAsync(id),
+            () => client.CampaignDeleteAsync(id),
+            () => client.CampaignDeleteFollowupAsync("cmp_1", id),
+            () => client.InboxThreadDeleteAsync("inb_1", id),
+            () => client.InboxThreadDeleteAsync(id, "thr_1"),
+            () => client.ContactImportPreviewAsync(id, "key"),
+        };
+        foreach (var call in calls)
+        {
+            var ex = await Assert.ThrowsAsync<SendDartException>(call);
+            Assert.Equal("validation_error", ex.Name);
+            Assert.Equal(0, ex.StatusCode);
+        }
+        Assert.Empty(stub.Requests);
+    }
+
+    [Fact]
+    public async Task IdsThatMerelyContainDots_StillWork()
+    {
+        var (client, stub) = Create();
+        stub.ResponseBody = """{"id":"x"}""";
+        await client.EmailRetrieveAsync("...");
+        Assert.EndsWith("/emails/...", stub.LastRequest.RequestUri!.AbsolutePath);
+        await client.EmailRetrieveAsync("a.b");
+        Assert.EndsWith("/emails/a.b", stub.LastRequest.RequestUri!.AbsolutePath);
+        await Assert.ThrowsAsync<ArgumentNullException>(() => client.EmailRetrieveAsync(null!));
+    }
+
+    // ---- campaigns ----
+
+    [Fact]
+    public async Task CampaignSend_ManualBatch_SendsRecipientLimitAndReturnsTheWholeAnswer()
+    {
+        var (client, stub) = Create();
+        stub.ResponseBody = """
+            {"id":"cmp_1","batch_id":"cb_1","selected_count":500,"status":"queued","scheduled_at":null,"recipients":500}
+            """;
+
+        CampaignSendResult sent = await client.CampaignSendDetailedAsync("cmp_1", new CampaignSendOptions { RecipientLimit = 500 });
+
+        Assert.EndsWith("/campaigns/cmp_1/send", stub.LastRequest.RequestUri!.AbsolutePath);
+        Assert.Equal("""{"recipient_limit":500}""", stub.LastRequestBody);
+        Assert.Equal("cmp_1", sent.Id);
+        Assert.Equal("cb_1", sent.BatchId);
+        Assert.Equal(500, sent.SelectedCount);
+        Assert.Equal("queued", sent.Status);
+        Assert.Null(sent.ScheduledAt);
+        Assert.Equal(500, sent.Recipients);
+
+        stub.ResponseBody = """{"id":"cmp_1","status":"scheduled","scheduled_at":"2026-12-01T09:00:00.000Z","recipients":50}""";
+        IdResponse plain = await client.CampaignSendAsync("cmp_1", new CampaignSendOptions
+        {
+            RecipientLimit = 50, ScheduledAt = "2026-12-01T09:00:00Z", ScheduleTimezone = "Asia/Kolkata",
+        });
+        using (var body = JsonDocument.Parse(stub.LastRequestBody!))
+        {
+            Assert.Equal(50, body.RootElement.GetProperty("recipient_limit").GetInt32());
+            Assert.Equal("Asia/Kolkata", body.RootElement.GetProperty("schedule_timezone").GetString());
+        }
+        var detailed = Assert.IsType<CampaignSendResult>(plain); // the existing overloads decode it too
+        Assert.Equal("scheduled", detailed.Status);
+        Assert.Equal("2026-12-01T09:00:00.000Z", detailed.ScheduledAt);
+        Assert.Null(detailed.BatchId);
+
+        // An ordinary send still sends {} and an older answer (just the id) still decodes.
+        stub.ResponseBody = """{"id":"cmp_1"}""";
+        var bare = await client.CampaignSendAsync("cmp_1");
+        Assert.Equal("{}", stub.LastRequestBody);
+        Assert.Equal("cmp_1", bare.Id);
+        Assert.Null(((CampaignSendResult)bare).Status);
+    }
+
+    [Fact]
+    public async Task CampaignCreateAndFollowupCreate_TakeAnOptionalIdempotencyKey()
+    {
+        var (client, stub) = Create();
+        stub.ResponseBody = """{"id":"cmp_1","object":"campaign_followup","recipients":0}""";
+        var campaign = new CampaignCreateOptions { Domain = "acme.com", From = "a@acme.com", Subject = "S", HtmlBody = "<p>x</p>" };
+        var followup = new CampaignFollowupCreateOptions { Condition = "opened", DelayDays = 2, HtmlBody = "<p>x</p>" };
+
+        await client.CampaignCreateWithIdempotencyKeyAsync(campaign, "launch-1");
+        Assert.Equal("launch-1", IdempotencyKeyOf(stub.LastRequest));
+        Assert.EndsWith("/api/campaigns", stub.LastRequest.RequestUri!.AbsolutePath);
+        await client.CampaignCreateFollowupWithIdempotencyKeyAsync("cmp_1", followup, "launch-1-fu");
+        Assert.Equal("launch-1-fu", IdempotencyKeyOf(stub.LastRequest));
+        Assert.EndsWith("/campaigns/cmp_1/followups", stub.LastRequest.RequestUri!.AbsolutePath);
+
+        // The existing methods are unchanged and send no key; a null key sends none either.
+        await client.CampaignCreateAsync(campaign);
+        Assert.Null(IdempotencyKeyOf(stub.LastRequest));
+        await client.CampaignCreateFollowupAsync("cmp_1", followup);
+        Assert.Null(IdempotencyKeyOf(stub.LastRequest));
+        await client.CampaignCreateWithIdempotencyKeyAsync(campaign, null);
+        Assert.Null(IdempotencyKeyOf(stub.LastRequest));
+    }
+
+    [Fact]
+    public async Task CampaignRetrieve_ExposesEachFollowupsMode()
+    {
+        var (client, stub) = Create();
+        stub.ResponseBody = """
+            {"object":"campaign","id":"cmp_1","audience_id":"aud_1","subject":"S","status":"sent","followups":[
+             {"id":"fu_inline","mode":"legacy","condition":"not_opened","delay":"2 days","sent_count":0},
+             {"id":"fu_managed","mode":"auto","condition":"opened","delay":null,"sent_count":3}]}
+            """;
+
+        var campaign = await client.CampaignRetrieveAsync("cmp_1");
+
+        Assert.Equal(new[] { "legacy", "auto" }, campaign.Followups!.Select(f => f.Mode));
+    }
+
+    // ---- numeric attachment ids ----
+
+    [Fact]
+    public async Task ReceivedEmail_AttachmentIdMayBeANumberOrAString()
+    {
+        var (client, stub) = Create();
+        stub.ResponseBody = """
+            {"object":"email","id":"rcv_1","attachments":[
+             {"id":7,"filename":"old.pdf","size":10,"downloadable":true},
+             {"id":"att_2","filename":"new.pdf","size":20,"downloadable":true},
+             {"filename":"none.pdf","size":0,"downloadable":false}]}
+            """;
+
+        var email = await client.ReceivedEmailRetrieveAsync("rcv_1");
+
+        Assert.Equal(new[] { "7", "att_2", null }, email.Attachments!.Select(a => a.Id));
+        Assert.StartsWith("""{"id":"7",""", JsonSerializer.Serialize(new ReceivedAttachment { Id = "7" })); // written back as a string
+
+        stub.ResponseBody = """
+            {"object":"list","has_more":false,"data":[{"id":"msg_1","attachments":[{"id":3,"filename":"a.pdf","size":1},{"id":"4","filename":"b.pdf","size":2}]}]}
+            """;
+        var emails = await client.InboxThreadListEmailsAsync("inb_1", "thr_1");
+        Assert.Equal(new[] { "3", "4" }, emails.Data.Single().Attachments.Select(a => a.Id));
     }
 }

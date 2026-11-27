@@ -160,3 +160,67 @@ check_same('receiving.reply: path', '/emails/receiving/rcv_1/reply', $t->lastPat
 $mb->emails->receiving->remove('rcv_1');
 check_same('receiving.remove: method', 'DELETE', $t->last()['method']);
 check_same('receiving.remove: path', '/emails/receiving/rcv_1', $t->lastPath());
+
+// ---- the idempotency key is read in both spellings (SD11) ----
+// 'idempotency_key' (the header's own casing, and the other SDKs' spelling)
+// used to be dropped without a word, turning a retry-safe send into a plain one.
+[$mb, $t] = make_client();
+$keyOf = static function (array $request): ?string {
+    foreach ($request['headers'] as $header) {
+        if (str_starts_with($header, 'Idempotency-Key: ')) {
+            return substr($header, strlen('Idempotency-Key: '));
+        }
+    }
+    return null;
+};
+$payload = ['from' => 'a@yourdomain.com', 'to' => ['b@example.com'], 'subject' => 's', 'html' => 'h'];
+$mb->emails->send($payload, ['idempotency_key' => 'k-snake']);
+check_same('idempotency: idempotency_key reaches the header', 'k-snake', $keyOf($t->last()));
+$mb->batch->send([$payload], ['idempotency_key' => 'batch-1']);
+check_same('idempotency: batch idempotency_key', 'batch-1', $keyOf($t->last()));
+$mb->emails->receiving->reply('rcv_1', ['html' => 'h'], ['idempotency_key' => 'reply-1']);
+check_same('idempotency: received reply idempotency_key', 'reply-1', $keyOf($t->last()));
+$mb->inboxes->drafts->send('inb_1', 'drf_1', ['idempotency_key' => 'draft-1']);
+check_same('idempotency: inbox draft send idempotency_key', 'draft-1', $keyOf($t->last()));
+$mb->emails->send($payload, ['idempotency_key' => 'twin', 'idempotencyKey' => 'documented']);
+check_same('idempotency: the documented spelling wins', 'documented', $keyOf($t->last()));
+
+// ---- "", "." and ".." are refused before any request (SD12) ----
+// "/emails/" is the list and "/campaigns/.." the parent resource, so such an
+// id would land the call on a different endpoint.
+[$mb, $t] = make_client();
+$calls = [
+    'emails.get' => static fn (string $id) => $mb->emails->get($id),
+    'campaigns.remove' => static fn (string $id) => $mb->campaigns->remove($id),
+    'campaigns.removeFollowup (2nd id)' => static fn (string $id) => $mb->campaigns->removeFollowup('cmp_1', $id),
+    'inboxes.threads.remove' => static fn (string $id) => $mb->inboxes->threads->remove('inb_1', $id),
+    'inboxes.threads.remove (inbox id)' => static fn (string $id) => $mb->inboxes->threads->remove($id, 'thr_1'),
+    'contacts.remove' => static fn (string $id) => $mb->contacts->remove(['id' => $id]),
+    'contacts.import (audience id)' => static fn (string $id) => $mb->contacts->import(['audienceId' => $id, 'csv' => 'email']),
+];
+foreach (['', '.', '..'] as $bad) {
+    foreach ($calls as $name => $call) {
+        $caught = null;
+        try {
+            $call($bad);
+        } catch (\SendDart\Exceptions\SendDartException $e) {
+            $caught = $e;
+        }
+        check_same("path escape: {$name} " . var_export($bad, true) . ' → validation_error', 'validation_error', $caught?->getName());
+        check_same("path escape: {$name} " . var_export($bad, true) . ' → status 0', 0, $caught?->getStatusCode());
+    }
+}
+check_same('path escape: nothing was sent', 0, count($t->requests));
+check_same('path escape: a missing contact id is refused too', 'validation_error', (static function () use ($mb): ?string {
+    try {
+        $mb->contacts->get([]);
+    } catch (\SendDart\Exceptions\SendDartException $e) {
+        return $e->getName();
+    }
+    return null;
+})());
+$mb->emails->get('...');
+check_same('path escape: "..." is an ordinary id', '/emails/...', $t->lastPath());
+$mb->contacts->get(['id' => 'a.b@yourdomain.com']);
+check_same('path escape: dotted email id', '/contacts/a.b%40yourdomain.com', $t->lastPath());
+check_same('path escape: still percent-encodes', 'a%20b%2Fc..%2B%2A', \SendDart\Client::e('a b/c..+*'));

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Contact is a single contact record. Contacts are DOMAIN-FIRST: each sending
@@ -243,6 +244,19 @@ type ImportContactsResponse struct {
 	SegmentAdded int                 `json:"segment_added,omitempty"`
 	SourceFile   *ImportSourceFile   `json:"source_file,omitempty"`
 	ContactLimit *ImportContactLimit `json:"contact_limit,omitempty"`
+	// BadRows names the first rows a CSV import skipped (at most 20), with
+	// the reason for each. Contacts.Import only.
+	BadRows []ContactImportBadRow `json:"bad_rows,omitempty"`
+	// DuplicateRows counts CSV rows that repeated an email from an earlier
+	// row of the file. Contacts.Import only.
+	DuplicateRows int `json:"duplicate_rows,omitempty"`
+}
+
+// ContactImportBadRow is one CSV row an import skipped.
+type ContactImportBadRow struct {
+	// Row is the row's number in the file.
+	Row    int    `json:"row"`
+	Reason string `json:"reason"`
 }
 
 // UpdateContactRequest updates a contact.
@@ -330,6 +344,10 @@ type TopicSubscriptionUpdate struct {
 // UpdateContactTopicsRequest updates a contact's topic subscriptions.
 type UpdateContactTopicsRequest struct {
 	Topics []TopicSubscriptionUpdate `json:"topics"`
+	// Domain pins a contact addressed by email to that domain's record.
+	// Optional: each topic belongs to one domain, which already says which
+	// contact is meant.
+	Domain string `json:"domain,omitempty"`
 }
 
 // ContactsService handles the flat /contacts and nested
@@ -346,6 +364,9 @@ func (s *ContactsService) Create(params *CreateContactRequest) (*ObjectRef, erro
 
 // CreateWithContext creates a contact.
 func (s *ContactsService) CreateWithContext(ctx context.Context, params *CreateContactRequest) (*ObjectRef, error) {
+	if params == nil {
+		params = &CreateContactRequest{}
+	}
 	body := *params
 	if params.AudienceId != "" {
 		// The nested audience route derives its pool from the path; only the
@@ -364,6 +385,9 @@ func (s *ContactsService) Get(params *GetContactRequest) (*Contact, error) {
 
 // GetWithContext retrieves a contact by id or email.
 func (s *ContactsService) GetWithContext(ctx context.Context, params *GetContactRequest) (*Contact, error) {
+	if params == nil {
+		params = &GetContactRequest{}
+	}
 	if params.AudienceId != "" {
 		return request[Contact](ctx, s.client, http.MethodGet, "/audiences/"+esc(params.AudienceId)+"/contacts/"+esc(params.Id), nil, nil)
 	}
@@ -423,6 +447,9 @@ func (s *ContactsService) Batch(params *BatchContactsRequest) (*ImportContactsRe
 
 // BatchWithContext bulk-imports contacts from a slice.
 func (s *ContactsService) BatchWithContext(ctx context.Context, params *BatchContactsRequest) (*ImportContactsResponse, error) {
+	if params == nil {
+		params = &BatchContactsRequest{}
+	}
 	suffix := ""
 	if params.OnConflict != "" {
 		suffix = "?on_conflict=" + url.QueryEscape(params.OnConflict)
@@ -448,6 +475,9 @@ func (s *ContactsService) Import(params *ImportContactsRequest) (*ImportContacts
 
 // ImportWithContext bulk-imports contacts from CSV text.
 func (s *ContactsService) ImportWithContext(ctx context.Context, params *ImportContactsRequest) (*ImportContactsResponse, error) {
+	if params == nil {
+		params = &ImportContactsRequest{}
+	}
 	q := url.Values{}
 	if params.OnConflict != "" {
 		q.Set("on_conflict", params.OnConflict)
@@ -487,6 +517,9 @@ func (s *ContactsService) CreateImportUpload(params *ImportContactsUploadRequest
 // CreateImportUploadWithContext mints a presigned direct-upload URL for a CSV.
 // POST /audiences/:id/contacts/import/upload
 func (s *ContactsService) CreateImportUploadWithContext(ctx context.Context, params *ImportContactsUploadRequest) (*ImportContactsUploadResponse, error) {
+	if params == nil {
+		params = &ImportContactsUploadRequest{}
+	}
 	path := "/audiences/" + esc(params.AudienceId) + "/contacts/import/upload"
 	return request[ImportContactsUploadResponse](ctx, s.client, http.MethodPost, path, params, nil)
 }
@@ -502,6 +535,9 @@ func (s *ContactsService) PreviewImport(params *PreviewContactImportRequest) (*C
 // PreviewImportWithContext analyses an uploaded CSV without importing it.
 // POST /audiences/:id/contacts/import/preview
 func (s *ContactsService) PreviewImportWithContext(ctx context.Context, params *PreviewContactImportRequest) (*ContactImportPreview, error) {
+	if params == nil {
+		params = &PreviewContactImportRequest{}
+	}
 	path := "/audiences/" + esc(params.AudienceId) + "/contacts/import/preview"
 	return request[ContactImportPreview](ctx, s.client, http.MethodPost, path, params, nil)
 }
@@ -514,6 +550,9 @@ func (s *ContactsService) Update(params *UpdateContactRequest) (*ObjectRef, erro
 
 // UpdateWithContext updates a contact.
 func (s *ContactsService) UpdateWithContext(ctx context.Context, params *UpdateContactRequest) (*ObjectRef, error) {
+	if params == nil {
+		params = &UpdateContactRequest{}
+	}
 	body := *params
 	if params.AudienceId != "" {
 		// The nested audience route derives its pool from the path.
@@ -530,6 +569,9 @@ func (s *ContactsService) Remove(params *RemoveContactRequest) (*RemoveContactRe
 
 // RemoveWithContext deletes a contact.
 func (s *ContactsService) RemoveWithContext(ctx context.Context, params *RemoveContactRequest) (*RemoveContactResponse, error) {
+	if params == nil {
+		params = &RemoveContactRequest{}
+	}
 	if params.AudienceId != "" {
 		return request[RemoveContactResponse](ctx, s.client, http.MethodDelete, "/audiences/"+esc(params.AudienceId)+"/contacts/"+esc(params.Id), nil, nil)
 	}
@@ -551,6 +593,13 @@ func (s *ContactsService) AddToSegmentWithContext(ctx context.Context, id, segme
 	return request[IdResponse](ctx, s.client, http.MethodPost, "/contacts/"+esc(id)+"/segments/"+esc(segmentId), nil, nil)
 }
 
+// AddToSegmentInDomain is AddToSegment for a contact addressed by email that
+// is a contact on several domains: domain says which one (an empty domain
+// sends none). POST /contacts/:id/segments/:segmentId?domain=
+func (s *ContactsService) AddToSegmentInDomain(ctx context.Context, id, segmentId, domain string) (*IdResponse, error) {
+	return request[IdResponse](ctx, s.client, http.MethodPost, withDomain("/contacts/"+esc(id)+"/segments/"+esc(segmentId), domain), nil, nil)
+}
+
 // RemoveFromSegment removes a contact from a segment.
 // DELETE /contacts/:id/segments/:segmentId
 func (s *ContactsService) RemoveFromSegment(id, segmentId string) (*SegmentMembershipRemoved, error) {
@@ -560,6 +609,13 @@ func (s *ContactsService) RemoveFromSegment(id, segmentId string) (*SegmentMembe
 // RemoveFromSegmentWithContext removes a contact from a segment.
 func (s *ContactsService) RemoveFromSegmentWithContext(ctx context.Context, id, segmentId string) (*SegmentMembershipRemoved, error) {
 	return request[SegmentMembershipRemoved](ctx, s.client, http.MethodDelete, "/contacts/"+esc(id)+"/segments/"+esc(segmentId), nil, nil)
+}
+
+// RemoveFromSegmentInDomain is RemoveFromSegment for a contact addressed by
+// email on several domains: domain says which one.
+// DELETE /contacts/:id/segments/:segmentId?domain=
+func (s *ContactsService) RemoveFromSegmentInDomain(ctx context.Context, id, segmentId, domain string) (*SegmentMembershipRemoved, error) {
+	return request[SegmentMembershipRemoved](ctx, s.client, http.MethodDelete, withDomain("/contacts/"+esc(id)+"/segments/"+esc(segmentId), domain), nil, nil)
 }
 
 // ListSegments lists the segments a contact belongs to. Rows are the reduced
@@ -576,6 +632,12 @@ func (s *ContactsService) ListSegmentsWithContext(ctx context.Context, id string
 	return request[ListResponse[ContactSegmentRef]](ctx, s.client, http.MethodGet, listPath("/contacts/"+esc(id)+"/segments", params), nil, nil)
 }
 
+// ListSegmentsInDomain is ListSegments for a contact addressed by email on
+// several domains: domain says which one. GET /contacts/:id/segments?domain=
+func (s *ContactsService) ListSegmentsInDomain(ctx context.Context, id, domain string, params *ListParams) (*ListResponse[ContactSegmentRef], error) {
+	return request[ListResponse[ContactSegmentRef]](ctx, s.client, http.MethodGet, withDomain(listPath("/contacts/"+esc(id)+"/segments", params), domain), nil, nil)
+}
+
 // GetTopics gets a contact's topic subscriptions. Passing nil params returns
 // up to 1,000 topics in one response, with HasMore true when that cap bites.
 // Set ListParams.Limit for normal 1-100 paging. GET /contacts/:id/topics
@@ -588,8 +650,28 @@ func (s *ContactsService) GetTopicsWithContext(ctx context.Context, id string, p
 	return request[ContactTopics](ctx, s.client, http.MethodGet, listPath("/contacts/"+esc(id)+"/topics", params), nil, nil)
 }
 
+// GetTopicsInDomain is GetTopics for a contact addressed by email, pinned to
+// one domain's record. GET /contacts/:id/topics?domain=
+func (s *ContactsService) GetTopicsInDomain(ctx context.Context, id, domain string, params *ListParams) (*ContactTopics, error) {
+	return request[ContactTopics](ctx, s.client, http.MethodGet, withDomain(listPath("/contacts/"+esc(id)+"/topics", params), domain), nil, nil)
+}
+
+// withDomain adds ?domain= (or &domain=) to a path; an empty domain adds
+// nothing.
+func withDomain(path, domain string) string {
+	if domain == "" {
+		return path
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + "domain=" + url.QueryEscape(domain)
+}
+
 // UpdateTopics updates a contact's topic subscriptions; returns { id } (the
-// contact id). PATCH /contacts/:id/topics
+// contact id). Set Domain to pin a contact addressed by email.
+// PATCH /contacts/:id/topics
 func (s *ContactsService) UpdateTopics(id string, params *UpdateContactTopicsRequest) (*IdResponse, error) {
 	return s.UpdateTopicsWithContext(context.Background(), id, params)
 }

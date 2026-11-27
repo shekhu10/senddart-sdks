@@ -18,8 +18,9 @@ module SendDart
       # { local:, domain_id: }, plus name:, from_name:, receiving: ("domain" |
       # "forward", asked only when the domain cannot receive yet). Returns the
       # "inbox": "id", "address", "name", "from_name", "view_mode",
-      # "domain_id", "domain", "receiving" ("forward" | "ready" | "pending" |
-      # "off"), "forward_address", "unread", "drafts", "last_received_at",
+      # "domain_id", "domain", "domain_status" (the domain's verification
+      # status, or nil), "receiving" ("forward" | "ready" | "pending" | "off"),
+      # "forward_address", "unread", "drafts", "last_received_at",
       # "created_at".
       def create(params)
         Client.request(:post, "/inboxes", body: params)
@@ -45,6 +46,18 @@ module SendDart
       # DELETE /inboxes/:id
       def delete(inbox_id)
         Client.request(:delete, "/inboxes/#{Client.path_escape(inbox_id)}")
+      end
+
+      # File mail sent to the inbox's address that is not in it yet (mail from
+      # before the inbox existed, anything the live filing missed) into its
+      # conversations. Each call files what fits in a few seconds and returns
+      # { "object" => "inbox_import", "inbox_id", "imported", "more" }; call
+      # again while "more" is true. Safe to repeat: mail already in the inbox
+      # is skipped. Needs a full-access key. POST /inboxes/:id/import
+      #
+      #   loop { break unless SendDart::Inboxes.import(inbox_id)["more"] }
+      def import(inbox_id)
+        Client.request(:post, "/inboxes/#{Client.path_escape(inbox_id)}/import")
       end
 
       # @api private — "/inboxes/:id" + the (already escaped) segments that follow it.
@@ -153,13 +166,17 @@ module SendDart
         # `reply_all: true`, or `to:`. params: { html: | text:, to:, cc:, bcc:,
         # subject:, reply_all:, attachments: }. Needs a full-access key;
         # `idempotency_key` is honoured. Returns { "object" => "email", "id",
-        # "inbox_id", "thread_id" }. POST …/emails/:email_id/reply
+        # "inbox_id", "thread_id", "suppressed" } — "suppressed" lists the
+        # recipients left out because they are on the suppression list (always
+        # present, usually empty). POST …/emails/:email_id/reply
         def reply(inbox_id, thread_id, email_id, params, options = {})
           Client.request(:post, "#{email_path(inbox_id, thread_id, email_id)}/reply", body: params, options: options)
         end
 
         # Forward (`to:` required); the original is quoted and its files
-        # attached. Same answer and idempotency as `reply`.
+        # attached. Same answer and idempotency as `reply`, plus
+        # "skipped_attachments" (the original files that could not be
+        # attached, by name) when there were any.
         # POST …/emails/:email_id/forward
         def forward(inbox_id, thread_id, email_id, params, options = {})
           Client.request(:post, "#{email_path(inbox_id, thread_id, email_id)}/forward", body: params, options: options)
@@ -211,7 +228,9 @@ module SendDart
 
         # Send the draft from the inbox address and file it in its
         # conversation. Needs a full-access key; `idempotency_key` is honoured.
-        # Returns { "object" => "email", "id", "inbox_id", "thread_id" }.
+        # Returns { "object" => "email", "id", "inbox_id", "thread_id",
+        # "suppressed" } (and "skipped_attachments" when some files could not
+        # be attached) — see Threads.reply.
         # POST /inboxes/:id/drafts/:draft_id/send
         def send(inbox_id, draft_id, options = {})
           Client.request(:post, "#{Inboxes.path(inbox_id, :drafts, Client.path_escape(draft_id))}/send", options: options)

@@ -45,11 +45,13 @@ module SendDart
   DEFAULT_BASE_URL = "https://www.senddart.com/api"
 
   # Per-request network timeout, in seconds, applied to both the connect
-  # (open) and read phases. 0 or nil means "no timeout".
+  # (open) and read phases. 0 means "no timeout"; nil means this default.
+  # A few long-running routes read with a longer floor when this is shorter
+  # (see SendDart::Client::TIMEOUT_FLOORS).
   DEFAULT_TIMEOUT = 30
 
-  # How many times a retryable response (HTTP 429/503) is retried before
-  # giving up. 0 disables retries (a single attempt).
+  # How many times a retryable response (a 429 rate limit, or a 503) is
+  # retried before giving up. 0 disables retries (a single attempt).
   DEFAULT_MAX_RETRIES = 2
 
   class << self
@@ -59,10 +61,15 @@ module SendDart
     # Override the API host (defaults to https://www.senddart.com/api).
     attr_writer :base_url
 
-    # Per-request timeout in seconds (default 30). Set 0 (or nil) for none.
+    # Per-request timeout in seconds (default 30). Set 0 for no timeout at
+    # all; nil restores the default. Batch sends, contact imports, AI
+    # automation builds and segment moves use at least 120-300 s whatever
+    # this is set to (unless it is 0) — see SendDart::Client::TIMEOUT_FLOORS.
     attr_writer :timeout
 
-    # Max automatic retries on HTTP 429/503 (default 2, i.e. up to 3 tries).
+    # Max automatic retries (default 2, i.e. up to 3 tries) of a 429
+    # `rate_limit_exceeded` (or a retryable `reputation_limit_exceeded`) and of
+    # a 503. Quota 429s, timeouts and network errors are never retried.
     attr_writer :max_retries
 
     def base_url

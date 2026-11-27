@@ -35,8 +35,11 @@ class Client
      * 1-255 characters measured after the server trims the value (the storage
      * column is VARCHAR(255)); anything outside it is a
      * 400 `invalid_idempotency_key`. The header is honoured by
-     * `POST /emails`, `POST /emails/batch`, and received-email reply/forward — every other endpoint
-     * ignores it, so a retry there creates a second resource.
+     * `POST /emails`, `POST /emails/batch`, received-email reply/forward,
+     * campaign create, campaign follow-up create, campaign test sends and the
+     * inbox sends (thread reply/forward, draft send). Do not rely on it
+     * elsewhere: an endpoint that ignores it (`POST /events/send`, for one)
+     * creates a second resource on a retry.
      *
      * The SDK does not check the length itself: the server is the authority.
      */
@@ -71,10 +74,14 @@ class Client
     /**
      * @param string $apiKey  Your API key, e.g. 'mb_xxxxxxxxx'.
      * @param array  $options 'baseUrl' (string), 'transport' (TransportInterface),
-     *                        'timeout' (int seconds per request, default 30; 0 = no timeout),
-     *                        'maxRetries' (int automatic retries on 429/503, default 2; 0 disables).
+     *                        'timeout' (int seconds per request, default 30; 0 = no timeout;
+     *                        long-running routes use at least 120-300 s — see
+     *                        {@see CurlTransport::TIMEOUT_FLOORS}),
+     *                        'maxRetries' (int automatic retries of a rate-limit 429 or a 503,
+     *                        default 2; 0 disables).
      *                        'timeout'/'maxRetries' apply only to the default curl transport;
-     *                        a supplied 'transport' is used as-is.
+     *                        a supplied 'transport' is used as-is. 'base_url' and
+     *                        'max_retries' are accepted as spellings of the same options.
      */
     public function __construct(string $apiKey, array $options = [])
     {
@@ -84,10 +91,10 @@ class Client
             );
         }
         $this->apiKey = $apiKey;
-        $this->baseUrl = rtrim((string) ($options['baseUrl'] ?? self::DEFAULT_BASE_URL), '/');
+        $this->baseUrl = rtrim((string) (self::opt($options, 'baseUrl') ?? self::DEFAULT_BASE_URL), '/');
         $transport = $options['transport'] ?? new CurlTransport(
             (int) ($options['timeout'] ?? 30),
-            (int) ($options['maxRetries'] ?? 2),
+            (int) (self::opt($options, 'maxRetries') ?? 2),
         );
         if (!$transport instanceof TransportInterface) {
             throw new \InvalidArgumentException('SendDart: "transport" must implement TransportInterface.');
@@ -158,12 +165,20 @@ class Client
      * 'before' is rejected. Not for the non-paginated endpoints
      * (e.g. `campaigns->batches()`, `emails->sources()`).
      *
+     * The cursor is the last row's 'id', or its 'email_id' for rows that have
+     * no id of their own (`polls->list()`). A page that says 'has_more' but
+     * offers nothing to continue from (no rows, or a last row with neither
+     * key) throws a `pagination_error` instead of ending early and passing a
+     * partial list off as the whole one. A cursor that repeats ends the walk,
+     * so a server that ignores 'after' cannot loop forever.
+     *
      * @param callable(array): array $listPage
      * @param array                  $params   First-page params (limit, filters, optional 'after').
      *
      * @return \Generator<int, array> Each list item, in API order.
      *
-     * @throws SendDartException from the page fetch that failed.
+     * @throws SendDartException from the page fetch that failed, or named
+     *                           `pagination_error` (status 0) as described above.
      */
     public function autoPaginate(callable $listPage, array $params = []): \Generator
     {
@@ -176,13 +191,39 @@ class Client
             foreach ($data as $item) {
                 yield $item;
             }
-            $last = $data === [] ? null : $data[array_key_last($data)];
-            $cursor = is_array($last) ? ($last['id'] ?? null) : null;
-            if (empty($page['has_more']) || !is_scalar($cursor) || (string) $cursor === '') {
+            if (empty($page['has_more'])) {
                 return;
             }
-            $params['after'] = (string) $cursor;
+            $cursor = self::pageCursor($data === [] ? null : $data[array_key_last($data)]);
+            if ($cursor === null) {
+                throw new SendDartException(
+                    "SendDart: autoPaginate() got a page that reports 'has_more' but whose last row has no 'id' or "
+                    . "'email_id' to continue from — stopping here would silently drop the remaining rows.",
+                    0,
+                    'pagination_error'
+                );
+            }
+            if (isset($params['after']) && (string) $params['after'] === $cursor) {
+                return;
+            }
+            $params['after'] = $cursor;
         }
+    }
+
+    /** The 'after' cursor a row offers: its 'id', else its 'email_id'; null when it has neither. */
+    private static function pageCursor(mixed $row): ?string
+    {
+        if (!is_array($row)) {
+            return null;
+        }
+        foreach (['id', 'email_id'] as $key) {
+            $value = $row[$key] ?? null;
+            if ((is_string($value) || is_int($value)) && (string) $value !== '') {
+                return (string) $value;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -190,12 +231,17 @@ class Client
      *
      * @param string            $method  HTTP method.
      * @param string            $path    API path beginning with '/', already URL-encoded.
-     * @param array|object|null $body    JSON body (null sends none; [] sends {}).
-     * @param array             $options 'idempotencyKey' (string) — sent verbatim as
-     *                                   Idempotency-Key. Honoured by POST /emails and
-     *                                   POST /emails/batch and received-email reply/forward; 1-255 characters
-     *                                   ({@see self::IDEMPOTENCY_KEY_MAX_LENGTH}),
-     *                                   validated server-side.
+     * @param array|object|null $body    JSON body (null sends none; [] sends {}). A
+     *                                   list body, and the recipient lists ('to',
+     *                                   'cc', 'bcc', 'reply_to') of a body or of
+     *                                   each batch item, are re-indexed so an
+     *                                   array with gaps (array_filter(), unset())
+     *                                   is still sent as a JSON array.
+     * @param array             $options 'idempotencyKey' (string; 'idempotency_key' is
+     *                                   accepted too) — sent verbatim as
+     *                                   Idempotency-Key. Honoured by the endpoints
+     *                                   listed on {@see self::IDEMPOTENCY_KEY_MAX_LENGTH};
+     *                                   1-255 characters, validated server-side.
      *
      * @return array The decoded JSON response.
      *
@@ -210,6 +256,8 @@ class Client
             // expects an object. List bodies (e.g. /emails/batch) are never empty.
             if (is_array($body) && $body === []) {
                 $body = new \stdClass();
+            } elseif (is_array($body)) {
+                $body = self::reindexLists($body);
             }
             $json = json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
             if ($json === false) {
@@ -310,10 +358,98 @@ class Client
     /**
      * Percent-encode a single path segment, so an id like '../api-keys' can't
      * traverse the URL path and forge a request to a different endpoint.
+     *
+     * An empty id, '.' and '..' are refused before any request: none of them
+     * survives as a segment ('/campaigns/' is the collection, '/campaigns/..'
+     * the parent resource), so the call would land on a different endpoint
+     * than the one asked for.
+     *
+     * @throws SendDartException named `validation_error` (status 0: nothing was sent).
      */
     public static function e(string $segment): string
     {
+        if ($segment === '' || $segment === '.' || $segment === '..') {
+            throw new SendDartException(
+                'SendDart: ' . var_export($segment, true)
+                . ' is not a usable id — a URL path segment cannot be empty, "." or "..".',
+                0,
+                'validation_error'
+            );
+        }
+
         return rawurlencode($segment);
+    }
+
+    /**
+     * Read an option the SDK itself consumes, in either spelling: the
+     * documented one ('idempotencyKey', 'audienceId', 'on_conflict') or its
+     * camelCase / snake_case twin ('idempotency_key', 'audience_id',
+     * 'onConflict'). The documented spelling wins when both are set. Accepting
+     * both means a mis-cased 'idempotency_key' can never be dropped silently,
+     * which would turn a retry-safe send into a plain one.
+     *
+     * @internal
+     *
+     * @return mixed The value, or null when neither spelling is set (or set to null).
+     */
+    public static function opt(array $params, string $key): mixed
+    {
+        foreach (self::spellings($key) as $name) {
+            if (isset($params[$name])) {
+                return $params[$name];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Both spellings of an option key, the given one first:
+     * 'audienceId' => ['audienceId', 'audience_id'], 'domain' => ['domain'].
+     *
+     * @internal
+     *
+     * @return string[]
+     */
+    public static function spellings(string $key): array
+    {
+        $camel = lcfirst(str_replace('_', '', ucwords($key, '_')));
+        $snake = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $key));
+
+        return array_values(array_unique([$key, $camel, $snake]));
+    }
+
+    /**
+     * Make the arrays that must be JSON arrays into PHP lists. json_encode()
+     * turns an array whose keys are not 0..n-1 into a JSON OBJECT, so a batch
+     * or a recipient list that went through array_filter() or unset() would
+     * reach the API as {"0": …, "2": …} and be refused.
+     *
+     * A body whose keys are all integers is a list of payloads (POST
+     * /emails/batch): it is re-indexed, and so are the recipient lists of
+     * each item. Otherwise only the body's own recipient lists are.
+     */
+    private static function reindexLists(array $body): array
+    {
+        if (array_filter(array_keys($body), 'is_string') === []) {
+            return array_map(
+                static fn ($item) => is_array($item) ? self::reindexRecipients($item) : $item,
+                array_values($body)
+            );
+        }
+
+        return self::reindexRecipients($body);
+    }
+
+    private static function reindexRecipients(array $payload): array
+    {
+        foreach (['to', 'cc', 'bcc', 'reply_to'] as $key) {
+            if (isset($payload[$key]) && is_array($payload[$key])) {
+                $payload[$key] = array_values($payload[$key]);
+            }
+        }
+
+        return $payload;
     }
 
     /**
@@ -328,7 +464,9 @@ class Client
      */
     private static function idempotencyHeaderValue(array $options): ?string
     {
-        $raw = $options['idempotencyKey'] ?? null;
+        // 'idempotency_key' (the header's own casing, and the other SDKs'
+        // spelling) is read too, so a mis-cased key is never dropped silently.
+        $raw = self::opt($options, 'idempotencyKey');
         if ($raw === null || is_bool($raw) || !is_scalar($raw)) {
             return null;
         }

@@ -2,6 +2,7 @@ package senddart
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -136,8 +137,10 @@ type UpdateAutomationRequest struct {
 	TriggerKey string `json:"trigger_key,omitempty"`
 	// TriggerConfig updates the "senddart:schedule" trigger's schedule
 	// ({at, timezone}). Only valid on automations with that trigger.
-	TriggerConfig *AutomationTriggerConfig    `json:"trigger_config,omitempty"`
-	Connections   []AutomationConnectionInput `json:"connections,omitempty"`
+	TriggerConfig *AutomationTriggerConfig `json:"trigger_config,omitempty"`
+	// Connections replaces the typed edges between step keys. Nil leaves
+	// them as they are; a non-nil empty slice removes every edge.
+	Connections []AutomationConnectionInput `json:"connections,omitempty"`
 	// OnWaiting decides what happens to contacts left waiting while the
 	// automation was off, when Status "enabled" turns it back on:
 	// AutomationOnWaitingResume or AutomationOnWaitingSkip. Without it, and
@@ -145,6 +148,25 @@ type UpdateAutomationRequest struct {
 	// waiting_enrollments (see SendDartError.Waiting / Oldest) and writes
 	// nothing — repeat the call with OnWaiting set.
 	OnWaiting string `json:"on_waiting,omitempty"`
+	// AllowPartial enables a scheduled automation even when its contacts
+	// outnumber the automation runs the plan has left, so only the first of
+	// them are enrolled. Without it that case is a 409
+	// insufficient_automation_runs whose error Body carries "contacts" and
+	// "runs_left", and nothing is written.
+	AllowPartial bool `json:"allow_partial,omitempty"`
+}
+
+// MarshalJSON sends a non-nil empty Connections as [] so it can remove every
+// edge; omitempty alone would drop it and leave the stored edges in place.
+func (r UpdateAutomationRequest) MarshalJSON() ([]byte, error) {
+	type alias UpdateAutomationRequest // strips MarshalJSON, so no recursion
+	if r.Connections == nil || len(r.Connections) > 0 {
+		return json.Marshal(alias(r))
+	}
+	return json.Marshal(struct {
+		alias
+		Connections []AutomationConnectionInput `json:"connections"`
+	}{alias(r), r.Connections})
 }
 
 // Values for UpdateAutomationRequest.OnWaiting.

@@ -23,8 +23,11 @@ function register({ group, leaf, act }) {
     ({ client, opts, args: [id] }) => client.audiences.update(id, { name: opts.name }),
   );
 
-  act(leaf(audiences, 'delete <id>', 'Delete an audience'), ({ client, args: [id] }) =>
-    client.audiences.remove(id),
+  act(
+    leaf(audiences, 'delete <id>', 'Delete an audience and every contact in it', {
+      confirm: ({ args: [id] }) => `This would delete audience ${id} and every contact in it.`,
+    }),
+    ({ client, args: [id] }) => client.audiences.remove(id),
   );
 
   act(

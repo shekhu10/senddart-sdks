@@ -332,6 +332,21 @@ pub struct ImportContactsResponse {
     pub contact_limit: Option<Value>,
     /// CSV import only, and only when `segment_id` was supplied.
     pub segment_added: Option<u64>,
+    /// CSV import only: the first rows skipped (at most 20), each with its
+    /// row number and the reason.
+    #[serde(default)]
+    pub bad_rows: Option<Vec<ContactImportBadRow>>,
+    /// CSV import only: rows that repeated an email from an earlier row.
+    #[serde(default)]
+    pub duplicate_rows: Option<u64>,
+}
+
+/// One CSV row a contact import skipped.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ContactImportBadRow {
+    /// The row's number in the file.
+    pub row: u64,
+    pub reason: String,
 }
 
 /// Presigned direct-to-S3 upload slot for a large contact CSV
@@ -524,11 +539,22 @@ pub struct TopicSubscriptionUpdate {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct UpdateContactTopicsOptions {
     pub topics: Vec<TopicSubscriptionUpdate>,
+    /// Pin a contact addressed by email to this domain's record. Optional:
+    /// each topic belongs to one domain, which already says which contact
+    /// is meant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 impl UpdateContactTopicsOptions {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Pin a contact addressed by email to one domain's record.
+    pub fn with_domain(mut self, domain: impl Into<String>) -> Self {
+        self.domain = Some(domain.into());
+        self
     }
 
     pub fn with_topic(mut self, id: impl Into<String>, subscription: SubscriptionState) -> Self {

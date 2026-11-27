@@ -311,12 +311,22 @@ public final class ContractParityTest {
             Check.isTrue("non-JSON body is empty not null", e.getBody().isEmpty());
         }
 
-        // --- webhooks test delivery: failure is still a 2xx, signalled by `ok` ---
-        t.respond(200, "{\"object\":\"webhook_test\",\"id\":\"7\",\"ok\":false,\"error\":\"lookup_failed\"}");
+        // --- webhooks test delivery: a failure is a 422 webhook_delivery_failed ---
+        t.respond(422, "{\"statusCode\":422,\"name\":\"webhook_delivery_failed\",\"message\":\"The endpoint answered 500. "
+                + "The test event was not delivered.\",\"object\":\"webhook_test\",\"id\":\"7\",\"ok\":false,"
+                + "\"status\":500,\"delivered\":false}");
+        try {
+            mb.webhooks().test("7");
+            Check.isTrue("failed test delivery throws", false);
+        } catch (SendDartException e) {
+            Check.eq("failed test delivery status", 422, e.getStatusCode());
+            Check.eq("failed test delivery name", "webhook_delivery_failed", e.getName());
+            Check.eq("failed test delivery delivered", Boolean.FALSE, e.getBody().get("delivered"));
+        }
+        t.respond(200, "{\"object\":\"webhook_test\",\"id\":\"7\",\"ok\":true,\"status\":200,\"delivered\":true}");
         SendDartResponse probe = mb.webhooks().test("7");
-        Check.eq("failed test delivery is 200", 200, probe.statusCode());
-        Check.eq("failed test delivery ok flag", Boolean.FALSE, probe.getBoolean("ok"));
-        Check.eq("failed test delivery reason", "lookup_failed", probe.getString("error"));
+        Check.eq("delivered test ok flag", Boolean.TRUE, probe.getBoolean("ok"));
+        Check.eq("delivered test endpoint status", Integer.valueOf(200), probe.getInt("status"));
 
         t.respond(200, "{}");
     }

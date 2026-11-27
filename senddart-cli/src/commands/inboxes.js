@@ -1,11 +1,15 @@
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { CliError, collect, append, parseJson, clean, toInt, withPagination, pagination } = require('../helpers');
+const {
+  CliError, collect, append, parseJson, clean, toInt, withPagination, pagination,
+  readAttachments, ATTACHMENT_HELP, ATTACHMENT_URL_HELP,
+} = require('../helpers');
 
 /** Same rule and help text as `emails send --idempotency-key` (1-255 characters, server-validated). */
 const IDEMPOTENCY_KEY_HELP = 'idempotency key for safe retries (1-255 characters)';
+
+/** `inboxes import --all` stops after this many calls even if the API still says `more`. */
+const MAX_IMPORT_CALLS = 1000;
 
 /** Recipient and body flags shared by reply, forward and the draft commands. */
 function withMessageFlags(cmd) {
@@ -19,17 +23,6 @@ function withMessageFlags(cmd) {
 
 function messageBody(opts) {
   return { to: opts.to, cc: opts.cc, bcc: opts.bcc, subject: opts.subject, html: opts.html, text: opts.text };
-}
-
-/** Files to attach: `{ filename, content (base64) }` read from each --attachment path. */
-function readAttachments(paths) {
-  if (!paths) return undefined;
-  return paths.map((p) => {
-    let buf;
-    try { buf = fs.readFileSync(p); }
-    catch (err) { throw new CliError(`Cannot read --attachment ${p}: ${err.message}`); }
-    return { filename: path.basename(p), content: buf.toString('base64') };
-  });
 }
 
 /** Thread list / search query flags. */
@@ -95,8 +88,32 @@ function register({ group, leaf, act }) {
       client.inboxes.update(id, clean({ name: opts.name, from_name: opts.fromName, view_mode: opts.viewMode })),
   );
 
+  // Each call files what fits in a few seconds and says `more` when mail is
+  // left. --all keeps calling until it is not (each call is safe to repeat:
+  // mail already in the inbox is skipped), with a cap so a server that never
+  // stops saying `more` cannot hold the shell forever.
   act(
-    leaf(inboxes, 'delete <inboxId>', 'Delete an inbox with its threads, labels and drafts (the mail stays under Emails)'),
+    leaf(inboxes, 'import <inboxId>', "File mail sent to the inbox's address that is not in it yet (run again while more is true, or pass --all)")
+      .option('--all', 'keep importing until nothing is left; prints the total imported'),
+    async ({ client, opts, args: [id] }) => {
+      let result = await client.inboxes.import(id);
+      if (!opts.all) return result;
+      let imported = 0;
+      for (let calls = 1; ; calls += 1) {
+        if (result.error) return result;
+        imported += Number(result.data && result.data.imported) || 0;
+        if (!result.data || !result.data.more || calls >= MAX_IMPORT_CALLS) {
+          return { data: { ...result.data, imported } };
+        }
+        result = await client.inboxes.import(id);
+      }
+    },
+  );
+
+  act(
+    leaf(inboxes, 'delete <inboxId>', 'Delete an inbox with its threads, labels and drafts (the mail stays under Emails)', {
+      confirm: ({ args: [id] }) => `This would delete inbox ${id} with its threads, labels and drafts (the mail stays under Emails).`,
+    }),
     ({ client, args: [id] }) => client.inboxes.remove(id),
   );
 
@@ -200,10 +217,11 @@ function register({ group, leaf, act }) {
     withMessageFlags(leaf(threads, 'reply <inboxId> <threadId> <emailId>', 'Reply from the inbox address (to the sender unless --to is given)'))
       .option('--to <address>', 'recipients (repeatable or comma-separated)', collect)
       .option('--reply-all', 'reply to everyone on the message')
-      .option('--attachment <path>', 'file to attach (repeatable)', append)
+      .option('--attachment <path>', ATTACHMENT_HELP.withUrl, append)
+      .option('--attachment-url <url>', ATTACHMENT_URL_HELP, append)
       .option('--idempotency-key <key>', IDEMPOTENCY_KEY_HELP),
     ({ client, opts, args: [id, threadId, emailId] }) => {
-      const body = clean({ ...messageBody(opts), reply_all: opts.replyAll, attachments: readAttachments(opts.attachment) });
+      const body = clean({ ...messageBody(opts), reply_all: opts.replyAll, attachments: readAttachments(opts) });
       return client.inboxes.threads.reply(id, threadId, emailId, body,
         opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : undefined);
     },
@@ -212,10 +230,11 @@ function register({ group, leaf, act }) {
   act(
     withMessageFlags(leaf(threads, 'forward <inboxId> <threadId> <emailId>', 'Forward a message (its received files are attached)'))
       .requiredOption('--to <address>', 'recipients (repeatable or comma-separated)', collect)
-      .option('--attachment <path>', 'extra file to attach (repeatable)', append)
+      .option('--attachment <path>', ATTACHMENT_HELP.withUrl, append)
+      .option('--attachment-url <url>', ATTACHMENT_URL_HELP, append)
       .option('--idempotency-key <key>', IDEMPOTENCY_KEY_HELP),
     ({ client, opts, args: [id, threadId, emailId] }) =>
-      client.inboxes.threads.forward(id, threadId, emailId, clean({ ...messageBody(opts), attachments: readAttachments(opts.attachment) }),
+      client.inboxes.threads.forward(id, threadId, emailId, clean({ ...messageBody(opts), attachments: readAttachments(opts) }),
         opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : undefined),
   );
 
@@ -227,10 +246,11 @@ function register({ group, leaf, act }) {
       .option('--to <address>', 'recipients (repeatable or comma-separated)', collect)
       .option('--mode <mode>', 'compose (default) | reply | reply_all | forward')
       .option('--email-id <id>', 'the thread email being answered (not for compose)')
-      .option('--attachment <path>', 'file to attach (repeatable; up to 3 MB in total)', append),
+      // Draft attachments take inline content only (the API refuses `path`).
+      .option('--attachment <path>', ATTACHMENT_HELP.inlineOnly, append),
     ({ client, opts, args: [id] }) =>
       client.inboxes.drafts.create(id, clean({
-        mode: opts.mode, email_id: opts.emailId, ...messageBody(opts), attachments: readAttachments(opts.attachment),
+        mode: opts.mode, email_id: opts.emailId, ...messageBody(opts), attachments: readAttachments(opts, 'inlineOnly'),
       })),
   );
 

@@ -171,6 +171,9 @@ func (s *SegmentsService) List(params *ListSegmentsRequest) (*ListResponse[Segme
 
 // ListWithContext lists a domain's segments. GET /segments?domain=...
 func (s *SegmentsService) ListWithContext(ctx context.Context, params *ListSegmentsRequest) (*ListResponse[Segment], error) {
+	if params == nil {
+		params = &ListSegmentsRequest{}
+	}
 	q := url.Values{}
 	q.Set("domain", params.Domain)
 	if params.Limit > 0 {

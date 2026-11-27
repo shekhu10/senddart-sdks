@@ -152,6 +152,22 @@ class NewEndpointsTest < Minitest::Test
     assert_request :get, "/templates?limit=10&folder_id=root"
   end
 
+  # search (name, alias or subject) and status (draft | published) combine
+  # with folder_id; unset filters are not sent.
+  def test_templates_search_and_status_filters
+    SendDart::Templates.list({ search: "welcome mail", status: "published", folder_id: "f_1", limit: 5 })
+    assert_request :get, "/templates?limit=5&folder_id=f_1&search=welcome+mail&status=published"
+
+    SendDart::Templates.list({ "search" => "promo" })
+    assert_request :get, "/templates?search=promo"
+
+    SendDart::Templates.list({ status: "draft", folderId: "root" })
+    assert_request :get, "/templates?folder_id=root&status=draft"
+
+    SendDart::Templates.list({ search: nil, status: nil })
+    assert_request :get, "/templates"
+  end
+
   def test_import_and_preview_mapping
     mapping = { "E-mail" => "email", "Notes" => "ignore" }
     SendDart::Contacts.preview_import({ audience_id: "aud_1", storage_key: "k", mapping: mapping })

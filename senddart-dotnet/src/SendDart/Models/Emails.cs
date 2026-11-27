@@ -290,6 +290,33 @@ public class EmailCreated
 {
     [JsonPropertyName("id")]
     public string Id { get; set; } = null!;
+
+    /// <summary>
+    /// Set only by a received-email forward
+    /// (<see cref="ISendDart.ReceivedEmailForwardAsync"/>): the original
+    /// message's files that could not be attached, by name. Null when every file
+    /// was attached, and on every other send.
+    /// </summary>
+    [JsonPropertyName("skipped_attachments")]
+    public List<string>? SkippedAttachments { get; set; }
+}
+
+/// <summary>
+/// One email a batch left out because it could not be mailed at all
+/// (<see cref="BatchSendResponse.Errors"/>, <see cref="SendDartException.Errors"/>).
+/// </summary>
+public class BatchItemError
+{
+    /// <summary>The email's position (0-based) in the request.</summary>
+    [JsonPropertyName("index")]
+    public int Index { get; set; }
+
+    /// <summary>Machine-readable error name, e.g. <c>validation_error</c>.</summary>
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = null!;
+
+    [JsonPropertyName("message")]
+    public string Message { get; set; } = null!;
 }
 
 /// <summary>
@@ -335,6 +362,14 @@ public class BatchSendResponse
     /// </summary>
     [JsonPropertyName("queued_count")]
     public int? QueuedCount { get; set; }
+
+    /// <summary>
+    /// The emails an inline batch left out because they could not be mailed at
+    /// all, by position — the batch still answers 200 and <see cref="Data"/>
+    /// holds the ones sent, in request order. Null when none were left out.
+    /// </summary>
+    [JsonPropertyName("errors")]
+    public List<BatchItemError>? Errors { get; set; }
 }
 
 /// <summary>One entry of a sent email's event timeline.</summary>

@@ -37,7 +37,7 @@ import (
 
 const (
 	// Version is the SDK version, sent in the User-Agent header.
-	Version = "1.1.1"
+	Version = "1.2.0"
 	// DefaultBaseURL is the production SendDart API host.
 	DefaultBaseURL = "https://www.senddart.com/api"
 
@@ -49,9 +49,48 @@ const (
 	// retried, i.e. up to DefaultMaxRetries+1 total attempts.
 	DefaultMaxRetries = 2
 
-	// maxBackoff caps how long the client will wait between retries.
+	// maxBackoff caps how long the client will wait between retries. A
+	// Retry-After longer than this is not waited out: the error is returned.
 	maxBackoff = 30 * time.Second
 )
+
+// timeoutFloors are the routes that legitimately run longer than
+// DefaultTimeout, with the least time a request to each is given. Such a
+// request uses max(Client.Timeout, floor): a shorter timeout would abandon a
+// request the server is still working on, leaving the caller unable to tell
+// whether it took effect. A Client.Timeout of 0 (no timeout) stays unbounded.
+var timeoutFloors = []struct {
+	path  *regexp.Regexp
+	floor time.Duration
+}{
+	// POST /emails/batch
+	{regexp.MustCompile(`/emails/batch$`), 120 * time.Second},
+	// POST /contacts/batch, POST /audiences/:id/contacts/batch
+	{regexp.MustCompile(`/contacts/batch$`), 120 * time.Second},
+	// POST /audiences/:id/contacts/import and .../import/preview
+	{regexp.MustCompile(`/audiences/[^/]+/contacts/import(?:/preview)?$`), 300 * time.Second},
+	// POST /audiences/:id/contacts/import-sheet
+	{regexp.MustCompile(`/audiences/[^/]+/contacts/import-sheet$`), 120 * time.Second},
+	// POST /automations/:id/ai
+	{regexp.MustCompile(`/automations/[^/]+/ai$`), 120 * time.Second},
+	// POST /segments/:id/move
+	{regexp.MustCompile(`/segments/[^/]+/move$`), 300 * time.Second},
+}
+
+// timeoutFloor returns the minimum timeout of a long-running route, or 0 for
+// every other request. Only POSTs have one; path is the URL path without its
+// query string.
+func timeoutFloor(method, path string) time.Duration {
+	if method != http.MethodPost {
+		return 0
+	}
+	for _, f := range timeoutFloors {
+		if f.path.MatchString(path) {
+			return f.floor
+		}
+	}
+	return 0
+}
 
 // Limit kinds reported by PlanLimitDetail.Kind. Treat the field as an open
 // string — new kinds may appear without an SDK release.
@@ -197,6 +236,13 @@ type SendDartError struct {
 	// SentCount is how many emails went out before a mid-batch failure. It
 	// falls back to len(Sent) when the server omits the count.
 	SentCount int `json:"sent_count,omitempty"`
+	// FailedIndex is the request position of the email that stopped a batch
+	// part way through; nil on every other error.
+	FailedIndex *int `json:"failed_index,omitempty"`
+	// Errors lists, by request position, the batch emails left out because
+	// they could not be mailed (on a partial batch failure, and on the 422
+	// when none could be sent). Empty on every other error.
+	Errors []BatchItemError `json:"errors,omitempty"`
 
 	// Waiting is how many contacts were left waiting while an automation was
 	// off; set on 409 waiting_enrollments, else nil. Repeat the
@@ -228,6 +274,14 @@ func (e *SendDartError) RateLimit() RateLimit {
 		return RateLimit{}
 	}
 	return parseRateLimit(e.Header)
+}
+
+// BatchItemError is one email of a batch that was left out: its position in
+// the request, and why.
+type BatchItemError struct {
+	Index   int    `json:"index"`
+	Name    string `json:"name"`
+	Message string `json:"message"`
 }
 
 // ObjectRef is the slim acknowledgement { object, id } returned by several
@@ -312,10 +366,12 @@ type RequestOptions struct {
 	// anything else with a 400 invalid_idempotency_key.
 	//
 	// Only POST /emails, POST /emails/batch, received-email reply/forward, campaign test
-	// sends and inbox sends honour the header — i.e. Emails.SendWithOptions,
-	// Batch.SendEmailsWithOptions, ReceivingService's ReplyWithOptions /
-	// ForwardWithOptions, Campaigns.TestWithOptions, and Inboxes.Threads'
-	// ReplyWithOptions / ForwardWithOptions and Inboxes.Drafts.SendWithOptions.
+	// sends, inbox sends, campaign create and campaign follow-up create honour
+	// the header — i.e. Emails.SendWithOptions, Batch.SendEmailsWithOptions,
+	// ReceivingService's ReplyWithOptions / ForwardWithOptions,
+	// Campaigns.TestWithOptions, Inboxes.Threads' ReplyWithOptions /
+	// ForwardWithOptions, Inboxes.Drafts.SendWithOptions,
+	// Campaigns.CreateWithOptions and Campaigns.CreateFollowupWithOptions.
 	// Other endpoints ignore it, so a retry there creates a second resource.
 	IdempotencyKey string
 }
@@ -392,9 +448,22 @@ func (n *Null[T]) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// invalidSegment stands in for an id that must never reach the URL path. It
+// cannot come out of url.PathEscape (a NUL is always percent-encoded), so
+// newRequest recognises it and fails before anything is sent.
+const invalidSegment = "\x00"
+
 // esc percent-encodes a path segment so ids like "a/../b" can't traverse the
-// URL path.
-func esc(s string) string { return url.PathEscape(s) }
+// URL path. An empty id, "." and ".." are refused: percent-encoding leaves
+// the dots as they are, so ".." would address the parent resource and an
+// empty id the collection. The request then fails with a validation_error
+// (StatusCode 0) before any HTTP call.
+func esc(s string) string {
+	if s == "" || s == "." || s == ".." {
+		return invalidSegment
+	}
+	return url.PathEscape(s)
+}
 
 // Client is the SendDart API client. Construct it with NewClient; the
 // exported BaseURL, HTTPClient, and UserAgent fields may be overridden before
@@ -406,7 +475,11 @@ type Client struct {
 	BaseURL string
 	// HTTPClient is the underlying *http.Client. NewClient gives the client its
 	// own instance (not http.DefaultClient) so tuning it never affects other
-	// callers.
+	// callers. Replace it to supply your own Transport (proxy, TLS, tracing).
+	// Redirects are never followed unless your client sets its own
+	// CheckRedirect: the API does not redirect, and following one would
+	// replay the request, body and all, somewhere else. To change the timeout
+	// set Timeout below, not HTTPClient.Timeout.
 	HTTPClient *http.Client
 	// UserAgent is sent with every request. The API rejects a request whose
 	// User-Agent is missing or blank with 403 validation_error, before
@@ -416,14 +489,26 @@ type Client struct {
 
 	// Timeout bounds every HTTP request (JSON and raw/binary paths alike),
 	// applied per attempt via a request context. Default DefaultTimeout (30s).
-	// A value of 0 drops that per-attempt deadline — note that NewClient also
-	// sets HTTPClient.Timeout to DefaultTimeout, so clear that too (or supply
-	// your own HTTPClient) to run genuinely unbounded requests.
+	// This is the setting to change: raise or lower it and every call follows.
+	// A value of 0 drops the deadline altogether.
+	//
+	// The long-running routes use max(Timeout, floor), so a short Timeout
+	// never abandons a batch send or an import the server is still working
+	// on. The floors: 120s for POST /emails/batch, the contacts batch routes,
+	// the sheet import and POST /automations/:id/ai; 300s for the contacts
+	// import, its preview and POST /segments/:id/move.
+	//
+	// HTTPClient.Timeout is a separate, second limit. NewClient leaves it
+	// unset; if you supply an http.Client that sets one, the shorter of the
+	// two applies (and it too is raised to the floor on the long routes).
 	Timeout time.Duration
 	// MaxRetries is how many times a 429 or 503 response is retried before the
 	// error is returned. Default DefaultMaxRetries (2); 0 disables retries.
 	// Only 429/503 are retried — never other 5xx, network errors, or timeouts,
-	// so a non-idempotent write is never silently duplicated.
+	// so a non-idempotent write is never silently duplicated. A 429 is retried
+	// only for a transient throttle (rate_limit_exceeded, or
+	// reputation_limit_exceeded marked retryable), never for a quota that
+	// waiting cannot clear, and never when Retry-After asks for more than 30s.
 	MaxRetries int
 
 	Emails            *EmailsService
@@ -459,7 +544,7 @@ func NewClient(apiKey string) *Client {
 	c := &Client{
 		apiKey:     apiKey,
 		BaseURL:    DefaultBaseURL,
-		HTTPClient: &http.Client{Timeout: DefaultTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		HTTPClient: &http.Client{CheckRedirect: refuseRedirects},
 		UserAgent:  defaultUserAgent,
 		Timeout:    DefaultTimeout,
 		MaxRetries: DefaultMaxRetries,
@@ -491,6 +576,12 @@ func NewClient(apiKey string) *Client {
 // it so the do-request chokepoint can re-create the body reader on each retry
 // (a request body is consumed once per send).
 func (c *Client) newRequest(ctx context.Context, method, path string, body any, opts *RequestOptions) (*http.Request, []byte, error) {
+	if strings.Contains(path, invalidSegment) {
+		return nil, nil, &SendDartError{
+			Name:    "validation_error",
+			Message: `an id in the request path is empty, "." or ".." — nothing was sent`,
+		}
+	}
 	var bodyBytes []byte
 	var reader io.Reader
 	if body != nil {
@@ -523,11 +614,32 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any, 
 	return req, bodyBytes, nil
 }
 
-func (c *Client) httpClient() *http.Client {
-	if c.HTTPClient != nil {
-		return c.HTTPClient
+// refuseRedirects is the CheckRedirect policy of every request: hand the 3xx
+// back as the response instead of following it.
+func refuseRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// httpClient returns the http.Client for one attempt. It is the configured
+// client, or a shallow copy of it (same Transport and Jar) when that client
+// has no redirect policy of its own, or sets a Timeout below the floor of a
+// long-running route. The configured client is never modified.
+func (c *Client) httpClient(floor time.Duration) *http.Client {
+	hc := c.HTTPClient
+	if hc == nil {
+		hc = http.DefaultClient
 	}
-	return http.DefaultClient
+	noPolicy := hc.CheckRedirect == nil
+	tooShort := hc.Timeout > 0 && hc.Timeout < floor
+	if !noPolicy && !tooShort {
+		return hc
+	}
+	cp := *hc
+	if noPolicy {
+		cp.CheckRedirect = refuseRedirects
+	}
+	if tooShort {
+		cp.Timeout = floor
+	}
+	return &cp
 }
 
 func parseAPIError(status int, body []byte) *SendDartError {
@@ -587,6 +699,20 @@ func parseAPIError(status int, body []byte) *SendDartError {
 		apiErr.SentCount = len(apiErr.Sent)
 	}
 	_ = json.Unmarshal(fields["id"], &apiErr.Id)
+	// Batch extras. Each is kept only when it decodes whole, so another
+	// route's differently shaped "errors" never yields half-filled rows.
+	if raw, ok := fields["failed_index"]; ok {
+		var index *int
+		if json.Unmarshal(raw, &index) == nil {
+			apiErr.FailedIndex = index
+		}
+	}
+	if raw, ok := fields["errors"]; ok {
+		var items []BatchItemError
+		if json.Unmarshal(raw, &items) == nil {
+			apiErr.Errors = items
+		}
+	}
 	_ = json.Unmarshal(fields["reserved"], &apiErr.Reserved)
 	_ = json.Unmarshal(fields["unsent_count"], &apiErr.UnsentCount)
 	// waiting_enrollments extras; a JSON null leaves the pointer nil.
@@ -638,7 +764,20 @@ func retryAllowed(req *http.Request, status int, body []byte) bool {
 	if apiErr.Id != "" || count > 0 || len(sent) > 0 || len(reserved) > 0 || apiErr.Name == "batch_incomplete" {
 		return false
 	}
-	if status != 503 || req.Method == http.MethodGet || req.Method == http.MethodHead {
+	if status == http.StatusTooManyRequests {
+		// Only a throttle that waiting clears. The quota 429s
+		// (daily_quota_exceeded, monthly_quota_exceeded, contact_limit_reached,
+		// automation_quota_exceeded, ai_credits_exceeded, max_active_keys) and
+		// any 429 this version cannot name are returned at once.
+		switch apiErr.Name {
+		case "rate_limit_exceeded":
+			return true
+		case "reputation_limit_exceeded":
+			return apiErr.Reputation != nil && apiErr.Reputation.Retryable
+		}
+		return false
+	}
+	if req.Method == http.MethodGet || req.Method == http.MethodHead {
 		return true
 	}
 	switch apiErr.Name {
@@ -661,30 +800,36 @@ func capDelay(d time.Duration) time.Duration {
 
 // backoffDelay computes how long to wait before the next retry. It honors the
 // Retry-After header — delta-seconds (integer or decimal) or an HTTP-date —
-// capping at maxBackoff and treating negatives as 0. When Retry-After is absent
-// or unparseable it falls back to exponential backoff min(30s, 0.5s*2^attempt),
-// where attempt is 0 for the first retry.
-func backoffDelay(retryAfter string, attempt int) time.Duration {
+// treating negatives as 0. A Retry-After longer than maxBackoff is not waited
+// out and not shortened: ok is false and the caller returns the response as
+// it is, so the error carries the real wait (SendDartError.RateLimit). When
+// Retry-After is absent or unparseable it falls back to exponential backoff
+// min(30s, 0.5s*2^attempt), where attempt is 0 for the first retry.
+func backoffDelay(retryAfter string, attempt int) (delay time.Duration, ok bool) {
 	if h := strings.TrimSpace(retryAfter); h != "" {
 		if secs, err := strconv.ParseFloat(h, 64); err == nil {
 			if !math.IsNaN(secs) && !math.IsInf(secs, 0) {
-				if secs >= maxBackoff.Seconds() {
-					return maxBackoff
+				if secs > maxBackoff.Seconds() {
+					return 0, false
 				}
 				if secs <= 0 {
-					return 0
+					return 0, true
 				}
-				return time.Duration(secs * float64(time.Second))
+				return time.Duration(secs * float64(time.Second)), true
 			}
 		}
 		if t, err := http.ParseTime(h); err == nil {
-			return capDelay(time.Until(t))
+			until := time.Until(t)
+			if until > maxBackoff {
+				return 0, false
+			}
+			return capDelay(until), true
 		}
 	}
 	if attempt >= 6 {
-		return maxBackoff
+		return maxBackoff, true
 	}
-	return capDelay(time.Duration(float64(500*time.Millisecond) * math.Pow(2, float64(attempt))))
+	return capDelay(time.Duration(float64(500*time.Millisecond) * math.Pow(2, float64(attempt)))), true
 }
 
 // doRequest is the single HTTP chokepoint shared by the JSON (do) and raw
@@ -712,7 +857,14 @@ func (c *Client) doRequest(req *http.Request, reqBody []byte) (int, http.Header,
 			recordResponse(req.Context(), status, header)
 			return status, header, body, nil
 		}
-		timer := time.NewTimer(backoffDelay(header.Get("Retry-After"), attempt))
+		delay, ok := backoffDelay(header.Get("Retry-After"), attempt)
+		if !ok {
+			// The server asked for a longer wait than this client sits
+			// through: hand the response back, Retry-After included.
+			recordResponse(req.Context(), status, header)
+			return status, header, body, nil
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-req.Context().Done():
 			timer.Stop()
@@ -731,15 +883,20 @@ func apiError(status int, header http.Header, body []byte) *SendDartError {
 
 // attempt performs a single HTTP round-trip with the per-request timeout applied
 // as a context deadline, fully reading (and closing) the response body before it
-// returns so the deadline covers the body read too.
+// returns so the deadline covers the body read too. A long-running route gets
+// max(Timeout, its floor).
 func (c *Client) attempt(req *http.Request) (int, http.Header, []byte, error) {
 	ctx := req.Context()
-	if c.Timeout > 0 {
+	floor := timeoutFloor(req.Method, req.URL.EscapedPath())
+	if timeout := c.Timeout; timeout > 0 {
+		if timeout < floor {
+			timeout = floor
+		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	resp, err := c.httpClient().Do(req.WithContext(ctx))
+	resp, err := c.httpClient(floor).Do(req.WithContext(ctx))
 	if err != nil {
 		return 0, nil, nil, err
 	}

@@ -125,8 +125,10 @@ class Inboxes:
         "domain_id"}``, plus ``name``, ``from_name`` and ``receiving``.
         Returns the ``inbox`` (``id``, ``address``, ``name``, ``from_name``,
         ``view_mode``, ``domain_id``, ``domain``, ``receiving`` ('forward' |
-        'ready' | 'pending' | 'off'), ``forward_address``, ``unread``,
-        ``drafts``, ``last_received_at``, ``created_at``). POST /inboxes"""
+        'ready' | 'pending' | 'off'), ``domain_status`` (the domain's status,
+        e.g. 'verified' or 'revoked', or None when the workspace no longer has
+        it), ``forward_address``, ``unread``, ``drafts``,
+        ``last_received_at``, ``created_at``). POST /inboxes"""
         return http_client.request("POST", "/inboxes", params)
 
     @classmethod
@@ -144,6 +146,17 @@ class Inboxes:
     def update(cls, inbox_id, params):
         """Update ``name``, ``from_name`` or ``view_mode``. PATCH /inboxes/:id"""
         return http_client.request("PATCH", f"/inboxes/{_e(inbox_id)}", params)
+
+    @classmethod
+    def import_mail(cls, inbox_id):
+        """File mail sent to the inbox's address that is not in it yet —
+        mail from before the inbox existed, and anything live filing missed —
+        into its conversations. Each call files what fits in a few seconds and
+        returns ``{"object": "inbox_import", "inbox_id", "imported", "more"}``;
+        call again while ``more`` is True. Safe to repeat (mail already in the
+        inbox is skipped). Needs a full-access key. (``import`` is a Python
+        keyword, hence the name.) POST /inboxes/:id/import"""
+        return http_client.request("POST", f"/inboxes/{_e(inbox_id)}/import")
 
     @classmethod
     def remove(cls, inbox_id):
@@ -281,7 +294,9 @@ class Inboxes:
             """Reply from the inbox address (to the sender, everyone with
             ``reply_all``, or ``to``). Needs a full-access key.
             ``options={"idempotency_key": ...}`` is honoured. Returns
-            ``{"object": "email", "id", "inbox_id", "thread_id"}``.
+            ``{"object": "email", "id", "inbox_id", "thread_id", "suppressed"}``
+            — ``suppressed`` lists recipients left out because they are on the
+            suppression list (``[]`` when none).
             POST /inboxes/:id/threads/:thread_id/emails/:email_id/reply"""
             return http_client.request(
                 "POST",
@@ -293,7 +308,9 @@ class Inboxes:
         @classmethod
         def forward(cls, inbox_id, thread_id, email_id, params, options=None):
             """Forward a message (``to`` required); the original is quoted and
-            its files attached. Same answer and idempotency as :meth:`reply`.
+            its files attached. Same answer and idempotency as :meth:`reply`,
+            plus ``skipped_attachments`` naming any original file that could
+            not be attached (only when there are some).
             POST /inboxes/:id/threads/:thread_id/emails/:email_id/forward"""
             return http_client.request(
                 "POST",
@@ -346,7 +363,9 @@ class Inboxes:
             """Send the draft from the inbox address and file it in its
             conversation. Needs a full-access key; ``options={"idempotency_key":
             ...}`` is honoured. Returns ``{"object": "email", "id", "inbox_id",
-            "thread_id"}``. POST /inboxes/:id/drafts/:draft_id/send"""
+            "thread_id", "suppressed"}``, plus ``skipped_attachments`` when a
+            forward draft's original files could not all be attached.
+            POST /inboxes/:id/drafts/:draft_id/send"""
             return http_client.request(
                 "POST", f"/inboxes/{_e(inbox_id)}/drafts/{_e(draft_id)}/send", None, options
             )

@@ -65,7 +65,7 @@ func TestCanceledBackoffReturnsPromptly(t *testing.T) {
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "0.5")
 		w.WriteHeader(429)
-		w.Write([]byte(`{}`))
+		w.Write([]byte(`{"name":"rate_limit_exceeded"}`))
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()

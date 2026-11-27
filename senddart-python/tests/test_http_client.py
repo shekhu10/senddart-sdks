@@ -174,7 +174,8 @@ class TestHttpClient(unittest.TestCase):
             if calls["n"] == 1:
                 raise urllib.error.HTTPError(
                     "https://www.senddart.com/api/emails", 429, "Too Many",
-                    {"Retry-After": "0"}, io.BytesIO(b""),
+                    {"Retry-After": "0"},
+                    io.BytesIO(b'{"statusCode": 429, "name": "rate_limit_exceeded", "message": "slow down"}'),
                 )
             return FakeResponse(b'{"id": "em_ok"}')
 
@@ -260,8 +261,7 @@ class TestHttpClient(unittest.TestCase):
         self.assertEqual(e.status_code, 402)
         self.assertEqual(e.limit["kind"], "domains")
         self.assertEqual(e.retry_after, 12.0)
-        self.assertEqual(http_client._retry_after_seconds("3600"), 30.0)  # sleep is capped
-        self.assertEqual(http_client._parse_retry_after("3600"), 3600.0)  # report is not
+        self.assertEqual(http_client._parse_retry_after("3600"), 3600.0)  # the report is not capped
         self.assertEqual(e.body["message"], "Domain limit reached.")
         self.assertEqual(e.sent, [])
         self.assertEqual(e.sent_count, 0)
@@ -404,7 +404,7 @@ class TestHttpClient(unittest.TestCase):
             self.assertEqual(e.name, "rate_limit_exceeded", value)
             self.assertEqual(e.status_code, 429, value)
             self.assertIsNone(e.retry_after, value)
-            self.assertIsNone(http_client._retry_after_seconds(value), value)
+            self.assertIsNone(http_client._parse_retry_after(value), value)
 
     def test_non_finite_retry_after_is_ignored(self):
         """float('nan') / float('inf') parse fine and then reach time.sleep(),
@@ -413,7 +413,7 @@ class TestHttpClient(unittest.TestCase):
             e = self._error_with_retry_after(value)
             self.assertEqual(e.name, "rate_limit_exceeded", value)
             self.assertIsNone(e.retry_after, value)
-            self.assertIsNone(http_client._retry_after_seconds(value), value)
+            self.assertIsNone(http_client._parse_retry_after(value), value)
 
     def test_http_date_retry_after_is_honoured(self):
         """The other RFC 9110 form still works — a date in the past is 0, not

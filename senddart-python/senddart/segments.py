@@ -102,6 +102,7 @@ class Segments:
         source changed meanwhile. Returns ``{"source_id", "destination_id",
         "source_name", "destination_name", "count", "preview", "moved"}``.
         Incompatible rules or bad input are a 422 ``validation_error``; a busy
-        segment is a 503 ``application_error`` (retry the move).
+        segment is a 503 ``application_error`` (retry the move). Waits at least
+        300s (the route's own budget), whatever ``senddart.timeout`` says.
         POST /segments/:id/move"""
         return http_client.request("POST", f"/segments/{_e(segment_id)}/move", params)

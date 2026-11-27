@@ -13,14 +13,14 @@ Official Java SDK for the [SendDart](https://www.senddart.com) email API — sen
 <dependency>
   <groupId>com.senddart</groupId>
   <artifactId>senddart</artifactId>
-  <version>1.1.1</version>
+  <version>1.2.0</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation 'com.senddart:senddart:1.1.1'
+implementation 'com.senddart:senddart:1.2.0'
 ```
 
 The jar is plain JVM bytecode compiled for **Java 11**, so it is consumable
@@ -93,6 +93,9 @@ try {
     // Any partial batch failure carries `sent` and `sent_count`, key or not —
     // the key only changes the status (a keyless partial is downgraded to 422
     // so nothing auto-retries it); reputation errors carry `reputation`.
+    // getFailedIndex() is the email that stopped it; getErrors() lists the
+    // emails left out because they could not be mailed ({ index, name, message }).
+    // A batch that succeeds with some left out answers 200 with `errors` in its body.
 }
 ```
 
@@ -164,9 +167,30 @@ SendEmailRequest request = SendEmailRequest.builder()
 ```java
 // Override the API host:
 SendDart senddart = new SendDart("mb_xxxxxxxxx", "https://www.senddart.com/api");
+// Per-request timeout and retry budget (defaults: 30s, 2 retries; null timeout = none):
+SendDart senddart = new SendDart("mb_xxxxxxxxx", "https://www.senddart.com/api", Duration.ofSeconds(60), 2);
 // Inject a custom transport (e.g. for tests):
 SendDart senddart = new SendDart("mb_xxxxxxxxx", "https://www.senddart.com/api", myTransport);
 ```
+
+**Timeouts.** A few routes legitimately run longer than 30 s, so the default
+transport gives a request to one of them **max(timeout, floor)** however low
+the timeout is set — giving up early would leave you unable to tell whether the
+work took effect:
+
+| Route | Method | Floor |
+|-------|--------|-------|
+| `POST /emails/batch` | `batch().sendEmails`, `emails().batch` | 120 s |
+| `POST /contacts/batch`, `POST /audiences/:id/contacts/batch` | `contacts().batch` | 120 s |
+| `POST /audiences/:id/contacts/import`, `.../import/preview` | `contacts().importCsv`, `contacts().previewImport` | 300 s |
+| `POST /audiences/:id/contacts/import-sheet` | `audiences().importSheet` | 120 s |
+| `POST /automations/:id/ai` | `automations().createWithAi` | 120 s |
+| `POST /segments/:id/move` | `segments().move` | 300 s |
+
+A `null` (no) timeout stays unbounded on every route, and a timeout above a
+floor is kept. A custom `HttpTransport` receives each request as it is — the
+timeout, the floors (`DefaultHttpTransport.timeoutFor(method, url, timeout)`
+gives a route's floor) and retries are its own to apply.
 
 ## Resources
 
@@ -237,14 +261,14 @@ senddart.emails().receiving().reply(id,
 // Up to 40 go out inline (200). 41-100 are ACCEPTED AND QUEUED (202):
 // `queued`/`queued_count` are set and the ids are real, but nothing has been
 // transmitted yet — check res.statusCode() == 202 before treating a batch as
-// sent, and poll emails().get(id) for the outcome. Note the 30s default
-// timeout (DefaultHttpTransport.DEFAULT_TIMEOUT): an inline batch near the 40
-// boundary can take ~100s server-side, so raise it — and pass an
-// Idempotency-Key — for batches that large.
+// sent, and poll emails().get(id) for the outcome. An inline batch near the 40
+// boundary can take ~100s server-side; the default transport waits at least
+// 120s on this route (see Options), and an Idempotency-Key makes a retry safe.
 senddart.batch().sendEmails(List.of(batchRequest1, batchRequest2));
 
 // Domains (incl. claiming a domain verified elsewhere)
-senddart.domains().create(CreateDomainRequest.builder().name("example.com").build());
+senddart.domains().create(CreateDomainRequest.builder().name("example.com")
+        .customTracking(true).build()); // optional: tracking from the domain's own host
 senddart.domains().verify(id);
 senddart.domains().claim(ClaimDomainRequest.builder().name("example.com").build());
 senddart.domains().verifyClaim(id);
@@ -270,37 +294,37 @@ is two records with separate consent. `domain` is required on the flat
 `/contacts` API (pass `audienceId` instead to use the nested audience API):
 
 ```java
-senddart.comntacts().create(CreateContactRequest.builder()
+senddart.contacts().create(CreateContactRequest.builder()
         .domain("example.com")
         .email("ada@lovelace.dev")
         .firstName("Ada")
         .property("plan", "pro")
         .build());
 
-senddart.comntacts().list("example.com");
-senddart.comntacts().get(contactId);                          // by id (exact)
-senddart.comntacts().get("ada@lovelace.dev", "example.com");  // by email + domain
-senddart.comntacts().update(UpdateContactRequest.builder()
+senddart.contacts().list("example.com");
+senddart.contacts().get(contactId);                          // by id (exact)
+senddart.contacts().get("ada@lovelace.dev", "example.com");  // by email + domain
+senddart.contacts().update(UpdateContactRequest.builder()
         .id(contactId).unsubscribed(true).build());
-senddart.comntacts().remove(contactId);
+senddart.contacts().remove(contactId);
 
 // Bulk import (array or CSV) + segment membership + topics
-senddart.comntacts().batch(BatchContactsRequest.builder()
+senddart.contacts().batch(BatchContactsRequest.builder()
         .audienceId(audienceId)
         .contact(ContactInput.builder().email("a@b.com").build())
         .onConflict("skip")
         .build());
 // Domain-first: import straight into a domain's pool, no audience id needed.
-senddart.comntacts().batch(BatchContactsRequest.builder()
+senddart.contacts().batch(BatchContactsRequest.builder()
         .domain("yourdomain.com")
         .contact(ContactInput.builder().email("a@b.com").build())
         .build());
-senddart.comntacts().importCsv(ImportContactsRequest.builder()
+senddart.contacts().importCsv(ImportContactsRequest.builder()
         .audienceId(audienceId).csv("email,company\na@b.com,Acme").build());
 
 // Inline CSV is capped at 5 MB / 10,000 rows. For bigger files, mint a
 // presigned URL, PUT the file to it yourself, then import by storage key:
-SendDartResponse upload = senddart.comntacts()
+SendDartResponse upload = senddart.contacts()
         .createImportUpload(audienceId, "contacts.csv", fileSizeBytes);
 // ... PUT the bytes to upload.getString("upload_url") — do not log that URL ...
 // Optional dry run — counts, columns, warnings and a 20-row sample; nothing is written.
@@ -310,19 +334,24 @@ preview.getInt("new_contacts");
 preview.getList("header_row");          // plus header_is_data and the `mapping` used
 // Optional: say what each CSV header is (email / first_name / last_name /
 // unsubscribed / ignore / a property key) — previewImport(id, key, mapping) too.
-senddart.comntacts().importCsv(ImportContactsRequest.builder()
+senddart.contacts().importCsv(ImportContactsRequest.builder()
         .audienceId(audienceId)
         .storageKey(upload.getString("storage_key"))
         .mapping("E-mail", "email").mapping("Notes", "ignore")
         .build());
 
-senddart.comntacts().addToSegment(contactId, segmentId);
-senddart.comntacts().listSegments(contactId);
-senddart.comntacts().updateTopics(contactId, UpdateContactTopicsRequest.builder()
+senddart.contacts().addToSegment(contactId, segmentId);
+senddart.contacts().listSegments(contactId);
+senddart.contacts().updateTopics(contactId, UpdateContactTopicsRequest.builder()
         .optIn(topicId).build());
+// A contact addressed by email that exists on several domains: say which one.
+senddart.contacts().addToSegment("jane@example.com", segmentId, "example.com");
+// (also removeFromSegment / listSegments / getTopics with a trailing domain,
+// and UpdateContactTopicsRequest.builder().domain(...)). A CSV import's answer
+// names the first skipped rows (`bad_rows`: row, reason) and counts `duplicate_rows`.
 
 // Contact properties (custom merge-tag fields)
-senddart.comntactProperties().create(CreateContactPropertyRequest.builder()
+senddart.contactProperties().create(CreateContactPropertyRequest.builder()
         .key("plan").type("string").build());
 ```
 
@@ -341,6 +370,12 @@ senddart.campaigns().create(CreateCampaignRequest.builder()
         .build());
 senddart.campaigns().send(id);                        // now
 senddart.campaigns().send(id, "2026-08-05T11:00:00Z"); // scheduled (max 30 days out)
+// A manual batch: only the next 500 recipients not attempted yet. The answer has
+// id, batch_id, selected_count, status, scheduled_at and recipients. Repeat for
+// the next batch once it finished — after a timeout, read batches(id) first: a
+// repeated call sends the NEXT batch.
+SendDartResponse sent = senddart.campaigns().sendBatch(id, 500);
+sent.getString("batch_id"); sent.getInt("selected_count");
 senddart.campaigns().stats(id);
 senddart.campaigns().engagement(id); // who opened / clicked / replied
 senddart.campaigns().ab(id);         // A/B winner evaluation
@@ -377,6 +412,10 @@ senddart.campaigns().updateFollowup(id, fu.getString("id"), CampaignFollowupRequ
         .resendPreviouslySent(true)   // PATCH takes the FULL body again
         .build());
 senddart.campaigns().removeFollowup(id, fu.getString("id")); // cancels -> { canceled: true }
+// Those three address follow-ups made with createFollowup only (`mode` manual /
+// auto). Inline ones set on CreateCampaignRequest.followup(...) are listed in the
+// campaign's `followups` with `mode: "legacy"` and answer 404 there — change them
+// by sending the whole list again with campaigns().update(...).
 
 senddart.segments().create(CreateSegmentRequest.builder()
         .domain("example.com")
@@ -415,6 +454,8 @@ senddart.templates().publish(id);
 // One folder, or ListTemplatesParams.FOLDER_ROOT for templates in none.
 // Rows carry `folder_id`; get(id) also carries `created_by`.
 senddart.templates().list(ListTemplatesParams.builder().folderId(folderId).build());
+senddart.templates().list(ListTemplatesParams.builder().search("receipt")        // name, alias or subject
+        .status(ListTemplatesParams.STATUS_PUBLISHED).build());                  // or STATUS_DRAFT
 ```
 
 ### Automations & events
@@ -449,6 +490,9 @@ try {
                 .onWaiting(UpdateAutomationRequest.ON_WAITING_RESUME) // or ON_WAITING_SKIP_WAITING
                 .build());
     }
+    // A scheduled automation with more contacts than the runs your plan has left
+    // is a 409 insufficient_automation_runs (e.get("contacts"), e.get("runs_left")):
+    // upgrade, or repeat with .allowPartial(true) to enrol only the first of them.
 }
 
 senddart.automations().duplicate(id); // full copy, starts disabled
@@ -463,6 +507,8 @@ senddart.events().send(SendEventRequest.builder()
         .email("delivered@test.senddart.com")
         .payload("plan", "pro")
         .build());
+// The plan's run limit no longer refuses the event (no 429): it is recorded,
+// and `run_limit_reached` says it kept the contact out of an automation.
 
 // Inspect execution
 senddart.automations().runs(automationId, ListParams.builder().limit(25).build());
@@ -494,10 +540,12 @@ String secret = hook.getString("signing_secret"); // shown ONCE — store it
 
 senddart.webhooks().rotate(id); // new secret, also shown once
 
-// A failed test delivery is still HTTP 200 — check `ok`, not the status.
-SendDartResponse probe = senddart.webhooks().test(id);
-if (!Boolean.TRUE.equals(probe.getBoolean("ok"))) {
-    System.err.println("endpoint unreachable: " + probe.getString("error"));
+// A failed test delivery throws: 422 webhook_delivery_failed, the result in the body.
+try {
+    senddart.webhooks().test(id);
+} catch (SendDartException e) {
+    if (!"webhook_delivery_failed".equals(e.getName())) throw e;
+    System.err.println("endpoint did not take it: " + e.getMessage());
 }
 ```
 
@@ -520,9 +568,9 @@ What an endpoint was sent, and replays:
 ```java
 senddart.webhooks().listEvents(webhookId, ListWebhookEventsParams.builder()
         .status(ListWebhookEventsParams.STATUS_FAILED).type("email.bounced").build());
-senddart.webhooks().getEvent(webhookId, "msg_…");          // incl. `payload`
+senddart.webhooks().getEvent(webhookId, "msg_…");          // `payload`: the posted { type, created_at, data }
 senddart.webhooks().listEventAttempts(webhookId, "msg_…"); // every attempt
-senddart.webhooks().replayEvent(webhookId, "msg_…");       // one attempt, now
+senddart.webhooks().replayEvent(webhookId, "msg_…");       // one attempt, now; not taken ⇒ 422 webhook_delivery_failed
 ```
 
 Verify deliveries locally (no HTTP call) — pass the EXACT raw request body and
@@ -588,7 +636,9 @@ senddart.inboxes().threads().forward(inboxId, threadId, emailId,
 // Drafts
 SendDartResponse draft = senddart.inboxes().drafts().create(inboxId, CreateInboxDraftRequest.builder()
         .mode(CreateInboxDraftRequest.MODE_REPLY).emailId(emailId).text("Draft").build());
-senddart.inboxes().drafts().send(inboxId, draft.getString("id"));
+senddart.inboxes().drafts().send(inboxId, draft.getString("id")); // + suppressed, skipped_attachments
+// Bring in mail sent to the address before the inbox existed; repeat while `more`.
+while (Boolean.TRUE.equals(senddart.inboxes().importMail(inboxId).getBoolean("more"))) { }
 
 // Agent settings (settings only — nothing acts on them by itself)
 senddart.inboxes().agent().update(inboxId, UpdateInboxAgentRequest.builder()
@@ -641,7 +691,11 @@ page rather than an error.
 
 `Pages.iterate(...)` walks every page for you. Give it the call for one page
 given the `after` cursor (`null` for the first); it fetches lazily, one request
-per page, and stops when `has_more` is false:
+per page, and stops when `has_more` is false. Rows without an `id` are keyed by
+`email_id` (poll rows), so `polls().list(...)` pages too. If a page says
+`has_more` but has no row to continue from, the loop throws a
+`SendDartException` named `pagination_error` (status 0) instead of ending as if
+the list were complete:
 
 ```java
 for (Map<String, Object> campaign : Pages.iterate(after ->
@@ -671,8 +725,15 @@ list no longer risks a 429.
 Over the cap you get a 429 `rate_limit_exceeded`. Those responses carry
 `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` and a
 `Retry-After`, which the default transport already honours: it retries 429 and
-503 up to twice, waiting out `Retry-After` (capped at 30s) or falling back to
-exponential backoff. Once those retries are spent the headers are on the
+503 up to twice, waiting out `Retry-After` or falling back to exponential
+backoff. When `Retry-After` asks for more than 30s it does not sleep through it
+or cut it short: the error comes straight back with the full wait in
+`e.getRateLimit()`. Only a throttle is retried — `rate_limit_exceeded`, and
+`reputation_limit_exceeded` whose `reputation.retryable` is true. The quota
+errors (`daily_quota_exceeded`, `monthly_quota_exceeded`,
+`contact_limit_reached`, `automation_quota_exceeded`, `ai_credits_exceeded`,
+`max_active_keys`) stay refused until the plan, the period or the account
+changes, so they are thrown at once. Once those retries are spent the headers are on the
 exception (`e.getRateLimit()`), and on success on `res.rateLimit()` — see
 [Response headers](#response-headers). Tune or disable retries per client:
 
@@ -686,14 +747,17 @@ allows 20 requests/60s per account.
 
 ### Idempotency
 
-`POST /emails`, `POST /emails/batch`, received-email reply/forward and the
-inbox sends (`inboxes().threads().reply/forward`, `inboxes().drafts().send`)
-read `Idempotency-Key`. Pass one to make a retry replay the first response instead
-of sending twice:
+`POST /emails`, `POST /emails/batch`, received-email reply/forward, the
+inbox sends (`inboxes().threads().reply/forward`, `inboxes().drafts().send`),
+campaign test sends, and campaign create and follow-up create read
+`Idempotency-Key`. Pass one to make a retry replay the first response instead
+of sending (or creating) twice:
 
 ```java
 senddart.emails().send(request, "order-123");
 senddart.batch().sendEmails(requests, "digest-2026-08-08");
+senddart.campaigns().create(campaignRequest, "launch-2026-08");    // incl. send(true)
+senddart.campaigns().createFollowup(id, followupRequest, "fu-1");
 ```
 
 - The key must be **1–255 characters**, measured after the server trims it —
@@ -745,13 +809,20 @@ SendDartResponse health = senddart.domains().trackingHealth(domainId);
 
 Automatic retries consider only 429/503. They stop on an original email `id`,
 positive `sent_count`, nonempty `sent` or `reserved`, or `batch_incomplete`.
-An ordinary rate limit can retry; a generic 503 can retry a read or a send with
-the same supported key. Other writes retry only documented pre-processing
-rejections (`service_unavailable`, `sending_service_unavailable`,
-`sending_configuration_unavailable`, `contacts_busy`, `contacts_timeout`).
-No network/body-read failure, 409, 422, or other 5xx is retried automatically.
-The default transport refuses redirects; a custom transport/client must enforce
-its own policy.
+An ordinary rate limit (`rate_limit_exceeded`, or a retryable
+`reputation_limit_exceeded`) can retry; a quota 429 never does. A generic 503
+can retry a read or a send with the same supported key. Other writes retry only
+documented pre-processing rejections (`service_unavailable`,
+`sending_service_unavailable`, `sending_configuration_unavailable`,
+`contacts_busy`, `contacts_timeout`). No network/body-read failure, 409, 422,
+or other 5xx is retried automatically, and nothing is retried when
+`Retry-After` exceeds 30 s. The default transport refuses redirects; a custom
+transport/client must enforce its own policy.
+
+An id used in a URL path is percent-encoded, and an id that is empty, `.` or
+`..` is refused before anything is sent — the call throws a
+`SendDartException` named `validation_error` with status 0. Those three would
+otherwise address the collection or the parent resource instead of one item.
 
 On a failed or unconfirmed send, inspect `id` with the email retrieval method
 before creating another send. A 422 with an ID can identify an uncertain

@@ -122,6 +122,12 @@ type InboxSendResult struct {
 	Id       string `json:"id"`
 	InboxId  string `json:"inbox_id"`
 	ThreadId string `json:"thread_id"`
+	// Suppressed lists the recipients left out because they are on the
+	// suppression list; empty when none were.
+	Suppressed []string `json:"suppressed"`
+	// SkippedAttachments names the original files a forward could not
+	// attach; empty when every file went.
+	SkippedAttachments []string `json:"skipped_attachments,omitempty"`
 }
 
 // ListInboxThreadsRequest filters GET /inboxes/:id/threads. Threads page

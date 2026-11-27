@@ -8,7 +8,7 @@ import type {
   InboxLabel, CreateInboxLabelOptions, UpdateInboxLabelOptions, InboxLabelDeleted,
   InboxThread, ListInboxThreadsParams, SearchInboxThreadsParams, UpdateInboxThreadOptions,
   AddInboxThreadLabelsOptions, SetInboxThreadLabelsOptions, InboxThreadDeleted,
-  InboxEmail, ReplyInboxThreadEmailOptions, ForwardInboxThreadEmailOptions, InboxSendResult,
+  InboxEmail, ReplyInboxThreadEmailOptions, ForwardInboxThreadEmailOptions, InboxSendResult, InboxImportResult,
   InboxDraft, CreateInboxDraftOptions, UpdateInboxDraftOptions, InboxDraftDeleted,
   InboxAgent, UpdateInboxAgentOptions,
 } from './inbox_types';
@@ -92,14 +92,18 @@ class InboxThreads {
   }
   /**
    * Reply from the inbox address, threaded and quoting the original. Honours an
-   * `idempotencyKey`. POST /inboxes/:id/threads/:threadId/emails/:emailId/reply
+   * `idempotencyKey`. The answer's `suppressed` lists recipients left out
+   * because they are on the suppression list.
+   * POST /inboxes/:id/threads/:threadId/emails/:emailId/reply
    */
   reply(inboxId: string, threadId: string, emailId: string, payload: ReplyInboxThreadEmailOptions, options?: RequestOptions): Promise<Result<InboxSendResult>> {
     return this.http.request('POST', p`/inboxes/${inboxId}/threads/${threadId}/emails/${emailId}/reply`, payload, options);
   }
   /**
    * Forward a message (`to` required); its received files are attached. Honours
-   * an `idempotencyKey`. POST /inboxes/:id/threads/:threadId/emails/:emailId/forward
+   * an `idempotencyKey`. The answer's `suppressed` lists recipients left out
+   * (suppression list) and `skipped_attachments` any original file that could
+   * not be attached. POST /inboxes/:id/threads/:threadId/emails/:emailId/forward
    */
   forward(inboxId: string, threadId: string, emailId: string, payload: ForwardInboxThreadEmailOptions, options?: RequestOptions): Promise<Result<InboxSendResult>> {
     return this.http.request('POST', p`/inboxes/${inboxId}/threads/${threadId}/emails/${emailId}/forward`, payload, options);
@@ -131,7 +135,9 @@ class InboxDrafts {
   }
   /**
    * Send the draft from the inbox address and remove it. Honours an
-   * `idempotencyKey`. POST /inboxes/:id/drafts/:draftId/send
+   * `idempotencyKey`. The answer's `suppressed` lists recipients left out
+   * (suppression list), and `skipped_attachments` any original file of a
+   * forward draft that could not be attached. POST /inboxes/:id/drafts/:draftId/send
    */
   send(inboxId: string, draftId: string, options?: RequestOptions): Promise<Result<InboxSendResult>> {
     return this.http.request('POST', p`/inboxes/${inboxId}/drafts/${draftId}/send`, undefined, options);
@@ -181,6 +187,16 @@ export class Inboxes {
   /** Change `name`, `from_name` or `view_mode`. PATCH /inboxes/:id */
   update(inboxId: string, payload: UpdateInboxOptions): Promise<Result<Inbox>> {
     return this.http.request('PATCH', p`/inboxes/${inboxId}`, payload);
+  }
+  /**
+   * File mail sent to the inbox's address that is not in it yet — mail from
+   * before the inbox existed, and anything live filing missed — into its
+   * conversations. Each call files what fits in a few seconds: call again while
+   * `more` is `true`. Safe to repeat (mail already in the inbox is skipped).
+   * Needs a full-access key. POST /inboxes/:id/import
+   */
+  import(inboxId: string): Promise<Result<InboxImportResult>> {
+    return this.http.request('POST', p`/inboxes/${inboxId}/import`);
   }
   /** Delete the inbox with its threads, labels and drafts (the mail stays under Emails). DELETE /inboxes/:id */
   remove(inboxId: string): Promise<Result<InboxDeleted>> {

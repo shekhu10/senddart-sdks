@@ -344,3 +344,107 @@ func TestDnsSetupGoneError(t *testing.T) {
 		t.Errorf("err = %v, want 410 dns_setup_disabled", err)
 	}
 }
+
+// Poll rows have no id: they are keyed, and paged, by email_id.
+func TestForEachPagesPollsByEmailId(t *testing.T) {
+	var cursors []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		after := r.URL.Query().Get("after")
+		cursors = append(cursors, after)
+		if after == "" {
+			w.Write([]byte(`{"object":"list","has_more":true,"data":[{"object":"poll","email_id":"em_1"},{"object":"poll","email_id":"em_2"}]}`))
+			return
+		}
+		w.Write([]byte(`{"object":"list","has_more":false,"data":[{"object":"poll","email_id":"em_3"}]}`))
+	})
+	var seen []string
+	err := ForEach(context.Background(), nil, client.Polls.ListWithContext, func(p Poll) error {
+		seen = append(seen, p.EmailId)
+		return nil
+	})
+	if err != nil || strings.Join(seen, ",") != "em_1,em_2,em_3" || strings.Join(cursors, ",") != ",em_2" {
+		t.Errorf("err=%v seen=%v cursors=%q, want every poll paged by email_id", err, seen, cursors)
+	}
+}
+
+// has_more with nothing to continue from is an error, not a quiet end: the
+// caller would otherwise take a truncated walk for the whole list.
+func TestForEachErrorsWhenMoreRowsHaveNoCursor(t *testing.T) {
+	for name, page := range map[string]string{
+		"blank id":       `{"object":"list","has_more":true,"data":[{"id":"dom_1"},{"id":""}]}`,
+		"empty page":     `{"object":"list","has_more":true,"data":[]}`,
+		"id key missing": `{"object":"list","has_more":true,"data":[{"name":"example.com"}]}`,
+	} {
+		var calls atomic.Int32
+		client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Write([]byte(page))
+		})
+		err := ForEach(context.Background(), nil, client.Domains.ListWithContext, func(d Domain) error { return nil })
+		var apiErr *SendDartError
+		if !errors.As(err, &apiErr) || apiErr.Name != "pagination_error" || apiErr.StatusCode != 0 {
+			t.Errorf("%s: err = %v, want a pagination_error", name, err)
+		}
+		if calls.Load() != 1 {
+			t.Errorf("%s: %d requests, want 1", name, calls.Load())
+		}
+	}
+}
+
+// A batch that sent some emails and left out the ones it could not mail
+// answers 200 with Errors; a batch stopped part way through carries
+// FailedIndex and Errors on the error; one where nothing could be mailed is
+// a 422 with Errors.
+func TestBatchItemErrorsOnResultAndError(t *testing.T) {
+	answers := []struct {
+		status int
+		body   string
+	}{
+		{200, `{"data":[{"id":"em_1"},{"id":"em_3"}],"errors":[{"index":1,"name":"validation_error","message":"Recipient is suppressed."}]}`},
+		{429, `{"statusCode":429,"name":"daily_quota_exceeded","message":"Daily send limit reached.","sent":[{"id":"em_1"}],"sent_count":1,"failed_index":2,"errors":[{"index":1,"name":"validation_error","message":"Recipient is suppressed."}]}`},
+		{422, `{"statusCode":422,"name":"validation_error","message":"None of the emails in this batch could be sent.","errors":[{"index":0,"name":"validation_error","message":"a"},{"index":1,"name":"validation_error","message":"b"}]}`},
+		{422, `{"statusCode":422,"name":"validation_error","message":"bad","errors":["not","items"]}`},
+	}
+	calls := 0
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		a := answers[calls]
+		calls++
+		w.WriteHeader(a.status)
+		w.Write([]byte(a.body))
+	})
+	client.MaxRetries = 0
+	items := []*BatchEmailRequest{{From: "a@b.com", To: []string{"c@d.com"}, Subject: "x"}}
+
+	res, err := client.Batch.SendEmails(items)
+	if err != nil || len(res.Data) != 2 || len(res.Errors) != 1 || res.Errors[0].Index != 1 || res.Errors[0].Name != "validation_error" {
+		t.Fatalf("partial 200 = %+v, %v", res, err)
+	}
+
+	_, err = client.Batch.SendEmails(items)
+	var apiErr *SendDartError
+	if !errors.As(err, &apiErr) || apiErr.FailedIndex == nil || *apiErr.FailedIndex != 2 || len(apiErr.Errors) != 1 || apiErr.SentCount != 1 {
+		t.Fatalf("stopped batch error = %+v", err)
+	}
+
+	_, err = client.Batch.SendEmails(items)
+	if !errors.As(err, &apiErr) || apiErr.FailedIndex != nil || len(apiErr.Errors) != 2 || apiErr.Errors[1].Message != "b" {
+		t.Fatalf("nothing-sent error = %+v", err)
+	}
+
+	// An "errors" of another shape is left out rather than half decoded.
+	_, err = client.Batch.SendEmails(items)
+	if !errors.As(err, &apiErr) || apiErr.Errors != nil {
+		t.Fatalf("other-shaped errors = %+v", apiErr.Errors)
+	}
+}
+
+// A received-email forward names the original files it could not attach.
+func TestReceivedForwardSkippedAttachments(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"object":"email","id":"em_9","skipped_attachments":["scan.pdf"]}`))
+	})
+	res, err := client.Emails.Receiving.Forward("rcv_1", &ForwardReceivedEmailRequest{From: "a@b.com", To: []string{"c@d.com"}})
+	if err != nil || res.Id != "em_9" || len(res.SkippedAttachments) != 1 || res.SkippedAttachments[0] != "scan.pdf" {
+		t.Fatalf("Forward = %+v, %v", res, err)
+	}
+}

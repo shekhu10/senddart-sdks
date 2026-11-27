@@ -124,3 +124,56 @@ check_same('agent.get: decoded', 50, $res['tone']['length']);
 $mb->inboxes->agent->update('7', ['instructions' => 'Be brief.', 'tone' => ['register' => 20]]);
 check_same('agent.update: method', 'PATCH', $t->last()['method']);
 check_same('agent.update: body', ['instructions' => 'Be brief.', 'tone' => ['register' => 20]], $t->lastJson());
+
+// ---- inboxes->import(): call again while 'more' ----
+[$mb, $t] = make_client();
+$t->queue(200, ['object' => 'inbox_import', 'inbox_id' => '7', 'imported' => 40, 'more' => true]);
+$t->queue(200, ['object' => 'inbox_import', 'inbox_id' => '7', 'imported' => 3, 'more' => false]);
+$total = 0;
+do {
+    $page = $mb->inboxes->import('7');
+    $total += $page['imported'];
+} while ($page['more']);
+check_same('inboxes.import: method', 'POST', $t->last()['method']);
+check_same('inboxes.import: path', '/inboxes/7/import', $t->lastPath());
+check_same('inboxes.import: no body', null, $t->last()['body']);
+check_same('inboxes.import: walked until more=false', [43, 2], [$total, count($t->requests)]);
+
+// ---- sends carry 'suppressed' (always) and 'skipped_attachments' (when files were skipped) ----
+$t->queue(200, ['object' => 'email', 'id' => 'em_9', 'inbox_id' => '7', 'thread_id' => 't_1',
+    'suppressed' => ['gone@example.com'], 'skipped_attachments' => ['big.pdf']]);
+$sent = $mb->inboxes->threads->forward('7', 't_1', 'e_1', ['to' => 'a@example.com']);
+check_same('threads.forward: suppressed', ['gone@example.com'], $sent['suppressed']);
+check_same('threads.forward: skipped_attachments', ['big.pdf'], $sent['skipped_attachments']);
+$t->queue(200, ['object' => 'email', 'id' => 'em_9', 'inbox_id' => '7', 'thread_id' => 't_1', 'suppressed' => []]);
+$sent = $mb->inboxes->drafts->send('7', 'd_1');
+check_same('drafts.send: suppressed empty, no skipped_attachments', [[], false], [$sent['suppressed'], isset($sent['skipped_attachments'])]);
+$t->queue(200, ['object' => 'email', 'id' => 'em_2', 'skipped_attachments' => ['a.zip']]);
+check_same('receiving.forward: skipped_attachments', ['a.zip'], $mb->emails->receiving->forward('rcv_1', ['to' => 'a@example.com'])['skipped_attachments']);
+$t->queue(200, ['object' => 'inbox', 'id' => '7', 'domain_status' => null]);
+$inbox = $mb->inboxes->get('7');
+check_same('inboxes.get: domain_status present (null)', [true, null], [array_key_exists('domain_status', $inbox), $inbox['domain_status']]);
+
+// ---- POST /emails/batch: per-item errors and failed_index ----
+$t->queue(200, ['data' => [['id' => 'em_1']], 'errors' => [['index' => 1, 'name' => 'validation_error', 'message' => 'bad address']]]);
+$res = $mb->batch->send([['to' => 'a@x.com'], ['to' => 'bad']]);
+check_same('batch: 200 with errors kept', [['index' => 1, 'name' => 'validation_error', 'message' => 'bad address']], $res['errors']);
+$t->queue(429, ['statusCode' => 429, 'name' => 'daily_quota_exceeded', 'message' => 'x', 'sent' => [['id' => 'em_1']],
+    'sent_count' => 1, 'failed_index' => 2, 'errors' => [['index' => 1, 'name' => 'validation_error', 'message' => 'bad address']]]);
+$caught = null;
+try {
+    $mb->batch->send([[], [], []], ['idempotencyKey' => 'b-1']);
+} catch (\SendDart\Exceptions\SendDartException $e) {
+    $caught = $e;
+}
+check_same('batch partial: failed_index', 2, $caught?->getFailedIndex());
+check_same('batch partial: sent_count', 1, $caught?->getSentCount());
+check_same('batch partial: errors', [['index' => 1, 'name' => 'validation_error', 'message' => 'bad address']], $caught?->getErrors());
+$t->queue(404, ['statusCode' => 404, 'name' => 'not_found', 'message' => 'x']);
+$caught = null;
+try {
+    $mb->emails->get('em_1');
+} catch (\SendDart\Exceptions\SendDartException $e) {
+    $caught = $e;
+}
+check_same('ordinary error: no errors / failed_index', [null, null], [$caught?->getErrors(), $caught?->getFailedIndex()]);

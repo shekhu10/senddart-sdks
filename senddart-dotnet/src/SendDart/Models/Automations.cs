@@ -249,6 +249,16 @@ public class AutomationUpdateOptions
     /// </summary>
     [JsonPropertyName("on_waiting")]
     public string? OnWaiting { get; set; }
+
+    /// <summary>
+    /// Enable a scheduled (<c>senddart:schedule</c>) automation even though its
+    /// contact pool is larger than the automation runs the plan has left —
+    /// contacts past the limit are skipped when it fires. Needed after a 409
+    /// <c>insufficient_automation_runs</c> (its <c>contacts</c> / <c>runs_left</c>
+    /// are in <see cref="SendDartException.Extra"/>); null sends nothing.
+    /// </summary>
+    [JsonPropertyName("allow_partial")]
+    public bool? AllowPartial { get; set; }
 }
 
 /// <summary>

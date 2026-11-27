@@ -11,7 +11,7 @@ specific audience via the nested API.
 from typing import Dict, List, TypedDict, Union
 
 from . import http_client
-from .http_client import build_query, paginate, path_escape as _e
+from .http_client import build_query, path_escape as _e, pick_query
 
 
 class CreateParams(TypedDict, total=False):
@@ -142,6 +142,8 @@ class Contacts:
         Rows without a valid ``email`` are counted as ``skipped`` rather than
         failing the request, and ``properties`` are NOT checked against the
         contact-property registry here (unlike the single-contact writes).
+        Waits at least 120s (the route's own budget), whatever
+        ``senddart.timeout`` says.
         POST /contacts/batch, or POST /audiences/:id/contacts/batch"""
         qs = build_query({"on_conflict": params.get("on_conflict")})
         audience_id = params.get("audience_id")
@@ -169,7 +171,15 @@ class Contacts:
         Pass ``csv`` for inline text (max 5 MB and 10,000 rows), or a
         ``storage_key`` from :meth:`create_import_upload` for anything larger.
         ``mapping`` maps CSV headers to fields (``email``, ``first_name``,
-        ``last_name``, ``unsubscribed``, ``ignore`` or a property key)."""
+        ``last_name``, ``unsubscribed``, ``ignore`` or a property key).
+
+        The answer counts ``imported`` / ``updated`` / ``skipped`` and adds
+        ``bad_rows`` (the first skipped rows, at most 20, as ``{"row",
+        "reason"}`` — the header is row 1) and ``duplicate_rows`` (rows whose
+        email already appeared earlier in the file).
+
+        Waits at least 300s (the route's own budget), whatever
+        ``senddart.timeout`` says."""
         qs = build_query(
             {
                 "on_conflict": params.get("on_conflict"),
@@ -212,7 +222,8 @@ class Contacts:
         "property_keys", "source_rows", "valid_rows",
         "unique_contacts", "duplicate_rows", "invalid_rows",
         "existing_contacts", "new_contacts", "sample" (up to 20 contacts),
-        "warnings"}``. POST /audiences/:id/contacts/import/preview"""
+        "warnings"}``. Waits at least 300s (the route's own budget), whatever
+        ``senddart.timeout`` says. POST /audiences/:id/contacts/import/preview"""
         body = {"storage_key": params["storage_key"]}
         if params.get("mapping") is not None:
             body["mapping"] = params["mapping"]
@@ -250,17 +261,23 @@ class Contacts:
         return http_client.request("DELETE", f"/contacts/{cid}{qs}")
 
     @classmethod
-    def add_to_segment(cls, contact_id, segment_id):
-        """Add a contact to a segment. POST /contacts/:id/segments/:segment_id"""
+    def add_to_segment(cls, contact_id, segment_id, domain=None):
+        """Add a contact to a segment. When ``contact_id`` is an EMAIL, pass
+        ``domain`` to say which domain's contact is meant.
+        POST /contacts/:id/segments/:segment_id"""
+        qs = build_query({"domain": domain})
         return http_client.request(
-            "POST", f"/contacts/{_e(contact_id)}/segments/{_e(segment_id)}"
+            "POST", f"/contacts/{_e(contact_id)}/segments/{_e(segment_id)}{qs}"
         )
 
     @classmethod
-    def remove_from_segment(cls, contact_id, segment_id):
-        """Remove a contact from a segment. DELETE /contacts/:id/segments/:segment_id"""
+    def remove_from_segment(cls, contact_id, segment_id, domain=None):
+        """Remove a contact from a segment. When ``contact_id`` is an EMAIL,
+        pass ``domain`` to say which domain's contact is meant.
+        DELETE /contacts/:id/segments/:segment_id"""
+        qs = build_query({"domain": domain})
         return http_client.request(
-            "DELETE", f"/contacts/{_e(contact_id)}/segments/{_e(segment_id)}"
+            "DELETE", f"/contacts/{_e(contact_id)}/segments/{_e(segment_id)}{qs}"
         )
 
     @classmethod
@@ -269,21 +286,25 @@ class Contacts:
         ``created_at`` only, not full segment objects). Called with no
         pagination params this returns up to 1,000 segments in one response,
         with ``has_more`` set when that cap bites — pass ``limit`` for normal
-        1-100 paging. GET /contacts/:id/segments"""
-        return http_client.request(
-            "GET", f"/contacts/{_e(contact_id)}/segments{paginate(params)}"
-        )
+        1-100 paging. When ``contact_id`` is an EMAIL, pass ``domain`` in
+        ``params`` to say which domain's contact is meant.
+        GET /contacts/:id/segments"""
+        qs = pick_query(params, ("limit", "after", "before", "domain"))
+        return http_client.request("GET", f"/contacts/{_e(contact_id)}/segments{qs}")
 
     @classmethod
     def get_topics(cls, contact_id, params=None):
         """Get a contact's topic subscriptions. Called with no pagination
         params this returns up to 1,000 topics in one response, with
-        ``has_more`` set when that cap bites. GET /contacts/:id/topics"""
-        return http_client.request(
-            "GET", f"/contacts/{_e(contact_id)}/topics{paginate(params)}"
-        )
+        ``has_more`` set when that cap bites. When ``contact_id`` is an EMAIL,
+        pass ``domain`` in ``params`` to say which domain's contact is meant.
+        GET /contacts/:id/topics"""
+        qs = pick_query(params, ("limit", "after", "before", "domain"))
+        return http_client.request("GET", f"/contacts/{_e(contact_id)}/topics{qs}")
 
     @classmethod
     def update_topics(cls, contact_id, params):
-        """Update a contact's topic subscriptions. PATCH /contacts/:id/topics"""
+        """Update a contact's topic subscriptions — ``{"topics": [...],
+        "domain"?}``; ``domain`` says which domain's contact is meant when
+        ``contact_id`` is an EMAIL. PATCH /contacts/:id/topics"""
         return http_client.request("PATCH", f"/contacts/{_e(contact_id)}/topics", params)

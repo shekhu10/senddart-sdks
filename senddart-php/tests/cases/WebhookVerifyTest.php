@@ -117,3 +117,18 @@ $result = WebhookSignature::verify($payload, [
     'svix-signature' => ['v1,' . $goodSig],
 ], $secret);
 check_same('webhook.verify: array header values', ['valid' => true], $result);
+
+// 'tolerance_sec' is read as a spelling of 'toleranceSec' (SD11): a mis-cased
+// key must not silently leave the 300 s default in force.
+$result = WebhookSignature::verify($payload, [
+    'svix-id' => $id,
+    'svix-timestamp' => $oldTs,
+    'svix-signature' => 'v1,' . $oldSig,
+], $secret, ['tolerance_sec' => 0]);
+check_same('webhook.verify: tolerance_sec 0 skips freshness check', ['valid' => true], $result);
+$result = WebhookSignature::verify($payload, [
+    'svix-id' => $id,
+    'svix-timestamp' => $oldTs,
+    'svix-signature' => 'v1,' . $oldSig,
+], $secret, ['tolerance_sec' => 0, 'toleranceSec' => 300]);
+check_same('webhook.verify: toleranceSec wins over tolerance_sec', ['valid' => false, 'reason' => 'timestamp_out_of_tolerance'], $result);

@@ -101,6 +101,18 @@ export interface SuppressionRemoved { object: 'suppression'; id: string; email: 
 export type WebhookEventStatus = 'delivered' | 'failed' | 'retrying';
 
 /**
+ * The JSON body that was posted to the endpoint for an event — exactly what
+ * your handler received: `{ type, created_at, data }`.
+ */
+export interface WebhookEventPayload {
+  /** The event name, e.g. `email.delivered`. */
+  type: string;
+  created_at: string;
+  data: Record<string, unknown>;
+  [k: string]: unknown;
+}
+
+/**
  * One event sent (or being sent) to a webhook endpoint. `id` is the message id
  * (`msg_…`, the `svix-id` header). `payload` is present on `webhooks.getEvent()`
  * and on a replay.
@@ -117,7 +129,8 @@ export interface WebhookEventRecord {
   error: string | null;
   created_at: string;
   last_attempt_at: string;
-  payload?: Record<string, unknown> | null;
+  /** The posted body, `{ type, created_at, data }` (the event's own fields are under `data`). */
+  payload?: WebhookEventPayload | null;
 }
 
 /** Params for `webhooks.listEvents()`. Pages forward only. */
@@ -142,10 +155,17 @@ export interface WebhookEventAttempt {
   created_at: string;
 }
 
-/** `webhooks.replayEvent()`: the new attempt and the event as it stands after it. */
+/**
+ * `webhooks.replayEvent()` when the endpoint took the event (HTTP 200): the new
+ * attempt and the event as it stands after it. A FAILED replay is the error
+ * `webhook_delivery_failed` (422), which carries these same fields with
+ * `delivered: false`.
+ */
 export interface WebhookEventReplay {
   object: 'webhook_event_replay';
   id: string;
+  /** `true` on a result. */
+  delivered?: boolean;
   attempt: WebhookEventAttempt;
   event: WebhookEventRecord;
 }

@@ -58,6 +58,9 @@ pub struct Inbox {
     pub drafts: u64,
     pub last_received_at: Option<String>,
     pub created_at: Option<String>,
+    /// Status of the inbox's domain (e.g. `verified`); `None` when unknown.
+    #[serde(default)]
+    pub domain_status: Option<String>,
 }
 
 /// Options for `inboxes.create` (`POST /inboxes`). Give `email_address` (its
@@ -348,7 +351,7 @@ pub(crate) fn inbox_path(inbox_id: &str) -> String {
 /// `senddart.inboxes`.
 #[derive(Clone, Debug)]
 pub struct InboxesSvc {
-    config: Arc<Config>,
+    pub(crate) config: Arc<Config>,
     /// `senddart.inboxes.labels`.
     pub labels: InboxLabelsSvc,
     /// `senddart.inboxes.threads` — conversations and answering them.

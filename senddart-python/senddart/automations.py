@@ -36,6 +36,11 @@ class UpdateParams(TypedDict, total=False):
     # the automation for new contacts only. Needed after a 409
     # `waiting_enrollments` (see SendDartError.waiting / .oldest).
     on_waiting: str  # 'resume' | 'skip_waiting'
+    # When enabling a SCHEDULED automation whose pool is bigger than the runs
+    # the plan has left: True enables it anyway (only the first `runs_left`
+    # contacts are enrolled when it fires). Needed after a 409
+    # `insufficient_automation_runs` (see SendDartError.contacts / .runs_left).
+    allow_partial: bool
 
 
 class AddStepParams(TypedDict, total=False):
@@ -116,7 +121,13 @@ class Automations:
         hour raises a 409 ``waiting_enrollments`` :class:`SendDartError` with
         ``e.waiting`` (how many) and ``e.oldest`` (ISO due time). It is not
         retried; repeat the update with ``on_waiting``: ``"resume"`` or
-        ``"skip_waiting"``."""
+        ``"skip_waiting"``.
+
+        Enabling a scheduled automation whose contact pool is bigger than the
+        automation runs the plan has left raises a 409
+        ``insufficient_automation_runs`` with ``e.contacts`` and
+        ``e.runs_left``; repeat with ``allow_partial: True`` to enable it
+        anyway."""
         return http_client.request("PATCH", f"/automations/{_e(automation_id)}", params)
 
     @classmethod
@@ -160,7 +171,8 @@ class Automations:
         ``prompt`` ("Create with AI"). Pass ``attach`` to append to an existing
         graph; without it the automation must have no steps yet. The automation
         must be stopped, and this route is limited to 20 requests per minute
-        per account. POST /automations/:id/ai"""
+        per account. Waits at least 120s (the route's own budget), whatever
+        ``senddart.timeout`` says. POST /automations/:id/ai"""
         return http_client.request("POST", f"/automations/{_e(automation_id)}/ai", params)
 
     @classmethod

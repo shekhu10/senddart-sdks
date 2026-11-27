@@ -26,6 +26,8 @@ public final class CreateDomainRequest implements JsonPayload {
         public Builder customReturnPath(String customReturnPath) { m.put("custom_return_path", customReturnPath); return this; }
         public Builder openTracking(boolean openTracking) { m.put("open_tracking", openTracking); return this; }
         public Builder clickTracking(boolean clickTracking) { m.put("click_tracking", clickTracking); return this; }
+        /** Serve open/click tracking from the domain's own host instead of the shared one. */
+        public Builder customTracking(boolean customTracking) { m.put("custom_tracking", customTracking); return this; }
         /** Custom tracking host label, e.g. {@code email} → email.&lt;domain&gt;. */
         public Builder trackingSubdomain(String trackingSubdomain) { m.put("tracking_subdomain", trackingSubdomain); return this; }
         /** Outbound TLS policy: {@code opportunistic} or {@code enforced}. */

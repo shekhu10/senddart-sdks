@@ -71,6 +71,20 @@ type Inbox struct {
 	Drafts         int    `json:"drafts"`
 	LastReceivedAt string `json:"last_received_at"`
 	CreatedAt      string `json:"created_at"`
+	// DomainStatus is the status of the inbox's domain (e.g. "verified");
+	// empty when the server reports none.
+	DomainStatus string `json:"domain_status"`
+}
+
+// InboxImportResult answers Inboxes.Import.
+type InboxImportResult struct {
+	// Object is "inbox_import".
+	Object  string `json:"object"`
+	InboxId string `json:"inbox_id"`
+	// Imported is how many messages this call filed into the inbox.
+	Imported int `json:"imported"`
+	// More is true while mail is left to import: call Import again.
+	More bool `json:"more"`
 }
 
 // CreateInboxRequest is the payload for POST /inboxes. Give EmailAddress (its
@@ -97,12 +111,33 @@ type ListInboxesRequest struct {
 }
 
 // UpdateInboxRequest is the payload for PATCH /inboxes/:id. Only the fields
-// that are set are changed; an empty string is omitted, not cleared.
+// that are set are changed; an empty string is omitted, not cleared — to
+// blank Name or FromName, set ClearName or ClearFromName.
 type UpdateInboxRequest struct {
 	Name     string `json:"name,omitempty"`
 	FromName string `json:"from_name,omitempty"`
 	// ViewMode is one of the InboxView* constants.
 	ViewMode string `json:"view_mode,omitempty"`
+	// ClearName and ClearFromName blank the field (it is sent as ""). Each
+	// is ignored when its field carries a value.
+	ClearName     bool `json:"-"`
+	ClearFromName bool `json:"-"`
+}
+
+// MarshalJSON sends only what is set, and a text field flagged by its Clear
+// field as "" so it can be blanked.
+func (r UpdateInboxRequest) MarshalJSON() ([]byte, error) {
+	body := map[string]any{}
+	if r.Name != "" || r.ClearName {
+		body["name"] = r.Name
+	}
+	if r.FromName != "" || r.ClearFromName {
+		body["from_name"] = r.FromName
+	}
+	if r.ViewMode != "" {
+		body["view_mode"] = r.ViewMode
+	}
+	return json.Marshal(body)
 }
 
 // InboxLabel is a name and a colour, per inbox, unique ignoring case.
@@ -264,6 +299,20 @@ func (s *InboxesService) Update(id string, params *UpdateInboxRequest) (*Inbox, 
 // UpdateWithContext updates an inbox. PATCH /inboxes/:id
 func (s *InboxesService) UpdateWithContext(ctx context.Context, id string, params *UpdateInboxRequest) (*Inbox, error) {
 	return request[Inbox](ctx, s.client, http.MethodPatch, inboxPath(id), params, nil)
+}
+
+// Import files mail sent to the inbox's address that is not in it yet —
+// mail from before the inbox existed, and anything the live filing missed —
+// into its conversations. Each call files what fits in a few seconds; call
+// again while More is true. Safe to repeat: mail already in the inbox is
+// skipped. POST /inboxes/:id/import
+func (s *InboxesService) Import(id string) (*InboxImportResult, error) {
+	return s.ImportWithContext(context.Background(), id)
+}
+
+// ImportWithContext files earlier mail into an inbox. POST /inboxes/:id/import
+func (s *InboxesService) ImportWithContext(ctx context.Context, id string) (*InboxImportResult, error) {
+	return request[InboxImportResult](ctx, s.client, http.MethodPost, inboxPath(id)+"/import", nil, nil)
 }
 
 // Remove deletes an inbox with its threads, labels and drafts; the messages

@@ -35,21 +35,22 @@ module SendDart
       # Send a synchronous test delivery and return the endpoint's live result.
       # POST /webhooks/:id/test
       #
-      # A FAILED delivery is still HTTP 200, so this does NOT raise when your
-      # endpoint rejects the test. The outcome is the "ok" key:
+      # Returns { "object" => "webhook_test", "id", "ok" => true,
+      # "delivered" => true, "status" } when your endpoint accepted it. When the
+      # delivery FAILED the API answers 422 and this RAISES SendDart::Error
+      # named "webhook_delivery_failed"; the attempt's fields are on `e.body`
+      # ("delivered" => false, "status" — your endpoint's HTTP status when it
+      # responded at all — and "error", e.g. "lookup_failed"):
       #
-      #   { "object" => "webhook_test", "id" => "<id>",
-      #     "ok" => true,  "status" => 200 }          # endpoint accepted it
-      #   { "object" => "webhook_test", "id" => "<id>",
-      #     "ok" => false, "error" => "lookup_failed" } # it did not
+      #   begin
+      #     SendDart::Webhooks.test(id)
+      #   rescue SendDart::Error => e
+      #     raise unless e.name == "webhook_delivery_failed"
+      #     warn "test delivery failed: #{e.body['status'] || e.body['error']}"
+      #   end
       #
-      #   result = SendDart::Webhooks.test(id)
-      #   warn "test delivery failed: #{result['error']}" unless result["ok"]
-      #
-      # "status" is your endpoint's HTTP status when it responded at all;
-      # "error" says why the delivery failed (e.g. "lookup_failed",
-      # "webhook missing or disabled"). It is a single attempt — no retries
-      # are scheduled.
+      # A disabled endpoint is a 422 validation_error (nothing was sent). It is
+      # a single attempt — no retries are scheduled.
       def test(webhook_id)
         Client.request(:post, "/webhooks/#{Client.path_escape(webhook_id)}/test")
       end
@@ -70,7 +71,8 @@ module SendDart
         Client.request(:get, "/webhooks/#{Client.path_escape(webhook_id)}/events", query: query)
       end
 
-      # One event, with the "payload" that was sent.
+      # One event, with the "payload" that was sent: the full JSON body your
+      # endpoint received, { "type", "created_at", "data" }.
       # GET /webhooks/:id/events/:event_id
       def get_event(webhook_id, event_id)
         Client.request(:get, "/webhooks/#{Client.path_escape(webhook_id)}/events/#{Client.path_escape(event_id)}")
@@ -89,9 +91,12 @@ module SendDart
 
       # Send one event again now (same payload and message id, one attempt,
       # no automatic retries). Needs write access. Returns { "object" =>
-      # "webhook_event_replay", "id", "attempt", "event" }; a disabled
-      # endpoint, one no longer listening for the type, or a test event is a
-      # 422 validation_error. POST /webhooks/:id/events/:event_id/replay
+      # "webhook_event_replay", "id", "delivered" => true, "attempt", "event" }
+      # when your endpoint took it. A replay whose delivery FAILED raises
+      # SendDart::Error named "webhook_delivery_failed" (422) with the same
+      # fields on `e.body` ("delivered" => false, "attempt", "event"); a
+      # disabled endpoint, one no longer listening for the type, or a test
+      # event is a 422 validation_error. POST /webhooks/:id/events/:event_id/replay
       def replay_event(webhook_id, event_id)
         Client.request(
           :post,

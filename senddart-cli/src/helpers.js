@@ -102,6 +102,77 @@ function saveFile(filePath, contents) {
   return { data: { object: 'file', path: abs, bytes: buf.length } };
 }
 
+/**
+ * The API caps attachments at 25 MB per file and 27 MB per message (decoded).
+ * A local `--attachment` file travels INSIDE the request as base64, though, and
+ * the platform's request-size cap makes ~3 MB of local files the practical
+ * ceiling: past it the request is refused before the API sees it. So local
+ * files are checked against that before sending, and larger ones must be
+ * hosted (`--attachment-url`, which the API fetches itself, where the command
+ * has it).
+ */
+const MAX_LOCAL_ATTACHMENTS_BYTES = 3 * 1024 * 1024;
+
+/** `--attachment` help, the same on every command that takes local files. */
+const ATTACHMENT_HELP = {
+  withUrl: 'local file to attach, sent inline (repeatable; up to 3 MB of local files in all — host larger ones and use --attachment-url)',
+  inlineOnly: 'local file to attach, sent inline (repeatable; up to 3 MB of local files in all — host larger ones and link to them)',
+};
+const ATTACHMENT_URL_HELP = 'hosted file to attach by URL, fetched by the API (repeatable; up to 25 MB each, 27 MB per message)';
+
+/** How a refusal ends, by what the command offers for larger files. */
+const LARGER_FILES = {
+  withUrl: 'Host larger files and pass --attachment-url <url> instead (the API fetches it; up to 25 MB per file, 27 MB per message).',
+  inlineOnly: 'Drafts take inline files only: host larger files and link to them in the body, or answer with '
+    + '`inboxes threads reply` / `forward --attachment-url <url>` instead.',
+};
+
+/**
+ * `{ filename, content (base64) }` for each `--attachment` path, refusing more
+ * than MAX_LOCAL_ATTACHMENTS_BYTES in all with a CliError that says where
+ * larger files go (`kind`: 'withUrl' | 'inlineOnly'). `undefined` for none.
+ */
+function readLocalAttachments(paths, kind) {
+  if (!paths || !paths.length) return undefined;
+  let total = 0;
+  const attachments = paths.map((filePath) => {
+    let buf;
+    try {
+      buf = fs.readFileSync(filePath);
+    } catch (err) {
+      throw new CliError(`Cannot read --attachment ${filePath}: ${err.message}`);
+    }
+    total += buf.length;
+    return { filename: path.basename(filePath), content: buf.toString('base64') };
+  });
+  if (total > MAX_LOCAL_ATTACHMENTS_BYTES) {
+    throw new CliError(
+      `Local --attachment files total ${total} bytes; files sent inline are limited to 3 MB per message in all. ${LARGER_FILES[kind]}`,
+    );
+  }
+  return attachments;
+}
+
+/** `{ filename, path }` for each `--attachment-url`: the API fetches the file. */
+function hostedAttachments(urls) {
+  return (urls || []).map((url) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new CliError(`Invalid URL for --attachment-url: ${url}`);
+    }
+    return { filename: path.basename(parsed.pathname) || 'attachment', path: url };
+  });
+}
+
+/** Local files then hosted ones, or `undefined` when neither flag was given. */
+function readAttachments(opts, kind = 'withUrl') {
+  const all = [...(readLocalAttachments(opts.attachment, kind) || []), ...hostedAttachments(opts.attachmentUrl)];
+  return all.length ? all : undefined;
+}
+
 module.exports = {
   CliError, collect, append, parseJson, toInt, clean, withPagination, pagination, saveFile,
+  readAttachments, ATTACHMENT_HELP, ATTACHMENT_URL_HELP,
 };

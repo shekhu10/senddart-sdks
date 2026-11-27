@@ -43,7 +43,10 @@ final class WebhookSignature
         }
 
         // Optional timestamp freshness check (default 5-minute tolerance; 0 disables).
-        $toleranceSec = array_key_exists('toleranceSec', $options) ? (int) $options['toleranceSec'] : 300;
+        // 'tolerance_sec' is read as a spelling of the same option, so a
+        // mis-cased key cannot silently leave the 300 s default in force.
+        $tolerance = $options['toleranceSec'] ?? $options['tolerance_sec'] ?? null;
+        $toleranceSec = $tolerance === null ? 300 : (int) $tolerance;
         if ($toleranceSec > 0) {
             if (!is_numeric($timestamp)) {
                 return ['valid' => false, 'reason' => 'invalid_timestamp'];

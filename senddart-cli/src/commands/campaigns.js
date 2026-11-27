@@ -5,6 +5,14 @@ const { collect, parseJson, clean, toInt, withPagination, pagination } = require
 /** Same rule and help text as `emails send --idempotency-key` (1-255 characters, server-validated). */
 const IDEMPOTENCY_KEY_HELP = 'idempotency key for safe retries (1-255 characters)';
 
+/**
+ * The SDK request options for `--idempotency-key`, as trailing arguments: none
+ * at all when the flag is absent, so the call is exactly what it was before.
+ */
+function keyed(opts) {
+  return opts.idempotencyKey ? [{ idempotencyKey: opts.idempotencyKey }] : [];
+}
+
 /** Flags shared by `campaigns followup-create` and `campaigns followup-update`. */
 function withFollowupFlags(cmd) {
   return cmd
@@ -75,7 +83,8 @@ function register({ group, leaf, act }) {
         .option('--topic-id <id>', 'gate recipients by a topic subscription'),
     )
       .option('--send', 'send (or schedule) the campaign immediately on create')
-      .option('--scheduled-at <when>', "with --send: ISO 8601 or a phrase like 'in 1 min' (max 30 days ahead)"),
+      .option('--scheduled-at <when>', "with --send: ISO 8601 or a phrase like 'in 1 min' (max 30 days ahead)")
+      .option('--idempotency-key <key>', IDEMPOTENCY_KEY_HELP),
     ({ client, opts }) =>
       client.campaigns.create(
         clean({
@@ -91,17 +100,20 @@ function register({ group, leaf, act }) {
           scheduled_at: opts.scheduledAt,
           ...campaignBody(opts),
         }),
+        ...keyed(opts),
       ),
   );
 
   act(
-    leaf(campaigns, 'send <id>', 'Send a campaign now, or schedule it')
-      .option('--scheduled-at <when>', "ISO 8601 timestamp, or a phrase like 'in 1 min' (max 30 days ahead)")
-      .option('--schedule-timezone <tz>', 'IANA timezone daily batching evaluates batch-days in'),
+    leaf(campaigns, 'send <id>', 'Send a campaign now, schedule it, or send its next manual batch')
+      .option('--scheduled-at <when>', "ISO 8601 timestamp, or a phrase like 'in 1 min' (in the future, max 30 days ahead)")
+      .option('--schedule-timezone <tz>', 'IANA timezone daily batching evaluates batch-days in')
+      .option('--recipient-limit <n>', 'send a manual batch: only the next <n> recipients not attempted yet (1-100000)'),
     ({ client, opts, args: [id] }) => {
       const payload = clean({
         scheduled_at: opts.scheduledAt,
         schedule_timezone: opts.scheduleTimezone,
+        recipient_limit: toInt(opts.recipientLimit, '--recipient-limit'),
       });
       return client.campaigns.send(id, Object.keys(payload).length ? payload : undefined);
     },
@@ -208,6 +220,7 @@ function register({ group, leaf, act }) {
       campaigns,
       'remove-bounced-contacts <id> <version>',
       "Delete the bounced contacts from the campaign's audience (<version> = the one `campaigns bounced-contacts` printed)",
+      { confirm: ({ args: [id] }) => `This would delete every contact that bounced on campaign ${id} from its audience.` },
     ),
     ({ client, args: [id, version] }) => client.campaigns.removeBouncedContacts(id, { version }),
   );
@@ -217,8 +230,9 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    withFollowupFlags(leaf(campaigns, 'followup-create <id>', 'Add a follow-up to a sending or sent campaign (max 5 active)')),
-    ({ client, opts, args: [id] }) => client.campaigns.createFollowup(id, followupBody(opts)),
+    withFollowupFlags(leaf(campaigns, 'followup-create <id>', 'Add a follow-up to a sending or sent campaign (max 5 active)'))
+      .option('--idempotency-key <key>', IDEMPOTENCY_KEY_HELP),
+    ({ client, opts, args: [id] }) => client.campaigns.createFollowup(id, followupBody(opts), ...keyed(opts)),
   );
 
   act(

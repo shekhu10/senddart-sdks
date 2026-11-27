@@ -2,6 +2,7 @@ package senddart
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 )
 
@@ -82,12 +83,46 @@ type ListInboxDraftsRequest struct {
 // Only the fields that are set are changed. Recipients are checked when the
 // draft is sent.
 type UpdateInboxDraftRequest struct {
-	To      []string `json:"to,omitempty"`
-	Cc      []string `json:"cc,omitempty"`
-	Bcc     []string `json:"bcc,omitempty"`
-	Subject string   `json:"subject,omitempty"`
-	Html    string   `json:"html,omitempty"`
-	Text    string   `json:"text,omitempty"`
+	// To, Cc and Bcc replace that recipient list. Nil leaves it as it is; a
+	// non-nil empty slice ([]string{}) removes every address from it.
+	To  []string `json:"to,omitempty"`
+	Cc  []string `json:"cc,omitempty"`
+	Bcc []string `json:"bcc,omitempty"`
+	// Subject, Html and Text replace that text. An empty string leaves it as
+	// it is; to blank it, set the matching Clear field below.
+	Subject string `json:"subject,omitempty"`
+	Html    string `json:"html,omitempty"`
+	Text    string `json:"text,omitempty"`
+	// ClearSubject, ClearHtml and ClearText blank the field (it is sent as
+	// ""). Each is ignored when its field carries a value.
+	ClearSubject bool `json:"-"`
+	ClearHtml    bool `json:"-"`
+	ClearText    bool `json:"-"`
+}
+
+// MarshalJSON sends only what is set: a non-nil empty To, Cc or Bcc as [] so
+// it can clear the list, and a text field flagged by its Clear field as "".
+func (r UpdateInboxDraftRequest) MarshalJSON() ([]byte, error) {
+	body := map[string]any{}
+	if r.To != nil {
+		body["to"] = r.To
+	}
+	if r.Cc != nil {
+		body["cc"] = r.Cc
+	}
+	if r.Bcc != nil {
+		body["bcc"] = r.Bcc
+	}
+	if r.Subject != "" || r.ClearSubject {
+		body["subject"] = r.Subject
+	}
+	if r.Html != "" || r.ClearHtml {
+		body["html"] = r.Html
+	}
+	if r.Text != "" || r.ClearText {
+		body["text"] = r.Text
+	}
+	return json.Marshal(body)
 }
 
 // InboxDraftsService handles /inboxes/:id/drafts — client.Inboxes.Drafts.

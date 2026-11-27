@@ -57,12 +57,14 @@ public final class Webhooks extends Resource {
 
     /**
      * Send a synchronous, single-attempt test delivery and return the
-     * endpoint's live result.
+     * endpoint's live result ({@code ok: true}, {@code delivered: true}, the
+     * endpoint's {@code status}).
      *
-     * <p><strong>A failed delivery is still HTTP 200</strong> — this method
-     * does not throw for one. Inspect {@code ok} on the response
-     * ({@code res.getBoolean("ok")}) and read {@code error} when it is false.
-     * {@code POST /webhooks/:id/test}
+     * <p>A delivery that FAILED throws a {@link com.senddart.SendDartException}
+     * named {@code webhook_delivery_failed} (422); its {@code getBody()} keeps
+     * the result fields ({@code delivered: false}, {@code status},
+     * {@code error}). Testing a disabled endpoint is a {@code 422
+     * validation_error}. {@code POST /webhooks/:id/test}
      */
     public SendDartResponse test(String id) {
         return api.request("POST", "/webhooks/" + enc(id) + "/test");
@@ -89,7 +91,11 @@ public final class Webhooks extends Resource {
         return api.request("GET", "/webhooks/" + enc(id) + "/events" + q);
     }
 
-    /** One event, with the {@code payload} that was sent. {@code GET /webhooks/:id/events/:eventId} */
+    /**
+     * One event, with {@code payload}: the exact JSON body that was posted —
+     * the envelope {@code { type, created_at, data }}.
+     * {@code GET /webhooks/:id/events/:eventId}
+     */
     public SendDartResponse getEvent(String id, String eventId) {
         return api.request("GET", "/webhooks/" + enc(id) + "/events/" + enc(eventId));
     }
@@ -107,9 +113,13 @@ public final class Webhooks extends Resource {
     /**
      * Send one event again, now — same payload and message id, one attempt,
      * no automatic retries. Answers {@code { object: 'webhook_event_replay',
-     * id, attempt, event }}. A disabled endpoint, one no longer listening for
-     * the type, or a test event is a {@code 422 validation_error}. Needs write
-     * scope. {@code POST /webhooks/:id/events/:eventId/replay}
+     * id, delivered: true, attempt, event }} when the endpoint took it. When it
+     * did not, this throws a {@link com.senddart.SendDartException} named
+     * {@code webhook_delivery_failed} (422) whose {@code getBody()} holds
+     * {@code delivered: false}, the new {@code attempt} and the {@code event}.
+     * A disabled endpoint, one no longer listening for the type, or a test
+     * event is a {@code 422 validation_error}. Needs write scope.
+     * {@code POST /webhooks/:id/events/:eventId/replay}
      */
     public SendDartResponse replayEvent(String id, String eventId) {
         return api.request("POST", "/webhooks/" + enc(id) + "/events/" + enc(eventId) + "/replay");

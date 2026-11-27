@@ -24,8 +24,10 @@ import com.senddart.requests.UpdateInboxThreadRequest;
  *
  * <p>{@code reply} and {@code forward} send from the inbox address through
  * the normal send pipeline and answer {@code { object: 'email', id, inbox_id,
- * thread_id }}. They need a full-access key and honour
- * {@code Idempotency-Key}.
+ * thread_id, suppressed }} — {@code suppressed} lists the recipients left out
+ * because they are on the suppression list, and a forward adds
+ * {@code skipped_attachments} naming original files it could not attach. They
+ * need a full-access key and honour {@code Idempotency-Key}.
  */
 public final class InboxThreads extends Resource {
     InboxThreads(ApiClient api) { super(api); }

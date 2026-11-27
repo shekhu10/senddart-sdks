@@ -26,6 +26,16 @@ public partial interface ISendDart
     /// </summary>
     Task<RemovedResponse> InboxDeleteAsync(string inboxId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// File mail sent to the inbox's address that is not in it yet (mail from
+    /// before the inbox existed, anything the live filing missed) into its
+    /// conversations. Each call files what fits in a few seconds; call again
+    /// while <see cref="InboxImportResult.More"/> is true. Safe to repeat: mail
+    /// already in the inbox is skipped. Needs a full-access key.
+    /// POST /inboxes/:id/import
+    /// </summary>
+    Task<InboxImportResult> InboxImportAsync(string inboxId, CancellationToken cancellationToken = default);
+
     // ---- Labels ----
 
     /// <summary>POST /inboxes/:id/labels</summary>

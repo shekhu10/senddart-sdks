@@ -47,8 +47,12 @@ function register({ group, leaf, act }) {
 
   act(
     withPagination(leaf(templates, 'list', 'List templates'))
-      .option('--folder-id <id>', "only templates in this folder, or 'root' for templates in no folder"),
-    ({ client, opts }) => client.templates.list(clean({ ...pagination(opts), folder_id: opts.folderId })),
+      .option('--folder-id <id>', "only templates in this folder, or 'root' for templates in no folder")
+      .option('--search <text>', 'only templates whose name, alias or subject contains this text (max 200 characters)')
+      .option('--status <status>', "only 'draft' or only 'published' templates"),
+    ({ client, opts }) => client.templates.list(clean({
+      ...pagination(opts), folder_id: opts.folderId, search: opts.search, status: opts.status,
+    })),
   );
 
   act(

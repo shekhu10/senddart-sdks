@@ -1,7 +1,12 @@
 package senddart
 
 import (
+	"context"
+	"errors"
+	"io"
 	"net/http"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -391,5 +396,115 @@ func TestContactsPreviewImport(t *testing.T) {
 	}
 	if len(p.Warnings) != 1 {
 		t.Errorf("warnings = %v", p.Warnings)
+	}
+}
+
+// A nil params pointer must come back as an error, never a panic. Where the
+// call needs an id that nil cannot supply, nothing is sent at all.
+func TestNilParamsDoNotPanic(t *testing.T) {
+	var paths []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.Write([]byte(`{"statusCode":422,"name":"missing_required_field","message":"domain is required"}`))
+	})
+	calls := map[string]func() error{
+		"Contacts.Create":             func() error { _, err := client.Contacts.Create(nil); return err },
+		"Contacts.Get":                func() error { _, err := client.Contacts.Get(nil); return err },
+		"Contacts.Batch":              func() error { _, err := client.Contacts.Batch(nil); return err },
+		"Contacts.Import":             func() error { _, err := client.Contacts.Import(nil); return err },
+		"Contacts.CreateImportUpload": func() error { _, err := client.Contacts.CreateImportUpload(nil); return err },
+		"Contacts.PreviewImport":      func() error { _, err := client.Contacts.PreviewImport(nil); return err },
+		"Contacts.Update":             func() error { _, err := client.Contacts.Update(nil); return err },
+		"Contacts.Remove":             func() error { _, err := client.Contacts.Remove(nil); return err },
+		"Segments.List":               func() error { _, err := client.Segments.List(nil); return err },
+		"Topics.List":                 func() error { _, err := client.Topics.List(nil); return err },
+	}
+	for name, call := range calls {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s(nil) panicked: %v", name, r)
+				}
+			}()
+			var apiErr *SendDartError
+			if err := call(); !errors.As(err, &apiErr) {
+				t.Errorf("%s(nil) = %v, want a *SendDartError", name, err)
+			}
+		}()
+	}
+	// Only the calls that need no id reached the server.
+	sort.Strings(paths)
+	want := []string{"GET /segments", "GET /topics", "POST /contacts", "POST /contacts/batch"}
+	if strings.Join(paths, ", ") != strings.Join(want, ", ") {
+		t.Errorf("requests sent = %v, want %v", paths, want)
+	}
+}
+
+// A contact addressed by email can be pinned to one domain on the segment and
+// topic calls; an empty domain sends nothing extra.
+func TestContactSegmentAndTopicCallsTakeADomain(t *testing.T) {
+	var got []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		line := r.Method + " " + r.URL.Path
+		if r.URL.RawQuery != "" {
+			line += "?" + r.URL.RawQuery
+		}
+		if r.Method == http.MethodPatch {
+			raw, _ := io.ReadAll(r.Body)
+			line += " " + string(raw)
+		}
+		got = append(got, line)
+		switch {
+		case r.Method == http.MethodDelete:
+			w.Write([]byte(`{"object":"segment_membership","id":"seg_1","deleted":true}`))
+		case strings.HasSuffix(r.URL.Path, "/segments"):
+			w.Write([]byte(`{"object":"list","has_more":false,"data":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/topics") && r.Method == http.MethodGet:
+			w.Write([]byte(`{"object":"list","has_more":false,"data":[]}`))
+		default:
+			w.Write([]byte(`{"id":"x"}`))
+		}
+	})
+	ctx := context.Background()
+	if _, err := client.Contacts.AddToSegmentInDomain(ctx, "jane@example.com", "seg_1", "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Contacts.RemoveFromSegmentInDomain(ctx, "jane@example.com", "seg_1", "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Contacts.ListSegmentsInDomain(ctx, "jane@example.com", "example.com", &ListParams{Limit: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Contacts.GetTopicsInDomain(ctx, "jane@example.com", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Contacts.UpdateTopics("jane@example.com", &UpdateContactTopicsRequest{
+		Topics: []TopicSubscriptionUpdate{{Id: "top_1", Subscription: "opt_out"}}, Domain: "example.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"POST /contacts/jane@example.com/segments/seg_1?domain=example.com",
+		"DELETE /contacts/jane@example.com/segments/seg_1?domain=example.com",
+		"GET /contacts/jane@example.com/segments?limit=5&domain=example.com",
+		"GET /contacts/jane@example.com/topics",
+		`PATCH /contacts/jane@example.com/topics {"topics":[{"id":"top_1","subscription":"opt_out"}],"domain":"example.com"}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// CSV import results name the first skipped rows and count repeated emails.
+func TestContactImportBadAndDuplicateRows(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"object":"contact_import","imported":2,"updated":0,"skipped":2,"total":4,"invalid_rows":1,` +
+			`"bad_rows":[{"row":3,"reason":"Not a valid email."}],"duplicate_rows":1}`))
+	})
+	res, err := client.Contacts.Import(&ImportContactsRequest{AudienceId: "aud_1", Csv: "email\na@b.com"})
+	if err != nil || len(res.BadRows) != 1 || res.BadRows[0].Row != 3 || res.BadRows[0].Reason != "Not a valid email." || res.DuplicateRows != 1 {
+		t.Fatalf("Import = %+v, %v", res, err)
 	}
 }

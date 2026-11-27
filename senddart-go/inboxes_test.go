@@ -2,6 +2,7 @@ package senddart
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"testing"
 )
@@ -395,5 +396,109 @@ func TestInboxIdsArePathEscaped(t *testing.T) {
 	})
 	if _, err := client.Inboxes.Threads.Get("a/../b", "t/1"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Updating a draft can remove recipients and blank text: a non-nil empty
+// slice is sent as [], a Clear flag as "", and everything unset is left out.
+func TestInboxDraftUpdateCanClearFields(t *testing.T) {
+	var bodies []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Write([]byte(`{"object":"inbox_draft","id":"drf_1"}`))
+	})
+	updates := []*UpdateInboxDraftRequest{
+		{To: []string{}, Cc: []string{}, Bcc: []string{}},
+		{ClearSubject: true, ClearHtml: true, ClearText: true},
+		{To: []string{"jane@example.com"}, Subject: "Hello", ClearSubject: true},
+		{Text: "kept short"},
+		{},
+	}
+	want := []string{
+		`{"bcc":[],"cc":[],"to":[]}`,
+		`{"html":"","subject":"","text":""}`,
+		`{"subject":"Hello","to":["jane@example.com"]}`,
+		`{"text":"kept short"}`,
+		`{}`,
+	}
+	for i, u := range updates {
+		if _, err := client.Inboxes.Drafts.Update("inb_1", "drf_1", u); err != nil {
+			t.Fatal(err)
+		}
+		if bodies[i] != want[i] {
+			t.Errorf("update %d body = %s, want %s", i, bodies[i], want[i])
+		}
+	}
+}
+
+// Updating an inbox can blank its name or reply-as name through the Clear
+// flags; an empty string alone still leaves the field as it is.
+func TestInboxUpdateCanClearNames(t *testing.T) {
+	var bodies []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Write([]byte(`{"object":"inbox","id":"inb_1"}`))
+	})
+	updates := []*UpdateInboxRequest{
+		{ClearFromName: true},
+		{ClearName: true, ViewMode: InboxViewBoard},
+		{Name: "Support", FromName: "Acme", ClearFromName: true},
+		{Name: "Support"},
+	}
+	want := []string{
+		`{"from_name":""}`,
+		`{"name":"","view_mode":"board"}`,
+		`{"from_name":"Acme","name":"Support"}`,
+		`{"name":"Support"}`,
+	}
+	for i, u := range updates {
+		if _, err := client.Inboxes.Update("inb_1", u); err != nil {
+			t.Fatal(err)
+		}
+		if bodies[i] != want[i] {
+			t.Errorf("update %d body = %s, want %s", i, bodies[i], want[i])
+		}
+	}
+}
+
+// Import answers how many messages it filed and whether to call again; send
+// results carry the suppressed recipients and any skipped files; an inbox
+// reports its domain's status.
+func TestInboxImportSendExtrasAndDomainStatus(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /inboxes/inb_1/import":
+			w.Write([]byte(`{"object":"inbox_import","inbox_id":"inb_1","imported":40,"more":true}`))
+		case "POST /inboxes/inb_1/threads/thr_1/emails/msg_1/forward":
+			w.Write([]byte(`{"object":"email","id":"em_1","inbox_id":"inb_1","thread_id":"thr_1","suppressed":["gone@example.com"],"skipped_attachments":["big.zip"]}`))
+		case "POST /inboxes/inb_1/drafts/drf_1/send":
+			w.Write([]byte(`{"object":"email","id":"em_2","inbox_id":"inb_1","thread_id":"thr_2","suppressed":[]}`))
+		case "GET /inboxes/inb_1":
+			w.Write([]byte(`{"object":"inbox","id":"inb_1","address":"support@yourdomain.com","domain_status":"verified"}`))
+		case "GET /inboxes/inb_2":
+			w.Write([]byte(`{"object":"inbox","id":"inb_2","address":"help@other.com","domain_status":null}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	})
+	imp, err := client.Inboxes.Import("inb_1")
+	if err != nil || imp.Object != "inbox_import" || imp.InboxId != "inb_1" || imp.Imported != 40 || !imp.More {
+		t.Fatalf("Import = %+v, %v", imp, err)
+	}
+	fwd, err := client.Inboxes.Threads.Forward("inb_1", "thr_1", "msg_1", &ForwardInboxThreadEmailRequest{To: []string{"a@example.com"}})
+	if err != nil || len(fwd.Suppressed) != 1 || fwd.Suppressed[0] != "gone@example.com" || len(fwd.SkippedAttachments) != 1 || fwd.SkippedAttachments[0] != "big.zip" {
+		t.Fatalf("Forward = %+v, %v", fwd, err)
+	}
+	sent, err := client.Inboxes.Drafts.Send("inb_1", "drf_1")
+	if err != nil || sent.Suppressed == nil || len(sent.Suppressed) != 0 || sent.SkippedAttachments != nil {
+		t.Fatalf("Drafts.Send = %+v, %v", sent, err)
+	}
+	if in, err := client.Inboxes.Get("inb_1"); err != nil || in.DomainStatus != "verified" {
+		t.Errorf("Get = %+v, %v", in, err)
+	}
+	if in, err := client.Inboxes.Get("inb_2"); err != nil || in.DomainStatus != "" {
+		t.Errorf("Get (null domain_status) = %+v, %v", in, err)
 	}
 }

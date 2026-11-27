@@ -60,6 +60,17 @@ UpdateParams = TypedDict(
 )
 
 
+class SendParams(TypedDict, total=False):
+    # Schedule instead of sending now: ISO 8601 or a phrase like 'in 1 min', at
+    # most 30 days ahead. A time at or before now is a 422 validation_error.
+    scheduled_at: str
+    schedule_timezone: str  # IANA zone the schedule + daily batching run in; saved on the campaign
+    # A manual batch: only the next N recipients not attempted yet (1-100000).
+    # Works on a draft and again on a sent campaign; a recipient is never
+    # selected twice. One-time campaigns without A/B testing only.
+    recipient_limit: int
+
+
 class TestParams(TypedDict):
     # 1-5 addresses; a comma-separated string is accepted too.
     to: Union[str, List[str]]
@@ -99,6 +110,7 @@ class Campaigns:
 
     CreateParams = CreateParams
     UpdateParams = UpdateParams
+    SendParams = SendParams
     TestParams = TestParams
     RemoveBouncedContactsParams = RemoveBouncedContactsParams
     FollowupParams = FollowupParams
@@ -107,13 +119,23 @@ class Campaigns:
     ClickedLinksParams = ClickedLinksParams
 
     @classmethod
-    def create(cls, params):
-        """Create a campaign (``domain`` is required). POST /campaigns"""
-        return http_client.request("POST", "/campaigns", params)
+    def create(cls, params, options=None):
+        """Create a campaign (``domain`` is required). POST /campaigns
+
+        ``options={"idempotency_key": ...}`` makes a repeat with the same key
+        and body return the first answer instead of a second campaign — and,
+        with ``send: True``, a second send to the whole audience."""
+        return http_client.request("POST", "/campaigns", params, options)
 
     @classmethod
     def get(cls, campaign_id):
-        """Retrieve a campaign (rows carry ``updated_at``). GET /campaigns/:id"""
+        """Retrieve a campaign (rows carry ``updated_at``), with ``statistics``
+        and ``followups``. Each follow-up carries ``mode``: ``"legacy"`` for
+        one created inline through the ``followups`` list of :meth:`create` /
+        :meth:`update` — NOT addressable by :meth:`get_followup`,
+        :meth:`update_followup` or :meth:`remove_followup` (they answer 404) —
+        or ``"manual"`` / ``"auto"`` for one made by :meth:`create_followup`.
+        GET /campaigns/:id"""
         return http_client.request("GET", f"/campaigns/{_e(campaign_id)}")
 
     @classmethod
@@ -130,9 +152,23 @@ class Campaigns:
 
     @classmethod
     def send(cls, campaign_id, params=None):
-        """Send now, or schedule with ``{"scheduled_at": ...}``. An optional
-        ``"schedule_timezone"`` (IANA name) is persisted onto the campaign so
-        daily batching evaluates batch-days in that zone.
+        """Send now, or schedule with ``{"scheduled_at": ...}`` — which must be
+        in the future (a time at or before now is a 422 ``validation_error``).
+        An optional ``"schedule_timezone"`` (IANA name) is persisted onto the
+        campaign so daily batching evaluates batch-days in that zone.
+
+        ``"recipient_limit": N`` sends a manual batch instead: only the next N
+        recipients not attempted yet. Call it again once the campaign is back
+        to ``sent`` for the next batch; :meth:`batches` shows what is left.
+
+        Returns ``{"id", "status" ("queued" | "scheduled"), "scheduled_at",
+        "recipients"}``, plus ``"batch_id"`` and ``"selected_count"`` for a
+        manual batch. Only ``id`` is guaranteed — read the rest with ``.get``.
+
+        No idempotency key here. A second call on a campaign already sending is
+        refused (``validation_error``), but a repeated ``recipient_limit`` call
+        after a batch finished sends the NEXT batch — after a timeout, read
+        :meth:`batches` before calling again.
         POST /campaigns/:id/send"""
         return http_client.request(
             "POST", f"/campaigns/{_e(campaign_id)}/send", params if params is not None else {}
@@ -229,13 +265,25 @@ class Campaigns:
         return http_client.request("GET", f"/campaigns/{_e(campaign_id)}/batches")
 
     @classmethod
-    def create_followup(cls, campaign_id, params):
+    def create_followup(cls, campaign_id, params, options=None):
         """Add a follow-up to a ``sending``/``sent`` campaign (at most 5
         active). ``condition``, ``delay_days``, ``delay_hours`` and ``html``
         are required. Needs the write and send scopes. Returns
         ``{"object": "campaign_followup", "id", "recipients"}``.
+        ``options={"idempotency_key": ...}`` makes a repeat with the same key
+        and body return the first answer instead of a second follow-up to the
+        same people.
+
+        This is a different kind of follow-up from the ``followups`` list of
+        :meth:`create` / :meth:`update`: those inline ones (``mode: "legacy"``
+        in :meth:`get`) are NOT addressable by :meth:`get_followup`,
+        :meth:`update_followup` or :meth:`remove_followup` — those answer 404
+        ``not_found`` for them. Change inline follow-ups with
+        ``update(campaign_id, {"followups": [...]})`` while it is a draft.
         POST /campaigns/:id/followups"""
-        return http_client.request("POST", f"/campaigns/{_e(campaign_id)}/followups", params)
+        return http_client.request(
+            "POST", f"/campaigns/{_e(campaign_id)}/followups", params, options
+        )
 
     @classmethod
     def get_followup(cls, campaign_id, followup_id):
@@ -243,7 +291,9 @@ class Campaigns:
         ``delay_hours``, ``subject``, ``html``, ``status``, ``run_at``,
         ``sent_count``, ``mode`` ('manual' | 'auto'), ``auto_followup``,
         ``content_version``, ``active`` and ``delivery_counts`` (``pending``,
-        ``sending``, ``sent``, ``failed``, ``canceled``).
+        ``sending``, ``sent``, ``failed``, ``canceled``). Only follow-ups made
+        by :meth:`create_followup`; an inline (``mode: "legacy"``) one is a 404
+        ``not_found``.
         GET /campaigns/:id/followups/:followup_id"""
         return http_client.request(
             "GET", f"/campaigns/{_e(campaign_id)}/followups/{_e(followup_id)}"
@@ -254,7 +304,9 @@ class Campaigns:
         """Replace a follow-up. Send the FULL body again (it is validated like
         :meth:`create_followup`), plus ``resend_previously_sent`` to also send
         the edit to recipients it already reached. Returns
-        ``{"object": "campaign_followup", "id", "recipients"}``.
+        ``{"object": "campaign_followup", "id", "recipients"}``. Only
+        follow-ups made by :meth:`create_followup`; an inline
+        (``mode: "legacy"``) one is a 404 ``not_found``.
         PATCH /campaigns/:id/followups/:followup_id"""
         return http_client.request(
             "PATCH", f"/campaigns/{_e(campaign_id)}/followups/{_e(followup_id)}", params
@@ -263,7 +315,9 @@ class Campaigns:
     @classmethod
     def remove_followup(cls, campaign_id, followup_id):
         """Cancel a follow-up (not a hard delete). Returns
-        ``{"object": "campaign_followup", "id", "canceled": True}``.
+        ``{"object": "campaign_followup", "id", "canceled": True}``. Only
+        follow-ups made by :meth:`create_followup`; an inline
+        (``mode: "legacy"``) one is a 404 ``not_found``.
         DELETE /campaigns/:id/followups/:followup_id"""
         return http_client.request(
             "DELETE", f"/campaigns/{_e(campaign_id)}/followups/{_e(followup_id)}"

@@ -86,9 +86,13 @@ public class WebhookCreated
 }
 
 /// <summary>
-/// Result of a synchronous test delivery (POST /webhooks/:id/test).
-/// A failed delivery is still HTTP 200 — branch on <see cref="Ok"/>, never on
-/// the fact that the call returned without throwing.
+/// Result of a synchronous test delivery (POST /webhooks/:id/test) that your
+/// endpoint ACCEPTED. A failed delivery is not returned: the API answers 422
+/// and <see cref="ISendDart.WebhookTestAsync"/> throws a
+/// <see cref="SendDartException"/> named <c>webhook_delivery_failed</c>, with
+/// these same fields in <see cref="SendDartException.Extra"/>
+/// (<c>delivered</c> false, <c>status</c>, <c>error</c>). Before 1.2.0 a failed
+/// test came back here with <see cref="Ok"/> false.
 /// </summary>
 public class WebhookTestResult
 {
@@ -99,19 +103,24 @@ public class WebhookTestResult
     public string Id { get; set; } = null!;
 
     /// <summary>
-    /// Whether your endpoint accepted the test delivery. THIS is the outcome —
-    /// the request itself succeeds either way.
+    /// Whether your endpoint accepted the test delivery — <c>true</c> on every
+    /// result this SDK returns (a failure throws <c>webhook_delivery_failed</c>).
     /// </summary>
     [JsonPropertyName("ok")]
     public bool Ok { get; set; }
+
+    /// <summary>Whether the test event was delivered (<c>true</c> here); null from an older server.</summary>
+    [JsonPropertyName("delivered")]
+    public bool? Delivered { get; set; }
 
     /// <summary>The endpoint's HTTP status, when it responded at all.</summary>
     [JsonPropertyName("status")]
     public int? Status { get; set; }
 
     /// <summary>
-    /// Why the delivery failed when <see cref="Ok"/> is false, e.g.
-    /// <c>lookup_failed</c> or <c>webhook missing or disabled</c>.
+    /// Why a delivery failed, e.g. <c>lookup_failed</c> — on the
+    /// <c>webhook_delivery_failed</c> error's <see cref="SendDartException.Extra"/>
+    /// rather than here since 1.2.0.
     /// </summary>
     [JsonPropertyName("error")]
     public string? Error { get; set; }

@@ -9,7 +9,10 @@ class SendDartError(Exception):
     Carries the ``{statusCode, name, message}`` body returned by the
     SendDart API on non-2xx responses. ``status_code`` is 0 for
     transport-level failures (``name`` = ``network_error``) and for
-    client-side configuration errors (``name`` = ``missing_api_key``).
+    client-side errors raised before any request: ``missing_api_key``,
+    ``validation_error`` (an empty, ``.`` or ``..`` id in a request path) and
+    ``pagination_error`` (:func:`senddart.auto_paginate` given ``has_more``
+    with no cursor to follow).
 
     Match on :attr:`name`, never on :attr:`message` — messages are scrubbed of
     provider identifiers server-side and are not a stable contract. Some
@@ -26,7 +29,16 @@ class SendDartError(Exception):
       ``reputation_limit_exceeded``).
     * :attr:`sent` / :attr:`sent_count` — a ``POST /emails/batch`` that failed
       part way through, naming the emails that DID go out.
+    * :attr:`errors` / :attr:`failed_index` — the batch emails left out because
+      they could not be mailed (``{"index", "name", "message"}``), and the
+      position of the email that stopped a partial batch.
     * :attr:`retry_after` — the ``Retry-After`` header in seconds, when set.
+      The client waits out up to 30 seconds itself; a longer wait is not slept
+      on — the error is raised at once with the value here, for you to
+      schedule.
+    * :attr:`contacts` / :attr:`runs_left` — 409
+      ``insufficient_automation_runs`` from enabling a scheduled automation
+      bigger than the runs left; repeat with ``allow_partial: True``.
     * :attr:`waiting` / :attr:`oldest` — 409 ``waiting_enrollments`` from
       enabling an automation whose contacts have waited over an hour; repeat
       the update with ``on_waiting`` (``"resume"`` or ``"skip_waiting"``).
@@ -124,6 +136,36 @@ class SendDartError(Exception):
         iterated unconditionally."""
         value = self.body.get("sent")
         return value if isinstance(value, list) else []
+
+    @property
+    def errors(self):
+        """The emails of a batch that were left out because they could not be
+        mailed, as ``[{"index", "name", "message"}]`` by position in the
+        request. ``[]`` on every other error."""
+        value = self.body.get("errors")
+        return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
+
+    @property
+    def contacts(self):
+        """On a 409 ``insufficient_automation_runs``, how many contacts the
+        scheduled automation would enrol; else ``None``."""
+        value = self.body.get("contacts")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    @property
+    def runs_left(self):
+        """On a 409 ``insufficient_automation_runs``, the automation runs the
+        plan has left; else ``None``. Repeat the update with
+        ``allow_partial: True`` to enable the automation anyway."""
+        value = self.body.get("runs_left")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    @property
+    def failed_index(self):
+        """On a batch that failed part way through, the position of the email
+        that stopped it; else ``None``."""
+        value = self.body.get("failed_index")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     @property
     def sent_count(self):

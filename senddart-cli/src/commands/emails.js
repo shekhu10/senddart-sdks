@@ -1,13 +1,11 @@
 'use strict';
 
 const fs = require('node:fs');
-const path = require('node:path');
 
-const { CliError, collect, append, parseJson, clean, withPagination, pagination, saveFile } = require('../helpers');
-
-/** Server-side attachment caps (decoded bytes) — mirrored so we fail before uploading. */
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-const MAX_ATTACHMENTS_TOTAL = 40 * 1024 * 1024;
+const {
+  CliError, collect, append, parseJson, clean, withPagination, pagination, saveFile,
+  readAttachments, ATTACHMENT_HELP, ATTACHMENT_URL_HELP,
+} = require('../helpers');
 
 /**
  * Accepted `Idempotency-Key` length, 1-<max> characters measured after the
@@ -15,54 +13,15 @@ const MAX_ATTACHMENTS_TOTAL = 40 * 1024 * 1024;
  * Mirrored from `IDEMPOTENCY_KEY_MAX_LENGTH` in the senddart SDK so the
  * `--idempotency-key` help text cannot drift from the documented rule.
  *
- * Unlike the attachment caps above this is NOT pre-checked: the key is sent as
- * given and the server is the authority (400 invalid_idempotency_key). Only
- * `emails send`, `emails batch`, inbound reply/forward and `campaigns test`
- * honour the header at all.
+ * Unlike the local attachment limit (readAttachments in ../helpers) this is
+ * NOT pre-checked: the key is sent as given and the server is the authority
+ * (400 invalid_idempotency_key). Only
+ * `emails send`, `emails batch`, inbound reply/forward, `campaigns create`,
+ * `campaigns followup-create`, `campaigns test` and the inbox thread
+ * reply/forward and draft send honour the header at all.
  */
 const IDEMPOTENCY_KEY_MAX_LENGTH = 255;
 const IDEMPOTENCY_KEY_HELP = `idempotency key for safe retries (1-${IDEMPOTENCY_KEY_MAX_LENGTH} characters)`;
-
-/**
- * Build the `attachments` array from `--attachment <path>` (read + base64) and
- * `--attachment-url <url>` (fetched server-side). Local files are size-checked
- * against the same caps the API enforces so an oversized send fails instantly.
- */
-function readAttachments(opts) {
-  const files = opts.attachment || [];
-  const urls = opts.attachmentUrl || [];
-  if (!files.length && !urls.length) return undefined;
-
-  let total = 0;
-  const attachments = files.map((filePath) => {
-    let buf;
-    try {
-      buf = fs.readFileSync(filePath);
-    } catch (err) {
-      throw new CliError(`Cannot read --attachment ${filePath}: ${err.message}`);
-    }
-    if (buf.length > MAX_ATTACHMENT_BYTES) {
-      throw new CliError(
-        `Attachment ${path.basename(filePath)} is ${buf.length} bytes; the limit is 25 MB per file.`,
-      );
-    }
-    total += buf.length;
-    return { filename: path.basename(filePath), content: buf.toString('base64') };
-  });
-  if (total > MAX_ATTACHMENTS_TOTAL) {
-    throw new CliError(`Attachments total ${total} bytes; the limit is 40 MB per message.`);
-  }
-  for (const url of urls) {
-    let parsed;
-    try {
-      parsed = new URL(url);
-    } catch {
-      throw new CliError(`Invalid URL for --attachment-url: ${url}`);
-    }
-    attachments.push({ filename: path.basename(parsed.pathname) || 'attachment', path: url });
-  }
-  return attachments;
-}
 
 /** Resolve the batch payload array from --file or --data, with friendly errors. */
 function readBatchPayloads(opts) {
@@ -108,8 +67,8 @@ function register({ group, leaf, act }) {
       .option('--template-alias <alias>', "send using a saved template by its alias")
       .option('--variables <json>', 'template variables as a JSON object')
       .option('--headers <json>', 'custom headers as a JSON object')
-      .option('--attachment <path>', 'file to attach (repeatable; max 25 MB each, 40 MB total)', append)
-      .option('--attachment-url <url>', 'hosted file to attach by URL (repeatable)', append)
+      .option('--attachment <path>', ATTACHMENT_HELP.withUrl, append)
+      .option('--attachment-url <url>', ATTACHMENT_URL_HELP, append)
       .option('--scheduled-at <when>', "ISO 8601 timestamp, or a phrase like 'in 1 min' (max 30 days ahead)")
       .option('--topic-id <id>', 'drop recipients unsubscribed from this topic')
       .option('--idempotency-key <key>', IDEMPOTENCY_KEY_HELP),

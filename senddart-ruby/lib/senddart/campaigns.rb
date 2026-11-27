@@ -11,12 +11,19 @@ module SendDart
       # Optional scheduling params: `schedule_timezone` (IANA zone the schedule +
       # daily batching are evaluated in, e.g. "America/New_York") and
       # `daily_batch_size` (max recipients per batch-day, 1-100000).
-      def create(params)
+      # Pass { idempotency_key: "..." } as the second argument: a retried
+      # create with the same key cannot create or send a second campaign.
+      def create(params, options = {})
         Client.require_domain!(params, "Campaigns.create")
-        Client.request(:post, "/campaigns", body: params)
+        Client.request(:post, "/campaigns", body: params, options: options)
       end
 
-      # GET /campaigns/:id (carries "updated_at")
+      # GET /campaigns/:id (carries "updated_at"). "followups" lists every
+      # follow-up with its "mode": "manual" / "auto" ones were added with
+      # create_followup and are the only ones get_followup, update_followup
+      # and delete_followup can address; a "legacy" one was created inline
+      # (the `followups` param of create/update) and answers 404 there —
+      # replace those through `update(id, { followups: [...] })` instead.
       def get(campaign_id)
         Client.request(:get, "/campaigns/#{Client.path_escape(campaign_id)}")
       end
@@ -39,6 +46,19 @@ module SendDart
       # Send now, or schedule with { scheduled_at: "..." }. An optional
       # `schedule_timezone` (IANA name) is persisted onto the campaign so daily
       # batching evaluates batch-days in that zone. POST /campaigns/:id/send
+      #
+      # Pass `recipient_limit:` (an Integer, 1-100000) to send a manual batch:
+      # only that many of the recipients not mailed yet, now or at
+      # `scheduled_at`. Repeat it to work through the audience batch by batch
+      # (a `sent` campaign accepts another batch; `batches` shows the history).
+      # Not available on A/B or recurring campaigns.
+      #   SendDart::Campaigns.send(id, { recipient_limit: 500 })
+      #
+      # Returns { "id" } — plus, as the API reports them, "status" ("queued",
+      # or "scheduled" for a future `scheduled_at`), "scheduled_at" (nil unless
+      # scheduled) and "recipients" (how many this send covers), and for a
+      # manual batch "batch_id" and "selected_count". Read the extras with
+      # `result["status"]` etc.; a key the server did not send is absent.
       def send(campaign_id, params = {})
         Client.request(:post, "/campaigns/#{Client.path_escape(campaign_id)}/send", body: params)
       end
@@ -139,20 +159,27 @@ module SendDart
       end
 
       # Add a follow-up to a `sending`/`sent` campaign (at most 5 active).
+      # These follow-ups ("mode" "manual" or "auto") are the ones the
+      # get/update/delete_followup methods address; a follow-up created inline
+      # with the campaign ("mode" "legacy") is not — see `get`.
       # POST /campaigns/:id/followups (write + send scope) — params:
       #   { condition: "delivered" | "opened" | "clicked" | "replied",
       #     delay_days: 0-7, delay_hours: 0-23, html: "...",
       #     subject: "..." (omit or "" to reuse the campaign's),
       #     auto_followup: true | false }
       # Returns { "object" => "campaign_followup", "id", "recipients" }.
-      def create_followup(campaign_id, params)
-        Client.request(:post, "/campaigns/#{Client.path_escape(campaign_id)}/followups", body: params)
+      # Pass { idempotency_key: "..." } as the third argument: a retried
+      # create with the same key cannot create or send a second follow-up.
+      def create_followup(campaign_id, params, options = {})
+        Client.request(:post, "/campaigns/#{Client.path_escape(campaign_id)}/followups", body: params, options: options)
       end
 
       # GET /campaigns/:id/followups/:followup_id — the follow-up with its
       # "condition", "delay_days", "delay_hours", "subject", "html", "status",
       # "mode" ("manual" | "auto"), "run_at", "sent_count", "active" and
       # "delivery_counts" ({ "pending", "sending", "sent", "failed", "canceled" }).
+      # A 404 `not_found` for an id taken from Campaigns.get means that
+      # follow-up is a "legacy" (inline) one — see `get`.
       def get_followup(campaign_id, followup_id)
         Client.request(:get, "/campaigns/#{Client.path_escape(campaign_id)}/followups/#{Client.path_escape(followup_id)}")
       end

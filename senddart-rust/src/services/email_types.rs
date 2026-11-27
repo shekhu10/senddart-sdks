@@ -531,6 +531,10 @@ impl ForwardReceivedEmailOptions {
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateEmailResponse {
     pub id: String,
+    /// The original files a forward of a received email could not attach;
+    /// empty everywhere else and when every file went.
+    #[serde(default)]
+    pub skipped_attachments: Vec<String>,
 }
 
 /// `{ data: [{ id }, …] }` returned by a batch send.
@@ -554,6 +558,11 @@ pub struct SendEmailBatchResponse {
     pub queued: bool,
     /// How many emails were queued. `None` on the inline path.
     pub queued_count: Option<u64>,
+    /// The emails left out because they could not be mailed at all, by their
+    /// position in the request; empty when none were. The rest of the batch
+    /// was still sent, and [`data`](Self::data) holds those in request order.
+    #[serde(default)]
+    pub errors: Vec<crate::types::BatchItemError>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -703,9 +712,27 @@ where
     Ok(Option::<u64>::deserialize(deserializer)?.unwrap_or(0))
 }
 
+/// Read an id the API may send as a JSON string or a JSON number, as a
+/// string (`null`, absent or any other type reads as `None`).
+///
+/// Attachments stored before ids were strings carry a numeric one; a plain
+/// `Option<String>` would fail the whole received email on it.
+fn string_or_number<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::String(s)) => Some(s),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
 /// One attachment of a RECEIVED email.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReceivedAttachment {
+    /// The id to download by — a string even when the API sent a number.
+    #[serde(default, deserialize_with = "string_or_number")]
     pub id: Option<String>,
     pub filename: Option<String>,
     pub content_type: Option<String>,

@@ -29,7 +29,9 @@ pub struct WebhookEvent {
     pub error: Option<String>,
     pub created_at: String,
     pub last_attempt_at: String,
-    /// The body that was sent — `webhooks.get_event` only.
+    /// The exact JSON body that was posted to the endpoint — the envelope
+    /// `{ type, created_at, data }`, with the event's fields under `data`.
+    /// `webhooks.get_event` only.
     #[serde(default)]
     pub payload: Option<Value>,
 }
@@ -49,12 +51,17 @@ pub struct WebhookEventAttempt {
     pub created_at: String,
 }
 
-/// Answer of `webhooks.replay_event`: the new attempt and the event after it.
+/// Answer of `webhooks.replay_event` when the endpoint took the replay: the
+/// new attempt and the event after it. A replay it did not take is an
+/// `Err` instead (see `replay_event`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct WebhookEventReplay {
     /// `webhook_event_replay`.
     pub object: String,
     pub id: String,
+    /// `Some(true)` on a returned replay.
+    #[serde(default)]
+    pub delivered: Option<bool>,
     pub attempt: WebhookEventAttempt,
     pub event: WebhookEvent,
 }
@@ -160,7 +167,11 @@ impl WebhooksSvc {
 
     /// Send one event again now (same payload and id, one attempt, no
     /// automatic retries). A disabled endpoint, one that no longer listens for
-    /// the type, or a test event is a `422 validation_error`.
+    /// the type, or a test event is a `422 validation_error`. When the
+    /// endpoint does not take the replay, the call returns
+    /// [`Error::Api`](crate::Error::Api) named `webhook_delivery_failed`
+    /// (`422`) whose `body` holds `delivered: false`, the new `attempt` and
+    /// the `event`.
     /// `POST /webhooks/:id/events/:event_id/replay`
     pub async fn replay_event(
         &self,

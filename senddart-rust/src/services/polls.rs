@@ -52,6 +52,10 @@ impl PollsSvc {
     }
 
     /// One summary row per email that has poll responses. `GET /polls`
+    ///
+    /// Poll rows have no `id`: they are paged by [`Poll::email_id`]. While
+    /// `has_more` is true, pass the last row's `email_id` as
+    /// [`PaginationParams::with_after`] to read the next page.
     pub async fn list(&self, params: Option<PaginationParams>) -> Result<ListResponse<Poll>> {
         let req = self
             .config

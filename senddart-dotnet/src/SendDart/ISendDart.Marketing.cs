@@ -7,7 +7,27 @@ public partial interface ISendDart
     /// <summary>Create a campaign. <c>options.Domain</c> is REQUIRED (names the contact pool it targets). POST /campaigns</summary>
     Task<IdResponse> CampaignCreateAsync(CampaignCreateOptions options, CancellationToken cancellationToken = default);
 
-    /// <summary>Retrieve a campaign (includes statistics/followups/list_address). GET /campaigns/:id</summary>
+    /// <summary>
+    /// <see cref="CampaignCreateAsync"/> with a stable operation key, sent as
+    /// <c>Idempotency-Key</c> (1–255 characters; null or empty sends none): a
+    /// retried create with the same key cannot create — or, with
+    /// <c>Send = true</c>, send — a second campaign. A separate method so the
+    /// existing cancellation-token overload is preserved. POST /campaigns
+    /// </summary>
+    Task<IdResponse> CampaignCreateWithIdempotencyKeyAsync(CampaignCreateOptions options, string? idempotencyKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Retrieve a campaign (includes statistics/followups/list_address). GET /campaigns/:id
+    /// <para>
+    /// <see cref="Campaign.Followups"/> lists every follow-up with its
+    /// <see cref="CampaignFollowupInfo.Mode"/>. <c>manual</c> / <c>auto</c> ones
+    /// were added with <see cref="CampaignCreateFollowupAsync"/> and are the only
+    /// ones the Retrieve/Update/DeleteFollowup methods can address. A
+    /// <c>legacy</c> one was created inline (<c>Followups</c> on create/update)
+    /// and answers 404 there — replace those through
+    /// <see cref="CampaignUpdateAsync"/> instead.
+    /// </para>
+    /// </summary>
     Task<Campaign> CampaignRetrieveAsync(string campaignId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -34,9 +54,19 @@ public partial interface ISendDart
     /// Send (or schedule) a campaign with <see cref="CampaignSendOptions"/> —
     /// <c>scheduled_at</c> plus an optional IANA <c>schedule_timezone</c>,
     /// persisted onto the campaign so daily batching evaluates batch-days in
-    /// that zone. POST /campaigns/:id/send
+    /// that zone, and an optional <c>RecipientLimit</c> for a manual batch.
+    /// POST /campaigns/:id/send
     /// </summary>
     Task<IdResponse> CampaignSendAsync(string campaignId, CampaignSendOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <see cref="CampaignSendAsync(string, CampaignSendOptions, CancellationToken)"/>
+    /// returning the whole answer: <c>Status</c> (<c>queued</c> or
+    /// <c>scheduled</c>), <c>ScheduledAt</c>, <c>Recipients</c> and, for a manual
+    /// batch (<see cref="CampaignSendOptions.RecipientLimit"/>), <c>BatchId</c> and
+    /// <c>SelectedCount</c>. POST /campaigns/:id/send
+    /// </summary>
+    Task<CampaignSendResult> CampaignSendDetailedAsync(string campaignId, CampaignSendOptions options, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Stop a campaign before it finishes fanning out. Accepted only on
@@ -162,6 +192,14 @@ public partial interface ISendDart
     /// </summary>
     Task<CampaignFollowupWriteResult> CampaignCreateFollowupAsync(string campaignId, CampaignFollowupCreateOptions options, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// <see cref="CampaignCreateFollowupAsync"/> with a stable operation key,
+    /// sent as <c>Idempotency-Key</c> (1–255 characters; null or empty sends
+    /// none): a retried create with the same key cannot create or send a second
+    /// follow-up. POST /campaigns/:id/followups
+    /// </summary>
+    Task<CampaignFollowupWriteResult> CampaignCreateFollowupWithIdempotencyKeyAsync(string campaignId, CampaignFollowupCreateOptions options, string? idempotencyKey, CancellationToken cancellationToken = default);
+
     /// <summary>Retrieve a follow-up with its delivery counts. GET /campaigns/:id/followups/:followupId</summary>
     Task<CampaignFollowupDetail> CampaignRetrieveFollowupAsync(string campaignId, string followupId, CancellationToken cancellationToken = default);
 
@@ -256,7 +294,10 @@ public partial interface ISendDart
 
     /// <summary>
     /// List templates in one folder (<c>FolderId</c>), or in none
-    /// (<see cref="TemplateListOptions.RootFolder"/>). GET /templates?folder_id=
+    /// (<see cref="TemplateListOptions.RootFolder"/>), optionally narrowed by
+    /// <c>Search</c> (name, alias or subject) and <c>Status</c> (<c>draft</c> |
+    /// <c>published</c>). The filters combine; a null one is not sent.
+    /// GET /templates?folder_id=&amp;search=&amp;status=
     /// </summary>
     Task<ListResponse<TemplateListItem>> TemplateListAsync(TemplateListOptions options, CancellationToken cancellationToken = default);
 

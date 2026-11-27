@@ -23,6 +23,13 @@ public partial interface ISendDart
     /// <see cref="AutomationUpdateOptions.OnWaiting"/> set to <c>resume</c> or
     /// <c>skip_waiting</c>. That 409 is not retried automatically.
     /// </para>
+    /// <para>
+    /// Enabling a scheduled automation whose contact pool is larger than the
+    /// automation runs left answers 409 <c>insufficient_automation_runs</c>
+    /// (<c>contacts</c> / <c>runs_left</c> in <see cref="SendDartException.Extra"/>);
+    /// repeat with <see cref="AutomationUpdateOptions.AllowPartial"/> true to
+    /// enable it anyway. Not retried automatically.
+    /// </para>
     /// </summary>
     Task<Automation> AutomationUpdateAsync(string automationId, AutomationUpdateOptions options, CancellationToken cancellationToken = default);
 
@@ -93,8 +100,9 @@ public partial interface ISendDart
     /// </summary>
     /// <param name="options">The event to ingest.</param>
     /// <param name="idempotencyKey">
-    /// Sent as <c>Idempotency-Key</c>, but the API honours that header on
-    /// <c>POST /emails</c>, <c>POST /emails/batch</c>, and received-email reply/forward ONLY — it is ignored
+    /// Sent as <c>Idempotency-Key</c>, but the API honours that header only on
+    /// the sends and campaign creates listed on
+    /// <see cref="SendDartClient.MaxIdempotencyKeyLength"/> — it is ignored
     /// here, so a retry ingests a SECOND event and can enroll the contact
     /// twice. De-duplicate on your side instead. The 1–255 length rule
     /// (<see cref="SendDartClient.MaxIdempotencyKeyLength"/>) is enforced by
@@ -106,8 +114,9 @@ public partial interface ISendDart
     /// <summary>Create a custom-event definition (name + optional payload schema). POST /events</summary>
     /// <param name="options">The definition to create.</param>
     /// <param name="idempotencyKey">
-    /// Sent as <c>Idempotency-Key</c>, but the API honours that header on
-    /// <c>POST /emails</c>, <c>POST /emails/batch</c>, and received-email reply/forward ONLY — it has no effect
+    /// Sent as <c>Idempotency-Key</c>, but the API honours that header only on
+    /// the sends and campaign creates listed on
+    /// <see cref="SendDartClient.MaxIdempotencyKeyLength"/> — it has no effect
     /// here. The 1–255 length rule
     /// (<see cref="SendDartClient.MaxIdempotencyKeyLength"/>) is enforced by
     /// the server, not by this client.
@@ -155,8 +164,12 @@ public partial interface ISendDart
     /// Send a synchronous test delivery and return the endpoint's live result.
     /// POST /webhooks/:id/test
     /// <para>
-    /// A failed delivery is still HTTP 200, so this does NOT throw when your
-    /// endpoint rejects the test — read <see cref="WebhookTestResult.Ok"/>.
+    /// A FAILED delivery throws <see cref="SendDartException"/> named
+    /// <c>webhook_delivery_failed</c> (HTTP 422) with the attempt's
+    /// <c>delivered</c> / <c>status</c> / <c>error</c> in
+    /// <see cref="SendDartException.Extra"/>; a disabled endpoint is a 422
+    /// <c>validation_error</c>. (Before 1.2.0 a failed test returned
+    /// <see cref="WebhookTestResult.Ok"/> false.)
     /// </para>
     /// </summary>
     Task<WebhookTestResult> WebhookTestAsync(string webhookId, CancellationToken cancellationToken = default);
@@ -167,7 +180,10 @@ public partial interface ISendDart
     /// <summary>What this endpoint was sent, newest first (one row per message id). GET /webhooks/:id/events</summary>
     Task<ListResponse<WebhookEvent>> WebhookListEventsAsync(string webhookId, WebhookListEventsOptions? options = null, CancellationToken cancellationToken = default);
 
-    /// <summary>One event, with the payload that was sent. GET /webhooks/:id/events/:event_id</summary>
+    /// <summary>
+    /// One event, with the payload that was sent (the posted envelope
+    /// <c>{ type, created_at, data }</c>). GET /webhooks/:id/events/:event_id
+    /// </summary>
     Task<WebhookEvent> WebhookRetrieveEventAsync(string webhookId, string eventId, CancellationToken cancellationToken = default);
 
     /// <summary>Every delivery attempt of one event. GET /webhooks/:id/events/:event_id/attempts</summary>
@@ -175,8 +191,11 @@ public partial interface ISendDart
 
     /// <summary>
     /// Send one event again, now (same payload and message id, one attempt, no
-    /// automatic retries). A disabled endpoint, one no longer listening for the
-    /// type, or a test event is a 422. Write scope.
+    /// automatic retries). A replay whose delivery failed throws
+    /// <see cref="SendDartException"/> <c>webhook_delivery_failed</c> (422) with
+    /// <c>attempt</c> and <c>event</c> in <see cref="SendDartException.Extra"/>.
+    /// A disabled endpoint, one no longer listening for the type, or a test
+    /// event is a 422 <c>validation_error</c>. Write scope.
     /// POST /webhooks/:id/events/:event_id/replay
     /// </summary>
     Task<WebhookEventReplay> WebhookReplayEventAsync(string webhookId, string eventId, CancellationToken cancellationToken = default);

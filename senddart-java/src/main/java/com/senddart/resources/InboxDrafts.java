@@ -49,7 +49,10 @@ public final class InboxDrafts extends Resource {
     /**
      * Send the draft from the inbox address, file it in its conversation and
      * remove the draft. Answers {@code { object: 'email', id, inbox_id,
-     * thread_id }}. Needs a full-access key. {@code POST /inboxes/:id/drafts/:draftId/send}
+     * thread_id, suppressed }} ({@code suppressed}: recipients left out because
+     * they are on the suppression list; {@code skipped_attachments}, when
+     * present: original files that could not be attached). Needs a full-access
+     * key. {@code POST /inboxes/:id/drafts/:draftId/send}
      */
     public SendDartResponse send(String inboxId, String draftId) {
         return send(inboxId, draftId, null);

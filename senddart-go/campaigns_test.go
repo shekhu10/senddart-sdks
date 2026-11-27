@@ -303,3 +303,66 @@ func TestCampaignsUpdateSendsSetValues(t *testing.T) {
 		t.Fatalf("Update: %v", err)
 	}
 }
+
+// A manual batch: recipient_limit is sent only when set, and SendDetailed
+// reads both today's batch answer and the fuller one the route is moving to.
+func TestCampaignsSendRecipientLimitAndDetailedResult(t *testing.T) {
+	answers := []string{
+		`{"id":"cmp_1","batch_id":"cb_1","selected_count":250}`,
+		`{"id":"cmp_1","status":"scheduled","scheduled_at":"2026-12-01T09:00:00.000Z","recipients":250}`,
+		`{"id":"cmp_1","status":"queued","scheduled_at":null,"recipients":1200}`,
+		`{"id":"cmp_1"}`,
+	}
+	var bodies []map[string]any
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/campaigns/cmp_1/send" {
+			t.Errorf("%s %s, want POST /campaigns/cmp_1/send", r.Method, r.URL.Path)
+		}
+		bodies = append(bodies, decodeBody(t, r))
+		w.Write([]byte(answers[len(bodies)-1]))
+	})
+
+	batch, err := client.Campaigns.SendDetailed("cmp_1", &SendCampaignRequest{RecipientLimit: 250})
+	if err != nil || batch.Id != "cmp_1" || batch.BatchId != "cb_1" || batch.SelectedCount != 250 {
+		t.Fatalf("batch answer = %+v, %v", batch, err)
+	}
+	if got := bodies[0]["recipient_limit"]; got != float64(250) || len(bodies[0]) != 1 {
+		t.Errorf("body = %#v, want only recipient_limit 250", bodies[0])
+	}
+
+	scheduled, err := client.Campaigns.SendDetailed("cmp_1", &SendCampaignRequest{RecipientLimit: 250, ScheduledAt: "in 1 hour"})
+	if err != nil || scheduled.Status != "scheduled" || scheduled.ScheduledAt != "2026-12-01T09:00:00.000Z" || scheduled.Recipients != 250 {
+		t.Fatalf("scheduled answer = %+v, %v", scheduled, err)
+	}
+
+	now, err := client.Campaigns.SendDetailed("cmp_1", nil)
+	if err != nil || now.Status != "queued" || now.ScheduledAt != "" || now.Recipients != 1200 || now.BatchId != "" {
+		t.Fatalf("send-now answer = %+v, %v", now, err)
+	}
+	if len(bodies[2]) != 0 {
+		t.Errorf("nil params body = %#v, want {} (no recipient_limit)", bodies[2])
+	}
+
+	// Send keeps returning the id, with or without a limit.
+	plain, err := client.Campaigns.Send("cmp_1", &SendCampaignRequest{RecipientLimit: 10})
+	if err != nil || plain.Id != "cmp_1" || bodies[3]["recipient_limit"] != float64(10) {
+		t.Fatalf("Send = %+v, %v; body %#v", plain, err, bodies[3])
+	}
+}
+
+// Inline follow-ups come back marked "legacy" so a caller can tell them from
+// the ones the follow-up methods can address.
+func TestCampaignFollowupsCarryMode(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"object":"campaign","id":"cmp_1","followups":[` +
+			`{"id":"fu_1","condition":"not_opened","mode":"legacy","delivery_counts":{}},` +
+			`{"id":"fu_2","condition":"opened","mode":"auto","auto_followup":true,"active":true}]}`))
+	})
+	c, err := client.Campaigns.Get("cmp_1")
+	if err != nil || len(c.Followups) != 2 {
+		t.Fatalf("Get = %+v, %v", c, err)
+	}
+	if c.Followups[0].Mode != "legacy" || c.Followups[1].Mode != "auto" || !c.Followups[1].AutoFollowup {
+		t.Errorf("follow-up modes = %q, %q", c.Followups[0].Mode, c.Followups[1].Mode)
+	}
+}

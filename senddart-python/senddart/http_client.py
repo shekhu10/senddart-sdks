@@ -16,13 +16,14 @@ from .exceptions import SendDartError
 DEFAULT_BASE_URL = "https://www.senddart.com/api"
 
 # Keep in sync with pyproject.toml "version".
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 USER_AGENT = f"senddart-python/{VERSION}"
 
 # The API accepts an Idempotency-Key of 1-255 characters (measured after the
 # server trims the value -- the storage column is VARCHAR(255), so 255, not
 # 256) and rejects anything else with `invalid_idempotency_key` (400). Only
-# POST /emails, POST /emails/batch, received-email reply/forward, campaign test sends, and inbox
+# POST /emails, POST /emails/batch, received-email reply/forward, campaign
+# create, campaign follow-up create, campaign test sends, and inbox
 # reply/forward/draft send read the header at all; every other endpoint ignores it, so a retry there
 # creates a second resource.
 #
@@ -34,9 +35,25 @@ IDEMPOTENCY_KEY_MAX_LENGTH = 255
 # module-level `senddart.timeout` (seconds) and `senddart.max_retries`.
 DEFAULT_TIMEOUT = 30.0  # seconds
 DEFAULT_MAX_RETRIES = 2
+# The longest the client sleeps before a retry. A longer Retry-After is not
+# waited out (nor cut short -- an early retry is refused again): the error is
+# raised at once with `retry_after` set, for the caller to schedule.
+MAX_RETRY_WAIT = 30.0  # seconds
 # Only 429/503 are candidates. _retry_allowed also checks progress and whether
 # a write was rejected before processing or protected by an operation key.
 _RETRYABLE_STATUS = (429, 503)
+# Routes whose server-side budget is longer than the 30s default, with the
+# shortest time (seconds) the client waits on them. Giving up earlier abandons
+# work the server is still doing -- and a batch abandoned mid-request cannot
+# tell what was already sent. POST only; matched on the path without its query.
+_TIMEOUT_FLOORS = (
+    (re.compile(r"^/emails/batch$"), 120.0),
+    (re.compile(r"^/(?:audiences/[^/]+/)?contacts/batch$"), 120.0),
+    (re.compile(r"^/audiences/[^/]+/contacts/import(?:/preview)?$"), 300.0),
+    (re.compile(r"^/audiences/[^/]+/contacts/import-sheet$"), 120.0),
+    (re.compile(r"^/automations/[^/]+/ai$"), 120.0),
+    (re.compile(r"^/segments/[^/]+/move$"), 300.0),
+)
 # Sends the server deduplicates by Idempotency-Key (one send per key for 24h):
 # POST /emails, /emails/batch, received-email reply/forward, inbox
 # reply/forward and inbox draft send. A generic 503 on a write is retried only
@@ -56,13 +73,37 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirectHandler())
 
 
+def timeout_for(method, path, timeout):
+    """The timeout (seconds) one request really uses: the configured
+    ``senddart.timeout``, raised to the route's floor on a long-running route.
+    A disabled timeout (``<= 0``) stays disabled, and a configured value above
+    the floor is kept."""
+    if timeout <= 0 or method != "POST":
+        return timeout
+    bare = path.split("?", 1)[0]
+    for route, floor in _TIMEOUT_FLOORS:
+        if route.search(bare):
+            return max(timeout, floor)
+    return timeout
+
+
 def _retry_allowed(req, status, body):
     count = body.get("sent_count")
     if (body.get("id") or (isinstance(count, (int, float)) and count > 0)
             or body.get("sent") or body.get("reserved")
             or body.get("name") == "batch_incomplete"):
         return False
-    if status != 503 or req.get_method() in ("GET", "HEAD"):
+    if status == 429:
+        # Only a throttle clears by waiting. Every other 429 is a quota
+        # (daily/monthly sends, contacts, automations, AI credits, active keys)
+        # that stays refused until the plan, the period or the account changes
+        # -- retrying it only delays the answer and spends the rate limit.
+        if body.get("name") == "rate_limit_exceeded":
+            return True
+        reputation = body.get("reputation")
+        return (body.get("name") == "reputation_limit_exceeded"
+                and isinstance(reputation, dict) and reputation.get("retryable") is True)
+    if req.get_method() in ("GET", "HEAD"):
         return True
     if body.get("name") in ("service_unavailable", "sending_service_unavailable",
                             "sending_configuration_unavailable", "contacts_busy", "contacts_timeout"):
@@ -73,8 +114,21 @@ def _retry_allowed(req, status, body):
 
 def path_escape(value):
     """Percent-encode a path segment so an id like ``../api-keys`` can't
-    traverse the URL path and forge a request to a different endpoint."""
-    return quote(str(value), safe="")
+    traverse the URL path and forge a request to a different endpoint.
+
+    An empty id, ``.`` and ``..`` raise :class:`SendDartError` (status 0,
+    ``validation_error``) before any request: percent-encoding leaves them as
+    they are and a URL parser then collapses them, so
+    ``/audiences/aud_1/contacts/..`` would address the audience itself and an
+    empty id the whole collection."""
+    text = str(value)
+    if text in ("", ".", ".."):
+        raise SendDartError(
+            0,
+            "validation_error",
+            'An id used in the request path cannot be empty, "." or "..".',
+        )
+    return quote(text, safe="")
 
 
 def build_query(params):
@@ -169,13 +223,6 @@ def _parse_retry_after(header):
         return None
 
 
-def _retry_after_seconds(header):
-    """The Retry-After delay to actually sleep for, capped at 30s so a long
-    server-suggested wait can't stall the caller."""
-    seconds = _parse_retry_after(header)
-    return None if seconds is None else min(seconds, 30.0)
-
-
 def _headers(api_key, json_body, options):
     # A non-empty User-Agent is MANDATORY: the API gates every /api/* resource
     # on it and answers a missing one with 403 validation_error, before auth.
@@ -261,7 +308,7 @@ def request(method, path, body=None, options=None):
     req = urllib.request.Request(
         base_url + path, data=data, headers=_headers(api_key, True, options), method=method
     )
-    raw = _send(req, timeout, max_retries)
+    raw = _send(req, timeout_for(method, path, timeout), max_retries)
     if not raw:
         return None
     try:
@@ -279,7 +326,7 @@ def request_raw(method, path, options=None):
     req = urllib.request.Request(
         base_url + path, data=None, headers=_headers(api_key, False, options), method=method
     )
-    return _send(req, timeout, max_retries)
+    return _send(req, timeout_for(method, path, timeout), max_retries)
 
 
 def _send(req, timeout, max_retries):
@@ -307,16 +354,18 @@ def _send(req, timeout, max_retries):
             # reputation) with `sent`/`sent_count` naming the emails that
             # already went out. Retrying that would send them a second time,
             # so a partial-success body is never retried.
+            retry_after = _parse_retry_after(headers.get("Retry-After") if headers else None)
+            wait = retry_after if retry_after is not None else min(MAX_RETRY_WAIT, 0.5 * (2 ** attempt))
+            # A wait the server sets beyond the cap is not slept on: the error
+            # below carries it as `retry_after`.
             should_retry = (
                 err.code in _RETRYABLE_STATUS
                 and attempt < max_retries
                 and _retry_allowed(req, err.code, _parse_body(raw))
+                and wait <= MAX_RETRY_WAIT
             )
             if should_retry:
-                retry_after = _retry_after_seconds(
-                    headers.get("Retry-After") if headers else None
-                )
-                time.sleep(retry_after if retry_after is not None else min(30.0, 0.5 * (2 ** attempt)))
+                time.sleep(wait)
                 attempt += 1
                 continue
             raise _error_from(err.code, raw, headers) from None

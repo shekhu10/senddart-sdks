@@ -41,9 +41,16 @@ class Events:
         """Send a custom event that automations can trigger on (``domain`` is
         required). POST /events/send
 
+        Returns ``{"object": "event", "id", "event", "contact_id", "enrolled",
+        "run_limit_reached"}``. The event is always recorded; when the plan's
+        automation-run limit kept the contact out of an automation,
+        ``run_limit_reached`` is True (this is no longer a 429).
+
         ``options={"idempotency_key": ...}`` is still forwarded as
-        ``Idempotency-Key``, but only POST /emails, POST /emails/batch, and received-email reply/forward
-        honour that header — the server ignores it here, so a retry ingests a
+        ``Idempotency-Key``, but only email and batch sends, received-email
+        and inbox reply/forward, inbox draft send and campaign create /
+        follow-up create / test honour that header — the server ignores it
+        here, so a retry ingests a
         SECOND event and can enroll the contact twice. De-duplicate on your
         side instead."""
         return http_client.request("POST", "/events/send", params, options)

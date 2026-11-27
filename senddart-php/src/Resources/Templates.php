@@ -42,11 +42,15 @@ class Templates extends Resource
      *
      * @param array $params Cursor pagination (limit, after, before) plus
      *                      'folder_id' (a folder id, or 'root' for templates
-     *                      in no folder).
+     *                      in no folder), 'search' (matches name, alias or
+     *                      subject; the server keeps the first 200
+     *                      characters) and 'status' ('draft' | 'published';
+     *                      anything else is a 422 validation_error). The
+     *                      filters combine; one left out is not sent.
      */
     public function list(array $params = []): array
     {
-        return $this->client->request('GET', '/templates' . $this->paginationQuery($params, ['folder_id']));
+        return $this->client->request('GET', '/templates' . $this->paginationQuery($params, ['folder_id', 'search', 'status']));
     }
 
     /**

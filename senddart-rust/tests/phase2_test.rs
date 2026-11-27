@@ -228,14 +228,16 @@ async fn list_filters_send_the_new_params() {
 
 #[tokio::test]
 async fn webhook_events_list_get_attempts_replay() {
-    let event = r#"{"object":"webhook_event","id":"msg_1","webhook_id":"9","type":"email.bounced","status":"failed","attempts":5,"response_status":500,"error":"boom","created_at":"a","last_attempt_at":"b","payload":{"type":"email.bounced"}}"#;
+    let event = r#"{"object":"webhook_event","id":"msg_1","webhook_id":"9","type":"email.bounced","status":"failed","attempts":5,"response_status":500,"error":"boom","created_at":"a","last_attempt_at":"b","payload":{"type":"email.bounced","created_at":"a","data":{"email_id":"em_1"}}}"#;
     let (url, h) = stub(200, event, "");
     let ev = client(url).webhooks.get_event("9", "msg_1").await.unwrap();
     assert_eq!(
         (ev.event_type.as_str(), ev.response_status),
         ("email.bounced", Some(500))
     );
-    assert_eq!(ev.payload.unwrap()["type"], "email.bounced");
+    let payload = ev.payload.unwrap();
+    assert_eq!(payload["type"], "email.bounced");
+    assert_eq!(payload["data"]["email_id"], "em_1");
     assert_line(&h.join().unwrap(), "GET /webhooks/9/events/msg_1");
 
     let (url, h) = stub(200, r#"{"object":"list","has_more":true,"data":[]}"#, "");
@@ -272,7 +274,7 @@ async fn webhook_events_list_get_attempts_replay() {
     assert_line(&h.join().unwrap(), "GET /webhooks/9/events/msg_1/attempts");
 
     let replay: &'static str = Box::leak(
-        format!(r#"{{"object":"webhook_event_replay","id":"msg_1","attempt":{attempt},"event":{event}}}"#)
+        format!(r#"{{"object":"webhook_event_replay","id":"msg_1","delivered":true,"attempt":{attempt},"event":{event}}}"#)
             .into_boxed_str(),
     );
     let (url, h) = stub(200, replay, "");
@@ -285,7 +287,30 @@ async fn webhook_events_list_get_attempts_replay() {
         (r.attempt.status.as_str(), r.event.id.as_str()),
         ("succeeded", "msg_1")
     );
+    assert_eq!(r.delivered, Some(true));
     assert_line(&h.join().unwrap(), "POST /webhooks/9/events/msg_1/replay");
+
+    // A replay the endpoint did not take is the same 422 error, with the new
+    // attempt and the event in its body.
+    let failed: &'static str = Box::leak(
+        format!(r#"{{"statusCode":422,"name":"webhook_delivery_failed","message":"The endpoint timed out. The replay was not delivered.","object":"webhook_event_replay","id":"msg_1","delivered":false,"attempt":{attempt},"event":{event}}}"#)
+            .into_boxed_str(),
+    );
+    let (url, h) = stub(422, failed, "");
+    let err = client(url)
+        .webhooks
+        .replay_event("9", "msg_1")
+        .await
+        .expect_err("a failed replay is an Err");
+    let api = err.api().expect("an API error");
+    assert_eq!(
+        (api.status_code, api.name.as_str()),
+        (422, "webhook_delivery_failed")
+    );
+    let body = api.body.as_ref().expect("the body is kept");
+    assert_eq!(body["delivered"], false);
+    assert_eq!(body["attempt"]["attempt"], 6);
+    h.join().unwrap();
 }
 
 #[tokio::test]

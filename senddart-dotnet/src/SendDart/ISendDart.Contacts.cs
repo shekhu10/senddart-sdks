@@ -160,8 +160,38 @@ public partial interface ISendDart
     /// </summary>
     Task<ContactTopics> ContactRetrieveTopicsAsync(string contactId, PaginationOptions? pagination = null, CancellationToken cancellationToken = default);
 
-    /// <summary>Update a contact's topic subscriptions. PATCH /contacts/:id/topics</summary>
+    /// <summary>
+    /// Update a contact's topic subscriptions. With an EMAIL for
+    /// <paramref name="contactId"/>, set <see cref="ContactTopicsUpdateOptions.Domain"/>
+    /// to say which domain's contact is meant. PATCH /contacts/:id/topics
+    /// </summary>
     Task<IdResponse> ContactUpdateTopicsAsync(string contactId, ContactTopicsUpdateOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <see cref="ContactAddToSegmentAsync"/> for a contact addressed by EMAIL:
+    /// the same address can be a contact on several domains, so
+    /// <paramref name="domain"/> says which pool's contact is meant.
+    /// POST /contacts/:id/segments/:segmentId?domain=
+    /// </summary>
+    Task<IdResponse> ContactAddToSegmentInDomainAsync(string contactIdOrEmail, string segmentId, string domain, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <see cref="ContactRemoveFromSegmentAsync"/> for a contact addressed by
+    /// EMAIL in <paramref name="domain"/>. DELETE /contacts/:id/segments/:segmentId?domain=
+    /// </summary>
+    Task<SegmentMembershipRemoved> ContactRemoveFromSegmentInDomainAsync(string contactIdOrEmail, string segmentId, string domain, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <see cref="ContactListSegmentsAsync"/> for a contact addressed by EMAIL in
+    /// <paramref name="domain"/>. GET /contacts/:id/segments?domain=
+    /// </summary>
+    Task<ListResponse<ContactSegmentRef>> ContactListSegmentsInDomainAsync(string contactIdOrEmail, string domain, PaginationOptions? pagination = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <see cref="ContactRetrieveTopicsAsync"/> for a contact addressed by EMAIL
+    /// in <paramref name="domain"/>. GET /contacts/:id/topics?domain=
+    /// </summary>
+    Task<ContactTopics> ContactRetrieveTopicsInDomainAsync(string contactIdOrEmail, string domain, PaginationOptions? pagination = null, CancellationToken cancellationToken = default);
 
     // ---- Contact properties (custom fields / merge tags) ----
 

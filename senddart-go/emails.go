@@ -223,6 +223,10 @@ func (r BatchEmailRequest) MarshalJSON() ([]byte, error) {
 // CreateEmailResponse is the { id } acknowledgement of a send.
 type CreateEmailResponse struct {
 	Id string `json:"id"`
+	// SkippedAttachments names the original files a forward of a received
+	// email (Emails.Receiving.Forward) could not attach; empty everywhere
+	// else and when every file went.
+	SkippedAttachments []string `json:"skipped_attachments,omitempty"`
 }
 
 // BatchSendResponse wraps the ids created by a batch send.
@@ -231,7 +235,12 @@ type CreateEmailResponse struct {
 // 202 with Queued true, so the ids are reserved but the mail only goes out on
 // the worker's next tick. Check Queued before treating Data as "already sent".
 type BatchSendResponse struct {
+	// Data holds the emails that were sent, in request order.
 	Data []CreateEmailResponse `json:"data"`
+	// Errors lists the emails left out because they could not be mailed at
+	// all, by their position in the request; empty when none were. The rest
+	// of the batch was still sent.
+	Errors []BatchItemError `json:"errors,omitempty"`
 	// Queued is true only on the 202 queued path (batch above BatchSyncMax).
 	// False/absent means every email in Data was sent inline.
 	Queued bool `json:"queued,omitempty"`

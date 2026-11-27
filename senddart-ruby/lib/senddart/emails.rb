@@ -21,6 +21,28 @@ module SendDart
       # Send up to 100 emails in one request. POST /emails/batch (alias of Batch.send).
       # Batch items reject `attachments` and `scheduled_at` — send those
       # individually via Emails.send.
+      #
+      # A batch is served one of two ways, chosen by SIZE alone, and BOTH are
+      # successes — branch on the result, never on "nothing was raised":
+      #  - 1-40 emails are sent INLINE (HTTP 200). The result has NO "queued"
+      #    key at all — absent, never false. Every id in result["data"] has
+      #    already been handed to the mail service.
+      #  - 41-100 emails are QUEUED for the worker (HTTP 202). The result then
+      #    also carries "queued" => true and "queued_count" (the number of
+      #    "data" rows). The ids are real, but the emails are still
+      #    "scheduled" and NOTHING has been transmitted yet; the worker sends
+      #    them on its next tick. Test it with `result["queued"] == true`.
+      # A batch carrying an @test.senddart.com simulator recipient (in to, cc
+      # or bcc) stays inline at any size.
+      #
+      # Returns { "data" => [{ "id" }, ...] }, plus "queued" and
+      # "queued_count" when queued. An inline batch that left some emails out
+      # (they could not be mailed at all) still answers 200: "data" holds the
+      # ones sent, in request order, and "errors" => [{ "index", "name",
+      # "message" }] the rest. A batch that fails part way raises
+      # SendDart::Error with #sent, #sent_count, #failed_index and #errors. Pass { idempotency_key: "..." } as the
+      # second argument to retry safely. The request is given at least 120 s
+      # to answer (see SendDart::Client::TIMEOUT_FLOORS).
       def batch(payloads, options = {})
         Client.request(:post, "/emails/batch", body: payloads, options: options)
       end
@@ -178,14 +200,19 @@ module SendDart
           Client.request(:get, "/emails/receiving/#{Client.path_escape(email_id)}/raw", raw: true)
         end
 
-        # Forward a received email. POST /emails/receiving/:id/forward
+        # Forward a received email. Needs a full-access key (a sending-only key
+        # is a 401 restricted_api_key). Returns { "object" => "email", "id" },
+        # plus "skipped_attachments" (the original files that could not be
+        # attached, by name) when there were any.
+        # POST /emails/receiving/:id/forward
         #   Receiving.forward(id, { from: "you@yourdomain.com", to: "team@you.com" })
         def forward(email_id, params, options = {})
           Client.request(:post, "/emails/receiving/#{Client.path_escape(email_id)}/forward", body: params, options: options)
         end
 
         # Reply to a received email's sender, threaded into the conversation.
-        # POST /emails/receiving/:id/reply
+        # Needs a full-access key (a sending-only key is a 401
+        # restricted_api_key). POST /emails/receiving/:id/reply
         def reply(email_id, params, options = {})
           Client.request(:post, "/emails/receiving/#{Client.path_escape(email_id)}/reply", body: params, options: options)
         end
@@ -201,6 +228,12 @@ module SendDart
   # Batch send — SendDart::Batch.send([...]). POST /emails/batch
   # Batch items reject `attachments` and `scheduled_at` — send those
   # individually via SendDart::Emails.send.
+  #
+  # Up to 40 emails are sent inline (HTTP 200, no "queued" key in the result);
+  # 41-100 are QUEUED for the worker (HTTP 202): the result then carries
+  # "queued" => true and "queued_count", and nothing has been transmitted yet.
+  # Both are successes — check `result["queued"] == true` before treating the
+  # emails as sent. Details on SendDart::Emails.batch.
   module Batch
     class << self
       def send(payloads, options = {})

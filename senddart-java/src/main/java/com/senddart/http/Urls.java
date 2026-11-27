@@ -1,5 +1,7 @@
 package com.senddart.http;
 
+import com.senddart.SendDartException;
+
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 
@@ -14,5 +16,21 @@ public final class Urls {
      */
     public static String encode(String value) {
         return URLEncoder.encode(String.valueOf(value), StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    /**
+     * {@link #encode} for one path segment (an id), refusing the three values
+     * encoding leaves as they are and that would address another resource: an
+     * empty id (the collection), {@code "."} and {@code ".."} (the parent).
+     *
+     * @throws SendDartException {@code validation_error} with status 0, before
+     *         any request is sent
+     */
+    public static String segment(String value) {
+        if ("".equals(value) || ".".equals(value) || "..".equals(value)) {
+            throw new SendDartException(0, "validation_error",
+                    "An id in the request path is empty, \".\" or \"..\" — nothing was sent.");
+        }
+        return encode(value);
     }
 }

@@ -2,7 +2,7 @@
 
 Official client libraries and tools for the [SendDart](https://www.senddart.com) email API — one package per ecosystem, all mirroring the same resource surface (emails, receiving, domains, contacts, segments, topics, campaigns, templates, automations, webhooks, events, API keys, logs, polls) with the platform's domain-first model and Svix-style webhook signature verification.
 
-**SDK release: v1.1.1.** Grab your API key from the [SendDart dashboard](https://www.senddart.com) → API Keys, and you're one snippet away from the inbox.
+**SDK release: v1.2.0.** Grab your API key from the [SendDart dashboard](https://www.senddart.com) → API Keys, and you're one snippet away from the inbox.
 
 | Package | Language | Install | Registry |
 |---|---|---|---|
@@ -11,12 +11,14 @@ Official client libraries and tools for the [SendDart](https://www.senddart.com)
 | [`senddart-go`](./senddart-go) | Go ≥ 1.22 | `go get github.com/shekhu10/senddart-sdks/senddart-go` | Go modules |
 | [`senddart-ruby`](./senddart-ruby) | Ruby ≥ 2.7 | `gem install senddart` | [RubyGems](https://rubygems.org/gems/senddart) |
 | [`senddart-php`](./senddart-php) | PHP ≥ 8.1 | `composer require senddart/senddart` | Packagist |
-| [`senddart-java`](./senddart-java) | Java ≥ 11 | `com.senddart:senddart:1.1.1` | Maven Central |
+| [`senddart-java`](./senddart-java) | Java ≥ 11 | `com.senddart:senddart:1.2.0` | Maven Central |
 | [`senddart-dotnet`](./senddart-dotnet) | .NET 8 | `dotnet add package SendDart` | [NuGet](https://www.nuget.org/packages/SendDart) |
 | [`senddart-rust`](./senddart-rust) | Rust ≥ 1.75 | `cargo add senddart` | [crates.io](https://crates.io/crates/senddart) |
 | [`senddart-cli`](./senddart-cli) | Node CLI | `npm i -g senddart-cli` | [npm](https://www.npmjs.com/package/senddart-cli) |
 
-Every package: base URL `https://www.senddart.com/api`, Bearer `mb_…` keys, the API's `{statusCode, name, message}` error shape, percent-encoded path ids, and `domain`-scoped contacts/segments/topics/campaigns per the [docs](https://www.senddart.com/docs/api/introduction).
+Every package: base URL `https://www.senddart.com/api`, Bearer `mb_…` keys, the API's `{statusCode, name, message}` error shape, percent-encoded path ids (an empty, `.` or `..` id is refused before any request), and `domain`-scoped contacts/segments/topics/campaigns per the [docs](https://www.senddart.com/docs/api/introduction).
+
+Every package also shares one timeout and retry policy: a 30-second default timeout, which the long-running routes raise to their own budget (batch send, contacts batch, sheet import and AI automation creation 120 s; contact import, import preview and segment move 300 s); automatic retries only for `rate_limit_exceeded` (or a retryable `reputation_limit_exceeded`) and the documented 503s — never a quota error, never a network failure — and a `Retry-After` longer than 30 seconds is handed back on the error instead of being slept on. Each package README has the details.
 
 ## Quickstart — send your first email
 
@@ -126,7 +128,7 @@ echo 'sent ' . $sent['id'];
 <dependency>
   <groupId>com.senddart</groupId>
   <artifactId>senddart</artifactId>
-  <version>1.1.1</version>
+  <version>1.2.0</version>
 </dependency>
 ```
 
@@ -200,7 +202,7 @@ senddart emails send \
   --subject 'Hello from SendDart' --html '<p>Your first email 🎉</p>'
 ```
 
-The CLI covers the full surface — `senddart <resource> <action>` for emails, batches, receiving, domains, contacts, segments, topics, campaigns, templates, automations, webhooks, events, keys, logs, polls, and account. `senddart --help` lists everything.
+The CLI covers the full surface — `senddart <resource> <action>` for emails, batches, receiving, domains, contacts, segments, topics, campaigns, templates, automations, webhooks, events, keys, logs, polls, and account. `senddart --help` lists everything. Since 1.2.0 the destructive commands (`domains delete`, `inboxes delete`, `audiences delete`, `api-keys delete`, `suppressions delete`, `segments move --all`, `campaigns remove-bounced-contacts`) change nothing without `--yes`.
 
 ## Beyond sending
 

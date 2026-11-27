@@ -151,6 +151,39 @@ class ContactsTest < Minitest::Test
     assert_equal "opt_in", last_body["topics"].first["subscription"]
   end
 
+  # A contact addressed by EMAIL names its domain; nothing is sent when unset.
+  def test_segment_and_topic_calls_by_email_take_a_domain
+    SendDart::Contacts.add_to_segment("ada@example.com", "seg_1", { domain: "yourdomain.com" })
+    assert_request :post, "/contacts/ada%40example.com/segments/seg_1?domain=yourdomain.com"
+    assert_nil last_request.body
+
+    SendDart::Contacts.remove_from_segment("ada@example.com", "seg_1", { "domain" => "yourdomain.com" })
+    assert_request :delete, "/contacts/ada%40example.com/segments/seg_1?domain=yourdomain.com"
+
+    SendDart::Contacts.list_segments("ada@example.com", { domain: "yourdomain.com", limit: 5 })
+    assert_request :get, "/contacts/ada%40example.com/segments?limit=5&domain=yourdomain.com"
+
+    SendDart::Contacts.get_topics("ada@example.com", { domain: "yourdomain.com" })
+    assert_request :get, "/contacts/ada%40example.com/topics?domain=yourdomain.com"
+
+    SendDart::Contacts.update_topics("ada@example.com", { domain: "yourdomain.com", topics: [] })
+    assert_request :patch, "/contacts/ada%40example.com/topics"
+    assert_equal "yourdomain.com", last_body["domain"]
+
+    SendDart::Contacts.add_to_segment("cont_1", "seg_1", {})
+    assert_request :post, "/contacts/cont_1/segments/seg_1"
+  end
+
+  # CSV import results carry the first bad rows and the duplicate count.
+  def test_csv_import_result_carries_bad_rows_and_duplicate_rows
+    stub_response!(200, { "object" => "contact_import", "imported" => 8, "skipped" => 2, "invalid_rows" => 1,
+                          "bad_rows" => [{ "row" => 7, "reason" => "Not a valid email address." }],
+                          "duplicate_rows" => 1 })
+    result = SendDart::Contacts.import({ audience_id: "aud_1", csv: "email\na@b.com" })
+    assert_equal [{ "row" => 7, "reason" => "Not a valid email address." }], result["bad_rows"]
+    assert_equal 1, result["duplicate_rows"]
+  end
+
   def test_preview_import_posts_the_storage_key_only
     stub_response!(200, { "object" => "contact_import_preview", "file_name" => "list.csv", "valid_rows" => 9,
                           "new_contacts" => 7, "sample" => [{ "email" => "a@b.com" }], "warnings" => [] })
@@ -166,5 +199,44 @@ class ContactsTest < Minitest::Test
     SendDart::Contacts.create({ "domain" => "yourdomain.com", "email" => "a@b.com" })
     assert_request :post, "/contacts"
     assert_equal "yourdomain.com", last_body["domain"]
+  end
+
+  # The keys the SDK itself reads (routing ids, query options) are accepted in
+  # the camelCase the other SendDart SDKs use as well, so `audienceId:` picks
+  # the nested route instead of being posted to the flat one as a stray field.
+  def test_routing_and_query_keys_are_accepted_in_camel_case
+    SendDart::Contacts.create({ audienceId: "aud_1", domain: "yourdomain.com", email: "a@b.com" })
+    assert_request :post, "/audiences/aud_1/contacts"
+    assert_equal({ "email" => "a@b.com" }, last_body)
+
+    SendDart::Contacts.create({ "audienceId" => "aud_1", "email" => "a@b.com" })
+    assert_request :post, "/audiences/aud_1/contacts"
+    assert_equal({ "email" => "a@b.com" }, last_body)
+
+    SendDart::Contacts.update({ id: "cont_1", audienceId: "aud_1", first_name: "Ada" })
+    assert_request :patch, "/audiences/aud_1/contacts/cont_1"
+    assert_equal({ "first_name" => "Ada" }, last_body)
+
+    SendDart::Contacts.get({ id: "cont_1", audienceId: "aud_1" })
+    assert_request :get, "/audiences/aud_1/contacts/cont_1"
+
+    SendDart::Contacts.list({ audienceId: "aud_1", segmentId: "seg_1", limit: 5 })
+    assert_request :get, "/audiences/aud_1/contacts?limit=5&segment_id=seg_1"
+
+    SendDart::Contacts.batch({ audienceId: "aud_1", contacts: [{ email: "a@b.com" }], onConflict: "skip" })
+    assert_request :post, "/audiences/aud_1/contacts/batch?on_conflict=skip"
+
+    SendDart::Contacts.import({ audienceId: "aud_1", csv: "email\na@b.com", createProperties: false,
+                                segmentId: "seg_1", fileName: "list.csv" })
+    assert_request :post, "/audiences/aud_1/contacts/import?segment_id=seg_1&create_properties=false"
+    assert_equal({ "csv" => "email\na@b.com", "file_name" => "list.csv" }, last_body)
+
+    SendDart::Contacts.preview_import({ audienceId: "aud_1", storage_key: "k" })
+    assert_request :post, "/audiences/aud_1/contacts/import/preview"
+    assert_equal({ "storage_key" => "k" }, last_body)
+
+    # snake_case stays the documented spelling and wins when both are given.
+    SendDart::Contacts.get({ id: "cont_1", audience_id: "aud_snake", audienceId: "aud_camel" })
+    assert_request :get, "/audiences/aud_snake/contacts/cont_1"
   end
 end

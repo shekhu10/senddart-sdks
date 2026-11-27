@@ -146,6 +146,59 @@ class ResponseTest < Minitest::Test
     assert_equal ["/emails?limit=1&status=bounced", "/emails?limit=1&after=e1&status=bounced"], request_paths
   end
 
+  # Poll rows have no "id"; they are keyed (and paged) by "email_id".
+  def test_paginate_falls_back_to_email_id_for_rows_without_an_id
+    poll = ->(email_id) { { "object" => "poll", "email_id" => email_id, "responses" => 3 } }
+    stub_pages!([{ "object" => "list", "has_more" => true, "data" => [poll.call("em_1"), poll.call("em_2")] },
+                 { "object" => "list", "has_more" => false, "data" => [poll.call("em_3")] }])
+    rows = SendDart.paginate(SendDart::Polls.method(:list), { limit: 2 }).to_a
+    assert_equal %w[em_1 em_2 em_3], rows.map { |r| r["email_id"] }
+    assert_equal ["/polls?limit=2", "/polls?limit=2&after=em_2"], request_paths
+  end
+
+  def test_paginate_prefers_id_over_email_id
+    stub_pages!([{ "has_more" => true, "data" => [{ "id" => "row_1", "email_id" => "em_9" }] }, page([], false)])
+    SendDart.paginate(SendDart::Campaigns.method(:list), { limit: 1 }).to_a
+    assert_equal ["/campaigns?limit=1", "/campaigns?limit=1&after=row_1"], request_paths
+  end
+
+  # has_more with nothing to continue from used to end the walk quietly,
+  # handing back a partial list as though it were complete.
+  def test_paginate_raises_when_has_more_but_no_cursor
+    [[{ "name" => "no id here" }], [{ "id" => "" }], [{ "id" => nil, "email_id" => nil }], ["not a row"], []].each do |data|
+      stub_pages!([{ "object" => "list", "has_more" => true, "data" => data }, page(%w[never], false)])
+      yielded = []
+      err = assert_raises(SendDart::Error, data.inspect) do
+        SendDart.paginate(SendDart::Campaigns.method(:list), { limit: 1 }).each { |row| yielded << row }
+      end
+      assert_equal "pagination_error", err.name
+      assert_equal 0, err.status_code
+      assert_equal data, yielded, "the rows of the page that did arrive are still yielded first"
+      assert_equal 1, @requests.size
+      @requests.clear
+    end
+  end
+
+  # A server that ignores `after` would hand back the same page for ever.
+  def test_paginate_stops_when_the_cursor_repeats
+    stub_pages!([page(%w[c1 c2], true), page(%w[c1 c2], true), page(%w[c1 c2], true)])
+    ids = SendDart.paginate(SendDart::Campaigns.method(:list), { limit: 2 }).map { |c| c["id"] }
+    assert_equal %w[c1 c2 c1 c2], ids
+    assert_equal 2, @requests.size
+
+    @requests.clear
+    stub_pages!([page(%w[k4], true), page(%w[k9], false)])
+    SendDart.paginate(SendDart::Campaigns.method(:list), { limit: 1, after: "k4" }).to_a
+    assert_equal 1, @requests.size, "a first page ending on the starting cursor is not requested again"
+  end
+
+  def test_paginate_ends_quietly_when_has_more_is_false
+    stub_pages!([{ "object" => "list", "has_more" => false, "data" => [{ "name" => "no id" }] }])
+    assert_equal 1, SendDart.paginate(SendDart::Campaigns.method(:list)).to_a.size
+    stub_pages!([{ "object" => "list", "data" => [] }])
+    assert_empty SendDart.paginate(SendDart::Campaigns.method(:list)).to_a
+  end
+
   def test_paginate_rejects_before_and_bad_arguments
     assert_raises(ArgumentError) { SendDart.paginate(SendDart::Campaigns.method(:list), { before: "c9" }) }
     assert_raises(ArgumentError) { SendDart.paginate }

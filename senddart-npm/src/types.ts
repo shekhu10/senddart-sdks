@@ -94,6 +94,25 @@ export interface SendDartError {
   waiting?: number;
   /** `409 waiting_enrollments`: ISO time the longest-waiting step fell due (or `null`). */
   oldest?: string | null;
+  /**
+   * The response's `Retry-After` in seconds (an HTTP-date is converted), when
+   * the API sent one. The client waits out up to 30 seconds itself; a longer
+   * wait is not slept on — the error comes straight back with the value here,
+   * for you to schedule.
+   */
+  retry_after?: number;
+  /**
+   * `emails.batch` / `batch.send` errors: the emails left out because they
+   * could not be mailed, by position in the request (on a partial failure, a
+   * `batch_incomplete`, or a `422` where none could be sent).
+   */
+  errors?: BatchItemError[];
+  /** `emails.batch` / `batch.send` partial failure: the position of the email that stopped the batch. */
+  failed_index?: number;
+  /** `409 insufficient_automation_runs`: contacts the scheduled automation would enrol. */
+  contacts?: number;
+  /** `409 insufficient_automation_runs`: automation runs the plan has left (rolling 30 days). */
+  runs_left?: number;
   [k: string]: unknown;
 }
 
@@ -134,9 +153,10 @@ export interface RequestOptions {
    * delivered twice. Must be **1–255 characters** after trimming — outside that
    * range the API replies `400 invalid_idempotency_key`.
    *
-   * `emails.send`, `batch.send`, received-email reply/forward, `campaigns.test` and
-   * inbox thread reply/forward and draft send honour it. Every other endpoint ignores
-   * the header, so a retry there creates a second resource.
+   * `emails.send`, `batch.send`, received-email reply/forward, `campaigns.create`,
+   * `campaigns.createFollowup`, `campaigns.test` and inbox thread reply/forward and
+   * draft send honour it. Every other endpoint ignores the header, so a retry
+   * there creates a second resource.
    */
   idempotencyKey?: string;
 }
@@ -242,6 +262,18 @@ export interface BatchSendResponse {
   queued?: boolean;
   /** How many emails were queued. Always equals `data.length`. Present only with `queued`. */
   queued_count?: number;
+  /**
+   * Inline batch only: the emails that could not be mailed at all (e.g. a
+   * suppressed or invalid recipient), by their position in the request. Absent
+   * when every email went out; `data` then holds only the ones that were sent.
+   */
+  errors?: BatchItemError[];
+}
+/** One email of a batch that was left out, by its position (`index`) in the request. */
+export interface BatchItemError {
+  index: number;
+  name: string;
+  message: string;
 }
 export interface EmailEvent { type: string; created_at: string }
 export interface Email {
@@ -587,6 +619,13 @@ export interface ImportContactsResponse {
   };
   /** Present only when `segment_id` was supplied — how many emails joined it. */
   segment_added?: number;
+  /**
+   * CSV import only — the first skipped rows (at most 20), by row number in the
+   * file (the header is row 1, as in a spreadsheet) and why.
+   */
+  bad_rows?: Array<{ row: number; reason: string }>;
+  /** CSV import only — rows whose email already appeared on an earlier row of the file. */
+  duplicate_rows?: number;
 }
 
 /** Presigned direct-upload slot for a large CSV (`contacts.createImportUpload`). */
@@ -676,6 +715,13 @@ export interface Campaign {
     html?: string | null;
     status: string; run_at: string | null; sent_count: number;
     created_at?: string | null;
+    /**
+     * How the follow-up was made. `legacy`: inline, through the `followups`
+     * array of `campaigns.create` / `campaigns.update` — NOT addressable by
+     * `getFollowup` / `updateFollowup` / `removeFollowup` (they answer 404).
+     * `manual` / `auto`: through `campaigns.createFollowup`, and addressable.
+     */
+    mode?: 'legacy' | 'manual' | 'auto' | (string & {});
   }>;
   /** Generated mailing-list To address (retrieve only; null unless list_to was set). */
   list_address?: string | null;
@@ -1100,6 +1146,10 @@ export interface TemplateListItem {
 export interface ListTemplatesParams extends PaginationParams {
   /** Only templates in this folder, or `'root'` for templates in no folder. */
   folder_id?: string;
+  /** Only templates whose name, alias or subject contains this text (case-insensitive; at most 200 characters). */
+  search?: string;
+  /** Only `draft` or only `published` templates. */
+  status?: 'draft' | 'published';
 }
 /** A template variable definition accepted on create/update. */
 export interface TemplateVariableInput {
@@ -1295,6 +1345,13 @@ export interface ForwardReceivedEmailOptions {
   /** Falls back to the original subject, else "(no subject)". */
   subject?: string;
 }
+/** `emails.receiving.forward()`: the new email's id, plus any original files that could not be attached. */
+export interface ReceivedEmailForwardResult {
+  object: 'email';
+  id: string;
+  /** The original's files that could not be loaded and were left out; present only when some were. */
+  skipped_attachments?: string[];
+}
 /**
  * Reply to a received email. The recipient is derived server-side (the
  * original's Reply-To, else its From) and the message is threaded via
@@ -1404,6 +1461,12 @@ export interface ContactTopics {
  */
 export interface UpdateContactTopicsOptions {
   topics: { id: string; subscription: 'opt_in' | 'opt_out' }[];
+  /** When the contact is given by EMAIL: the domain whose contact is meant. */
+  domain?: string;
+}
+/** For the contact segment / topic calls: when the contact is given by EMAIL, the domain whose contact is meant. */
+export interface ContactDomainOption {
+  domain?: string;
 }
 
 // ---- Topics ----
@@ -1567,6 +1630,14 @@ export interface UpdateAutomationOptions {
    * - `'skip_waiting'` — skip them and enable for new contacts only.
    */
   on_waiting?: 'resume' | 'skip_waiting';
+  /**
+   * Read only when this request enables a scheduled automation. Without it,
+   * one whose contact pool is bigger than the automation runs the plan has
+   * left fails with `409 insufficient_automation_runs` (`error.contacts`,
+   * `error.runs_left`); `true` enables it anyway, knowing only the first
+   * `runs_left` contacts will be enrolled when it fires.
+   */
+  allow_partial?: boolean;
 }
 /** The edge kinds accepted between automation steps (`'default'` aliases `'next'`). */
 export type AutomationConnectionType =
@@ -1760,13 +1831,22 @@ export interface UpdateWebhookOptions {
  * Result of `webhooks.test()`. A failed delivery is still HTTP 200 — branch on
  * `ok`, never on the status code.
  */
+/**
+ * `webhooks.test()` when the endpoint took the test (HTTP 200). A FAILED
+ * delivery is not a result: it is the error `webhook_delivery_failed` (422),
+ * which carries these same fields with `ok: false`, `delivered: false`, the
+ * endpoint's `status` and the failure `error`.
+ */
 export interface WebhookTestResult {
   object: 'webhook_test';
   id: string;
+  /** `true` on a result. (Before 1.2.0 a failed test came back here as `false`.) */
   ok: boolean;
+  /** Same as `ok`. */
+  delivered?: boolean;
   /** The endpoint's HTTP status, when it responded. */
   status?: number;
-  /** Why the delivery failed, e.g. `lookup_failed`. */
+  /** Why the delivery failed, e.g. `lookup_failed` (on the error). */
   error?: string;
 }
 /**
@@ -1856,6 +1936,12 @@ export interface SendEventResponse {
   contact_id?: string;
   /** Number of automations the event enrolled the contact into. */
   enrolled?: number;
+  /**
+   * `true` when the plan's automation-run limit kept the contact out of at
+   * least one automation. The event is still recorded and still wakes runs
+   * already waiting for it (this used to be a `429`).
+   */
+  run_limit_reached?: boolean;
 }
 export interface CreateEventOptions {
   /** The custom event name (cannot start with the reserved `senddart:` prefix). */
@@ -1922,6 +2008,41 @@ export interface CampaignBatches {
   in_progress: boolean;
   /** Newest first, at most 100. */
   data: CampaignBatch[];
+}
+
+/** `campaigns.send` options. All optional: an empty call sends to everyone now. */
+export interface SendCampaignOptions {
+  /**
+   * Schedule instead of sending now: ISO 8601 or a phrase like `'in 1 min'`,
+   * at most 30 days ahead. A time at or before now is a `422 validation_error`.
+   */
+  scheduled_at?: string;
+  /** IANA zone the schedule and daily batching are evaluated in; saved on the campaign. */
+  schedule_timezone?: string;
+  /**
+   * Send a manual batch: only the next `recipient_limit` recipients who have
+   * not been attempted yet (integer 1–100000). Works on a `draft` campaign and
+   * again on a `sent` one, so a large audience can go out in steps; a recipient
+   * is never selected twice. One-time campaigns without A/B testing only.
+   */
+  recipient_limit?: number;
+}
+/**
+ * `campaigns.send`: the campaign's `id`, plus whichever of the fields below the
+ * API includes. Only `id` is guaranteed — read the rest defensively.
+ */
+export interface CampaignSendResult {
+  id: string;
+  /** `queued` (sending has started) or `scheduled`. */
+  status?: 'queued' | 'scheduled' | (string & {});
+  /** When it will go out, for a scheduled send (`null` when sending now). */
+  scheduled_at?: string | null;
+  /** How many recipients this send covers. */
+  recipients?: number;
+  /** Manual batch (`recipient_limit`): the batch's id — its progress is in `campaigns.batches`. */
+  batch_id?: string;
+  /** Manual batch: how many recipients were selected (can be fewer than asked for). */
+  selected_count?: number;
 }
 
 export type CampaignFollowupCondition = 'delivered' | 'opened' | 'clicked' | 'replied';

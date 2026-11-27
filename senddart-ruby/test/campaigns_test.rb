@@ -35,6 +35,74 @@ class CampaignsTest < Minitest::Test
     assert_equal "2026-08-01T09:00:00Z", last_body["scheduled_at"]
   end
 
+  # POST /campaigns and POST /campaigns/:id/followups honour Idempotency-Key:
+  # a retried create with the same key cannot create (or send) a second one.
+  # The key is optional and never invented by the SDK.
+  def test_create_and_create_followup_send_an_optional_idempotency_key
+    campaign = { domain: "yourdomain.com", from: "a@yourdomain.com", subject: "s", html: "<p>x</p>" }
+    followup = { condition: "opened", delay_days: 2, delay_hours: 0, html: "<p>x</p>" }
+
+    SendDart::Campaigns.create(campaign, { idempotency_key: "launch-1" })
+    assert_request :post, "/campaigns"
+    assert_equal "launch-1", last_request["Idempotency-Key"]
+    assert_equal "yourdomain.com", last_body["domain"]
+    refute last_body.key?("idempotency_key")
+
+    SendDart::Campaigns.create_followup("camp_1", followup, { idempotencyKey: "launch-1-fu" })
+    assert_request :post, "/campaigns/camp_1/followups"
+    assert_equal "launch-1-fu", last_request["Idempotency-Key"]
+    assert_equal "opened", last_body["condition"]
+
+    # Existing calls without options keep working and send no key.
+    SendDart::Campaigns.create(campaign)
+    assert_nil last_request["Idempotency-Key"]
+    SendDart::Campaigns.create_followup("camp_1", followup)
+    assert_nil last_request["Idempotency-Key"]
+  end
+
+  # A manual batch: `recipient_limit` rides in the body, and whatever the API
+  # answers (today's batch fields or the settled status/recipients ones) comes
+  # back untouched.
+  def test_send_a_manual_batch_with_recipient_limit
+    stub_response!(200, { "id" => "camp_1", "status" => "queued", "scheduled_at" => nil, "recipients" => 500,
+                          "batch_id" => "cb_1", "selected_count" => 500 })
+    sent = SendDart::Campaigns.send("camp_1", { recipient_limit: 500 })
+    assert_request :post, "/campaigns/camp_1/send"
+    assert_equal({ "recipient_limit" => 500 }, last_body)
+    assert_equal "camp_1", sent["id"]
+    assert_equal "queued", sent["status"]
+    assert_nil sent["scheduled_at"]
+    assert_equal 500, sent["recipients"]
+    assert_equal "cb_1", sent["batch_id"]
+    assert_equal 500, sent["selected_count"]
+
+    stub_response!(200, { "id" => "camp_1", "status" => "scheduled", "scheduled_at" => "2026-12-01T09:00:00.000Z",
+                          "recipients" => 50 })
+    sent = SendDart::Campaigns.send("camp_1", { recipient_limit: 50, scheduled_at: "2026-12-01T09:00:00Z",
+                                                schedule_timezone: "Asia/Kolkata" })
+    assert_equal({ "recipient_limit" => 50, "scheduled_at" => "2026-12-01T09:00:00Z",
+                   "schedule_timezone" => "Asia/Kolkata" }, last_body)
+    assert_equal "scheduled", sent["status"]
+    assert_equal "2026-12-01T09:00:00.000Z", sent["scheduled_at"]
+
+    # An ordinary send still answers just the id; the new keys are then absent.
+    stub_response!(200, { "id" => "camp_1" })
+    assert_equal({ "id" => "camp_1" }, SendDart::Campaigns.send("camp_1"))
+  end
+
+  # GET /campaigns/:id lists every follow-up with its mode; only manual/auto
+  # ones are addressable through the follow-up methods.
+  def test_get_exposes_the_mode_of_each_follow_up
+    stub_response!(200, { "object" => "campaign", "id" => "camp_1", "followups" => [
+                     { "id" => "fu_inline", "mode" => "legacy", "condition" => "not_opened", "delay" => "2 days" },
+                     { "id" => "fu_managed", "mode" => "auto", "condition" => "opened", "auto_followup" => true }
+                   ] })
+    campaign = SendDart::Campaigns.get("camp_1")
+    assert_equal %w[legacy auto], campaign["followups"].map { |f| f["mode"] }
+    addressable = campaign["followups"].reject { |f| f["mode"] == "legacy" }
+    assert_equal ["fu_managed"], addressable.map { |f| f["id"] }
+  end
+
   def test_lifecycle_and_analytics_routes
     SendDart::Campaigns.get("camp_1")
     assert_request :get, "/campaigns/camp_1"

@@ -145,7 +145,7 @@ async fn retries_a_429_then_succeeds() {
     let base_url = spawn_stub_seq(vec![
         (
             429,
-            r#"{"statusCode":429,"name":"rate_limited","message":"slow down"}"#,
+            r#"{"statusCode":429,"name":"rate_limit_exceeded","message":"slow down"}"#,
             Some("0"),
         ),
         (200, r#"{"id":"em_ok"}"#, None),
@@ -158,6 +158,50 @@ async fn retries_a_429_then_succeeds() {
         .await
         .expect("send should succeed after retrying the 429");
     assert_eq!(sent.id, "em_ok");
+}
+
+/// A quota 429 stays refused until the plan or the period changes, so it is
+/// returned at once, with the retry budget untouched. The stub answers once:
+/// a retry would hit a closed listener and change the error.
+#[tokio::test]
+async fn does_not_retry_a_quota_429() {
+    let base_url = spawn_stub_seq(vec![(
+        429,
+        r#"{"statusCode":429,"name":"monthly_quota_exceeded","message":"Monthly limit reached."}"#,
+        Some("0"),
+    )]);
+    let mb = SendDart::with_base_url("mb_test_key", base_url);
+    let err = mb.domains.list(None).await.expect_err("quota should fail");
+    let api = err.api().expect("the original 429");
+    assert_eq!(
+        (api.status_code, api.name.as_str()),
+        (429, "monthly_quota_exceeded")
+    );
+}
+
+/// A `Retry-After` beyond the 30 s cap is neither slept through nor cut short
+/// to 30 s: the error comes back at once carrying the full wait.
+#[tokio::test]
+async fn a_retry_after_beyond_the_cap_returns_the_error() {
+    let base_url = spawn_stub_seq(vec![(
+        429,
+        r#"{"statusCode":429,"name":"rate_limit_exceeded","message":"slow down"}"#,
+        Some("3600"),
+    )]);
+    let mb = SendDart::with_base_url("mb_test_key", base_url);
+    let started = std::time::Instant::now();
+    let err = mb
+        .domains
+        .list(None)
+        .await
+        .expect_err("should not wait an hour");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let api = err.api().expect("the original 429");
+    assert_eq!(api.status_code, 429);
+    assert_eq!(
+        api.rate_limit().retry_after,
+        Some(std::time::Duration::from_secs(3600))
+    );
 }
 
 #[tokio::test]
@@ -464,24 +508,29 @@ async fn surfaces_partial_batch_sent_end_to_end() {
     );
 }
 
-/// `POST /webhooks/:id/test` answers 200 even when the delivery FAILED, so the
-/// call succeeds and the real outcome is `ok`.
+/// A failed test delivery is `422 webhook_delivery_failed`: it surfaces as the
+/// ordinary API error, name and result fields kept, never as a result.
 #[tokio::test]
-async fn webhook_test_failure_is_a_200_with_ok_false() {
+async fn webhook_test_failure_is_a_422_error() {
     let (base_url, handle) = spawn_stub(
-        200,
-        r#"{"object":"webhook_test","id":"42","ok":false,"error":"lookup_failed"}"#,
+        422,
+        r#"{"statusCode":422,"name":"webhook_delivery_failed","message":"The endpoint answered 500. The test event was not delivered.","object":"webhook_test","id":"42","ok":false,"status":500,"delivered":false}"#,
     );
     let mb = SendDart::with_base_url("mb_test_key", base_url);
 
-    let result = mb
+    let err = mb
         .webhooks
         .test("42")
         .await
-        .expect("a failed delivery is still HTTP 200, not an Err");
-    assert!(!result.ok, "ok must report the real delivery outcome");
-    assert_eq!(result.error.as_deref(), Some("lookup_failed"));
-    assert_eq!(result.status, None);
+        .expect_err("a failed delivery is an Err");
+    let api = err.api().expect("an API error");
+    assert_eq!(
+        (api.status_code, api.name.as_str()),
+        (422, "webhook_delivery_failed")
+    );
+    let body = api.body.as_ref().expect("the body is kept");
+    assert_eq!(body["delivered"], false);
+    assert_eq!(body["status"], 500);
 
     let request = handle.join().unwrap();
     assert!(

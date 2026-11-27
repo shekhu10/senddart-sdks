@@ -34,7 +34,9 @@ type WebhookEvent struct {
 	Error          string `json:"error"`
 	CreatedAt      string `json:"created_at"`
 	LastAttemptAt  string `json:"last_attempt_at"`
-	// Payload is the body that was sent; set by Webhooks.GetEvent only.
+	// Payload is the exact JSON body that was posted to the endpoint — the
+	// envelope {"type", "created_at", "data"}, with the event's fields under
+	// "data". Set by Webhooks.GetEvent only.
 	Payload map[string]any `json:"payload,omitempty"`
 }
 
@@ -52,14 +54,17 @@ type WebhookEventAttempt struct {
 	CreatedAt      string `json:"created_at"`
 }
 
-// WebhookEventReplay answers Webhooks.ReplayEvent: the new attempt and the
-// event as it stands after it.
+// WebhookEventReplay answers Webhooks.ReplayEvent when the endpoint took the
+// replay: the new attempt and the event as it stands after it. A replay the
+// endpoint did not take is returned as an error instead (see ReplayEvent).
 type WebhookEventReplay struct {
 	// Object is "webhook_event_replay".
-	Object  string              `json:"object"`
-	Id      string              `json:"id"`
-	Attempt WebhookEventAttempt `json:"attempt"`
-	Event   WebhookEvent        `json:"event"`
+	Object string `json:"object"`
+	Id     string `json:"id"`
+	// Delivered is true on a returned replay.
+	Delivered bool                `json:"delivered"`
+	Attempt   WebhookEventAttempt `json:"attempt"`
+	Event     WebhookEvent        `json:"event"`
 }
 
 // ListWebhookEventsRequest filters GET /webhooks/:id/events (newest first).
@@ -128,7 +133,10 @@ func (s *WebhooksService) ListEventAttemptsWithContext(ctx context.Context, id, 
 
 // ReplayEvent sends one event again now: same payload and message id, one
 // attempt, no automatic retries. A disabled endpoint, one that no longer
-// listens for the type, or a test event is a 422 validation_error.
+// listens for the type, or a test event is a 422 validation_error. When the
+// endpoint does not take the replay, the error is a *SendDartError (422)
+// named "webhook_delivery_failed" whose Body holds "delivered": false, the
+// new "attempt" and the "event".
 // POST /webhooks/:id/events/:event_id/replay
 func (s *WebhooksService) ReplayEvent(id, eventId string) (*WebhookEventReplay, error) {
 	return s.ReplayEventWithContext(context.Background(), id, eventId)

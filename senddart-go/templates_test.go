@@ -1,6 +1,7 @@
 package senddart
 
 import (
+	"io"
 	"net/http"
 	"testing"
 )
@@ -69,5 +70,67 @@ func TestTemplatesUpdateClearsFieldsWithExplicitNull(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Update: %v", err)
+	}
+}
+
+// Variables: nil is left out, a non-nil empty slice is sent as [] and removes
+// every declared variable; the Null fields keep marshalling as before.
+func TestTemplatesUpdateCanClearVariables(t *testing.T) {
+	var bodies []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Write([]byte(`{"object":"template","id":"tpl_1"}`))
+	})
+	updates := []*UpdateTemplateRequest{
+		{Variables: []TemplateVariableInput{}},
+		{Name: "Receipt", Subject: Clear[string](), Variables: []TemplateVariableInput{}},
+		{Name: "Receipt", Html: Set("<p>Hi</p>")},
+	}
+	want := []string{
+		`{"variables":[]}`,
+		`{"name":"Receipt","subject":null,"variables":[]}`,
+		`{"name":"Receipt","html":"\u003cp\u003eHi\u003c/p\u003e"}`,
+	}
+	for i, u := range updates {
+		if _, err := client.Templates.Update("tpl_1", u); err != nil {
+			t.Fatal(err)
+		}
+		if bodies[i] != want[i] {
+			t.Errorf("update %d body = %s, want %s", i, bodies[i], want[i])
+		}
+	}
+}
+
+// Search and Status narrow the list on the server; they combine with the
+// folder filter, and an unset one is not sent.
+func TestTemplatesListFilteredSearchAndStatus(t *testing.T) {
+	var queries []string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/templates" {
+			t.Errorf("%s %s, want GET /templates", r.Method, r.URL.Path)
+		}
+		queries = append(queries, r.URL.RawQuery)
+		w.Write([]byte(`{"object":"list","has_more":false,"data":[]}`))
+	})
+	requests := []*ListTemplatesRequest{
+		{Search: "order receipt", Status: "published", FolderId: "fld_1"},
+		{Status: "draft"},
+		{Limit: 5},
+		nil,
+	}
+	want := []string{
+		"folder_id=fld_1&search=order+receipt&status=published",
+		"status=draft",
+		"limit=5",
+		"",
+	}
+	for i, req := range requests {
+		if _, err := client.Templates.ListFiltered(req); err != nil {
+			t.Fatal(err)
+		}
+		if queries[i] != want[i] {
+			t.Errorf("query %d = %q, want %q", i, queries[i], want[i])
+		}
 	}
 }

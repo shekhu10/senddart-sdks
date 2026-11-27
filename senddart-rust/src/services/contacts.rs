@@ -1,4 +1,4 @@
-//! `senddart.comntacts` — DOMAIN-FIRST contacts: each verified sending
+//! `senddart.contacts` — DOMAIN-FIRST contacts: each verified sending
 //! domain owns its own contact pool (the same address on two domains is two
 //! records with separate consent). The flat `/contacts` API requires
 //! `domain`; the nested `/audiences/:id/contacts` API derives the pool from
@@ -20,7 +20,7 @@ use crate::services::contact_types::{
 };
 use crate::types::{Error, IdResponse, ListResponse, ObjectAck, PaginationParams, Result};
 
-/// `senddart.comntacts`.
+/// `senddart.contacts`.
 #[derive(Clone, Debug)]
 pub struct ContactsSvc {
     config: Arc<Config>,
@@ -326,6 +326,69 @@ impl ContactsSvc {
             .await
     }
 
+    /// [`add_to_segment`](Self::add_to_segment) for a contact addressed by
+    /// email that is a contact on several domains: `domain` says which one.
+    /// `POST /contacts/:id/segments/:segment_id?domain=`
+    pub async fn add_to_segment_in_domain(
+        &self,
+        contact_id: &str,
+        segment_id: &str,
+        domain: &str,
+    ) -> Result<IdResponse> {
+        let path = format!("/contacts/{}/segments/{}", seg(contact_id), seg(segment_id));
+        let req = self.config.request(Method::POST, &path);
+        self.config.send(req.query(&[("domain", domain)])).await
+    }
+
+    /// [`remove_from_segment`](Self::remove_from_segment) for a contact
+    /// addressed by email on several domains: `domain` says which one.
+    /// `DELETE /contacts/:id/segments/:segment_id?domain=`
+    pub async fn remove_from_segment_in_domain(
+        &self,
+        contact_id: &str,
+        segment_id: &str,
+        domain: &str,
+    ) -> Result<RemovedFromSegmentResponse> {
+        let path = format!("/contacts/{}/segments/{}", seg(contact_id), seg(segment_id));
+        let req = self.config.request(Method::DELETE, &path);
+        self.config.send(req.query(&[("domain", domain)])).await
+    }
+
+    /// [`list_segments`](Self::list_segments) for a contact addressed by
+    /// email on several domains: `domain` says which one.
+    /// `GET /contacts/:id/segments?domain=`
+    pub async fn list_segments_in_domain(
+        &self,
+        contact_id: &str,
+        domain: &str,
+        params: Option<PaginationParams>,
+    ) -> Result<ListResponse<ContactSegmentRef>> {
+        let path = format!("/contacts/{}/segments", seg(contact_id));
+        let req = self
+            .config
+            .request(Method::GET, &path)
+            .query(&page_query(params.as_ref()))
+            .query(&[("domain", domain)]);
+        self.config.send(req).await
+    }
+
+    /// [`get_topics`](Self::get_topics) for a contact addressed by email,
+    /// pinned to one domain's record. `GET /contacts/:id/topics?domain=`
+    pub async fn get_topics_in_domain(
+        &self,
+        contact_id: &str,
+        domain: &str,
+        params: Option<PaginationParams>,
+    ) -> Result<ContactTopics> {
+        let path = format!("/contacts/{}/topics", seg(contact_id));
+        let req = self
+            .config
+            .request(Method::GET, &path)
+            .query(&page_query(params.as_ref()))
+            .query(&[("domain", domain)]);
+        self.config.send(req).await
+    }
+
     /// Remove a contact from a segment.
     /// `DELETE /contacts/:id/segments/:segment_id`
     pub async fn remove_from_segment(
@@ -373,7 +436,8 @@ impl ContactsSvc {
     }
 
     /// Update a contact's topic subscriptions. Returns `{ id }` (the contact
-    /// id). `PATCH /contacts/:id/topics`
+    /// id). Pin a contact addressed by email with
+    /// [`UpdateContactTopicsOptions::with_domain`]. `PATCH /contacts/:id/topics`
     pub async fn update_topics(
         &self,
         contact_id: &str,

@@ -316,7 +316,7 @@ test('domains add / verify / delete / list', async () => {
   call = lastCall(await runCli(['domains', 'verify', 'dom_1']));
   assert.deepEqual([call.method, call.args], ['verify', ['dom_1']]);
 
-  call = lastCall(await runCli(['domains', 'delete', 'dom_1']));
+  call = lastCall(await runCli(['domains', 'delete', 'dom_1', '--yes']));
   assert.deepEqual([call.method, call.args], ['remove', ['dom_1']]);
 
   call = lastCall(await runCli(['domains', 'list']));
@@ -594,7 +594,7 @@ test('audiences create / list / get / update / delete / import-sheet', async () 
   call = lastCall(await runCli(['audiences', 'update', 'aud_1', '--name', 'Newsletter']));
   assert.deepEqual([call.method, call.args], ['update', ['aud_1', { name: 'Newsletter' }]]);
 
-  call = lastCall(await runCli(['audiences', 'delete', 'aud_1']));
+  call = lastCall(await runCli(['audiences', 'delete', 'aud_1', '--yes']));
   assert.deepEqual([call.method, call.args], ['remove', ['aud_1']]);
 
   call = lastCall(
@@ -1185,7 +1185,7 @@ test('api-keys create / update / delete map to the SDK (full-access keys only, D
   assert.deepEqual([updated.resource, updated.method, updated.args], [
     'apiKeys', 'update', ['key_1', { name: 'CI 2', domain_ids: null }],
   ]);
-  const removed = lastCall(await runCli(['api-keys', 'delete', 'key_1']));
+  const removed = lastCall(await runCli(['api-keys', 'delete', 'key_1', '--yes']));
   assert.deepEqual([removed.resource, removed.method, removed.args], ['apiKeys', 'remove', ['key_1']]);
 
   // Usage errors stay local: no SDK call.
@@ -1334,7 +1334,9 @@ test('contacts segments / topics and segments contacts forward pagination flags'
   assert.deepEqual([call.resource, call.method, call.args], ['segments', 'contacts', ['seg_1', { limit: 10 }]]);
 });
 
-test('webhooks test prints the body but exits 1 when the delivery failed', async () => {
+// An API from before 1.2.0 answered a failed test with 200 { ok: false }; the
+// current one answers 422 webhook_delivery_failed (see api_1_2.test.js).
+test('webhooks test prints an older API\'s ok:false body but exits 1', async () => {
   const failed = { object: 'webhook_test', id: 'wh_1', ok: false, error: 'lookup_failed' };
   let r = await runCli(['webhooks', 'test', 'wh_1'], { response: { data: failed, error: null } });
   assert.equal(r.exitCode, 1);

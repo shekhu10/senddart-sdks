@@ -23,16 +23,24 @@ class Events extends Resource
      *                       'contact_id' => … OR 'email' => …,
      *                       'payload' => [ … ] ('data' accepted as an alias)]
      * @param array $options Per-request options. 'idempotencyKey' is still sent
-     *                       as `Idempotency-Key`, but only send, batch, reply,
-     *                       and forward honour that header
+     *                       as `Idempotency-Key`, but this endpoint is not one
+     *                       of those that honour the header
      *                       ({@see Client::IDEMPOTENCY_KEY_MAX_LENGTH}) — the
      *                       API ignores it here, so a retry ingests a SECOND
      *                       event and can enroll the contact twice. De-duplicate
      *                       on your side instead.
+     *
+     * An empty 'payload' => [] (or 'data' => []) is sent as the JSON object {}.
+     *
+     * @return array{object: 'event', id: string, event: string, contact_id: string,
+     *               enrolled: int, run_limit_reached: bool}
+     *               The event is always recorded; 'run_limit_reached' => true
+     *               means the plan's automation-run limit kept the contact out
+     *               of at least one NEW enrolment (no longer a 429).
      */
     public function send(array $payload, array $options = []): array
     {
-        return $this->client->request('POST', '/events/send', $payload, $options);
+        return $this->client->request('POST', '/events/send', self::emptyAsObject($payload, 'payload', 'data'), $options);
     }
 
     /**
@@ -47,7 +55,7 @@ class Events extends Resource
      */
     public function create(array $payload, array $options = []): array
     {
-        return $this->client->request('POST', '/events', $payload, $options);
+        return $this->client->request('POST', '/events', self::emptyAsObject($payload, 'schema'), $options);
     }
 
     /**
@@ -75,13 +83,14 @@ class Events extends Resource
      * Update a custom-event definition's payload schema. PATCH /events/:id
      *
      * An event's name is immutable (automations reference it) — sending 'name'
-     * is a 422. Pass ['schema' => null] to clear the schema.
+     * is a 422. Pass ['schema' => null] to clear the schema (an empty
+     * ['schema' => []] is sent as {}, a schema with no keys).
      *
      * @param array $payload ['schema' => ['key' => 'string'|'number'|'boolean'|'date', …] | null]
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/events/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/events/' . Client::e($id), self::emptyAsObject($payload, 'schema'));
     }
 
     /** Delete a custom-event definition. DELETE /events/:id */

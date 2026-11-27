@@ -172,11 +172,11 @@ func TestWebhookEvents(t *testing.T) {
 			}
 			w.Write([]byte(`{"object":"list","has_more":true,"data":[` + event + `]}`))
 		case "GET /webhooks/9/events/msg_1":
-			w.Write([]byte(event[:len(event)-1] + `,"payload":{"type":"email.bounced"}}`))
+			w.Write([]byte(event[:len(event)-1] + `,"payload":{"type":"email.bounced","created_at":"2026-11-20T00:00:00.000Z","data":{"email_id":"em_1"}}}`))
 		case "GET /webhooks/9/events/msg_1/attempts":
 			w.Write([]byte(`{"object":"list","has_more":false,"data":[` + attempt + `]}`))
 		case "POST /webhooks/9/events/msg_1/replay":
-			w.Write([]byte(`{"object":"webhook_event_replay","id":"msg_1","attempt":` + attempt + `,"event":` + event + `}`))
+			w.Write([]byte(`{"object":"webhook_event_replay","id":"msg_1","delivered":true,"attempt":` + attempt + `,"event":` + event + `}`))
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
@@ -187,7 +187,11 @@ func TestWebhookEvents(t *testing.T) {
 		t.Fatalf("ListEvents = %+v, %v", list, err)
 	}
 	ev, err := client.Webhooks.GetEvent("9", "msg_1")
-	if err != nil || ev.Payload["type"] != "email.bounced" || ev.Attempts != 5 {
+	if err != nil {
+		t.Fatalf("GetEvent: %v", err)
+	}
+	data, _ := ev.Payload["data"].(map[string]any)
+	if ev.Payload["type"] != "email.bounced" || ev.Payload["created_at"] == nil || data["email_id"] != "em_1" || ev.Attempts != 5 {
 		t.Fatalf("GetEvent = %+v, %v", ev, err)
 	}
 	attempts, err := client.Webhooks.ListEventAttempts("9", "msg_1")
@@ -195,7 +199,7 @@ func TestWebhookEvents(t *testing.T) {
 		t.Fatalf("ListEventAttempts = %+v, %v", attempts, err)
 	}
 	replay, err := client.Webhooks.ReplayEvent("9", "msg_1")
-	if err != nil || replay.Attempt.Attempt != 6 || replay.Event.Id != "msg_1" || replay.Object != "webhook_event_replay" {
+	if err != nil || !replay.Delivered || replay.Attempt.Attempt != 6 || replay.Event.Id != "msg_1" || replay.Object != "webhook_event_replay" {
 		t.Fatalf("ReplayEvent = %+v, %v", replay, err)
 	}
 }
@@ -362,5 +366,46 @@ func TestContactImportMapping(t *testing.T) {
 	}
 	if _, err := client.Contacts.Import(&ImportContactsRequest{AudienceId: "aud_1", StorageKey: "k", Mapping: mapping}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A received-email attachment id arrives as a string, or as a number on mail
+// stored before ids were strings. Either way Id is the string to download by.
+func TestReceivedAttachmentIdAcceptsNumberOrString(t *testing.T) {
+	var gotPath string
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/emails/receiving/rcv_1":
+			w.Write([]byte(`{"object":"email","id":"rcv_1","attachments":[` +
+				`{"id":7,"filename":"a.pdf","content_type":"application/pdf","size":12,"downloadable":true},` +
+				`{"id":"att_2","filename":"b.png","content_type":"image/png","size":34,"downloadable":true},` +
+				`{"filename":null,"content_type":null,"size":0,"downloadable":false}]}`))
+		case "/emails/receiving/rcv_1/attachments":
+			w.Write([]byte(`{"object":"list","has_more":false,"data":[{"id":0,"filename":"first.txt","size":1,"downloadable":true}]}`))
+		default:
+			gotPath = r.URL.Path
+			w.Write([]byte("bytes"))
+		}
+	})
+	email, err := client.Emails.Receiving.Get("rcv_1")
+	if err != nil || len(email.Attachments) != 3 {
+		t.Fatalf("Get = %+v, %v", email, err)
+	}
+	a := email.Attachments
+	if a[0].Id != "7" || a[0].Filename != "a.pdf" || a[0].Size != 12 || !a[0].Downloadable {
+		t.Errorf("numeric id attachment = %+v", a[0])
+	}
+	if a[1].Id != "att_2" || a[1].ContentType != "image/png" {
+		t.Errorf("string id attachment = %+v", a[1])
+	}
+	if a[2].Id != "" || a[2].Filename != "" || a[2].Downloadable {
+		t.Errorf("id-less attachment = %+v", a[2])
+	}
+	list, err := client.Emails.Receiving.ListAttachments("rcv_1", nil)
+	if err != nil || len(list.Data) != 1 || list.Data[0].Id != "0" {
+		t.Fatalf("ListAttachments = %+v, %v", list, err)
+	}
+	if _, err := client.Emails.Receiving.GetAttachment("rcv_1", a[0].Id); err != nil || gotPath != "/emails/receiving/rcv_1/attachments/7" {
+		t.Errorf("download path = %q, %v", gotPath, err)
 	}
 }

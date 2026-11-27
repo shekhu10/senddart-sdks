@@ -85,7 +85,8 @@ pub struct TemplateListItem {
 /// The `folder_id` filter value for templates in no folder.
 pub const TEMPLATE_FOLDER_ROOT: &str = "root";
 
-/// Params for `templates.list_filtered`: pagination plus a folder filter.
+/// Params for `templates.list_filtered`: pagination plus folder, search and
+/// status filters, which combine. Unset ones are not sent.
 #[derive(Debug, Clone, Default)]
 pub struct ListTemplatesParams {
     pub limit: Option<u32>,
@@ -93,6 +94,11 @@ pub struct ListTemplatesParams {
     pub before: Option<String>,
     /// A folder id, or [`TEMPLATE_FOLDER_ROOT`] for templates in no folder.
     pub folder_id: Option<String>,
+    /// Keep templates whose name, alias or subject contains this (up to 200
+    /// characters; the server cuts a longer one).
+    pub search: Option<String>,
+    /// `draft` or `published`; any other value is a `422 validation_error`.
+    pub status: Option<String>,
 }
 
 impl ListTemplatesParams {
@@ -120,6 +126,18 @@ impl ListTemplatesParams {
         self
     }
 
+    /// Keep templates whose name, alias or subject contains `search`.
+    pub fn with_search(mut self, search: impl Into<String>) -> Self {
+        self.search = Some(search.into());
+        self
+    }
+
+    /// Keep `draft` or `published` templates.
+    pub fn with_status(mut self, status: impl Into<String>) -> Self {
+        self.status = Some(status.into());
+        self
+    }
+
     fn to_query(&self) -> Vec<(&'static str, String)> {
         let mut q = PaginationParams {
             limit: self.limit,
@@ -129,6 +147,12 @@ impl ListTemplatesParams {
         .to_query();
         if let Some(folder_id) = &self.folder_id {
             q.push(("folder_id", folder_id.clone()));
+        }
+        if let Some(search) = &self.search {
+            q.push(("search", search.clone()));
+        }
+        if let Some(status) = &self.status {
+            q.push(("status", status.clone()));
         }
         q
     }

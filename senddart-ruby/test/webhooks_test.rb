@@ -30,24 +30,56 @@ class WebhooksTest < Minitest::Test
     assert_request :delete, "/webhooks/wh_1"
   end
 
-  # A failed test delivery is still HTTP 200 — the real outcome is "ok", so the
-  # call must not raise and the caller must not read success from the status.
-  def test_failed_test_delivery_is_reported_in_ok_not_by_raising
-    stub_response!(200, { "object" => "webhook_test", "id" => "wh_1",
-                          "ok" => false, "error" => "lookup_failed" })
-    result = SendDart::Webhooks.test("wh_1")
+  # A failed test delivery is a 422 webhook_delivery_failed (it used to be a
+  # 200 with "ok" => false): it raises, with the name and the attempt's fields
+  # kept, so no caller can read a failure as a success.
+  def test_failed_test_delivery_raises_webhook_delivery_failed
+    stub_response!(422, { "statusCode" => 422, "name" => "webhook_delivery_failed",
+                          "message" => "Your endpoint answered HTTP 500. The test event was not delivered.",
+                          "object" => "webhook_test", "id" => "wh_1", "ok" => false, "status" => 500,
+                          "delivered" => false })
+    err = assert_raises(SendDart::Error) { SendDart::Webhooks.test("wh_1") }
     assert_request :post, "/webhooks/wh_1/test"
-    assert_equal false, result["ok"]
-    assert_equal "lookup_failed", result["error"]
-    assert_nil result["status"]
+    assert_equal "webhook_delivery_failed", err.name
+    assert_equal 422, err.status_code
+    assert_equal false, err.body["delivered"]
+    assert_equal 500, err.body["status"]
+    assert_equal "webhook_test", err.body["object"]
+  end
+
+  def test_testing_a_disabled_endpoint_is_a_validation_error
+    stub_response!(422, { "statusCode" => 422, "name" => "validation_error",
+                          "message" => "This endpoint is disabled. Enable it, then send a test." })
+    err = assert_raises(SendDart::Error) { SendDart::Webhooks.test("wh_1") }
+    assert_equal "validation_error", err.name
   end
 
   def test_successful_test_delivery_carries_the_endpoint_status
-    stub_response!(200, { "object" => "webhook_test", "id" => "wh_1", "ok" => true, "status" => 200 })
+    stub_response!(200, { "object" => "webhook_test", "id" => "wh_1", "ok" => true, "status" => 200, "delivered" => true })
     result = SendDart::Webhooks.test("wh_1")
     assert_equal true, result["ok"]
+    assert_equal true, result["delivered"]
     assert_equal 200, result["status"]
     assert_nil result["error"]
+  end
+
+  def test_a_failed_replay_raises_webhook_delivery_failed_with_the_attempt
+    attempt = { "object" => "webhook_event_attempt", "id" => "att_2", "event_id" => "msg_1", "attempt" => 2,
+                "status" => "failed", "response_status" => nil, "error" => "lookup_failed" }
+    stub_response!(422, { "statusCode" => 422, "name" => "webhook_delivery_failed", "message" => "x",
+                          "object" => "webhook_event_replay", "id" => "msg_1", "delivered" => false,
+                          "attempt" => attempt, "event" => { "id" => "msg_1", "status" => "failed" } })
+    err = assert_raises(SendDart::Error) { SendDart::Webhooks.replay_event("wh_1", "msg_1") }
+    assert_request :post, "/webhooks/wh_1/events/msg_1/replay"
+    assert_equal "webhook_delivery_failed", err.name
+    assert_equal attempt, err.body["attempt"]
+    assert_equal false, err.body["delivered"]
+  end
+
+  def test_get_event_payload_is_the_posted_envelope
+    envelope = { "type" => "email.delivered", "created_at" => "2026-11-27T10:00:00.000Z", "data" => { "email_id" => "em_1" } }
+    stub_response!(200, { "object" => "webhook_event", "id" => "msg_1", "type" => "email.delivered", "payload" => envelope })
+    assert_equal envelope, SendDart::Webhooks.get_event("wh_1", "msg_1")["payload"]
   end
 
   # --- verify (pure local HMAC; no HTTP) ---

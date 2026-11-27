@@ -16,6 +16,12 @@ export interface Inbox {
   domain_id: string;
   domain: string | null;
   receiving: InboxReceiving;
+  /**
+   * The status of the address's domain in this workspace (`verified`,
+   * `partially_verified`, `pending`, `failed`, `revoked`, …), or `null` when the
+   * workspace no longer has the domain — the reason mail or sending stopped.
+   */
+  domain_status?: string | null;
   /** The address to forward an existing mailbox to, when `receiving` is `forward`. */
   forward_address: string | null;
   unread: number;
@@ -226,7 +232,26 @@ export interface ForwardInboxThreadEmailOptions {
 }
 
 /** What a reply, forward or draft send answers. */
-export interface InboxSendResult { object: 'email'; id: string; inbox_id: string; thread_id: string }
+export interface InboxSendResult {
+  object: 'email';
+  id: string;
+  inbox_id: string;
+  thread_id: string;
+  /** Recipients left out because they are on the suppression list (always present from the current API; `[]` when none). */
+  suppressed?: string[];
+  /** The original message's files that could not be attached (a forward); present only when some were skipped. */
+  skipped_attachments?: string[];
+}
+
+/** What `inboxes.import()` answers. Call again while `more` is `true`. */
+export interface InboxImportResult {
+  object: 'inbox_import';
+  inbox_id: string;
+  /** Messages filed into the inbox by this call. */
+  imported: number;
+  /** More mail is waiting: call `inboxes.import()` again. */
+  more: boolean;
+}
 
 // ---- Drafts ----
 

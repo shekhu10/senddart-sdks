@@ -202,6 +202,25 @@ public partial class SendDartClient
     public Task<ContactTopics> ContactRetrieveTopicsAsync(string contactId, PaginationOptions? pagination = null, CancellationToken cancellationToken = default)
         => RequestAsync<ContactTopics>(HttpMethod.Get, $"/contacts/{E(contactId)}/topics" + Paginate(pagination), null, null, cancellationToken);
 
+    public Task<IdResponse> ContactAddToSegmentInDomainAsync(string contactIdOrEmail, string segmentId, string domain, CancellationToken cancellationToken = default)
+        => RequestAsync<IdResponse>(HttpMethod.Post, $"/contacts/{E(contactIdOrEmail)}/segments/{E(segmentId)}" + Query(("domain", domain)), null, null, cancellationToken);
+
+    public Task<SegmentMembershipRemoved> ContactRemoveFromSegmentInDomainAsync(string contactIdOrEmail, string segmentId, string domain, CancellationToken cancellationToken = default)
+        => RequestAsync<SegmentMembershipRemoved>(HttpMethod.Delete, $"/contacts/{E(contactIdOrEmail)}/segments/{E(segmentId)}" + Query(("domain", domain)), null, null, cancellationToken);
+
+    public Task<ListResponse<ContactSegmentRef>> ContactListSegmentsInDomainAsync(string contactIdOrEmail, string domain, PaginationOptions? pagination = null, CancellationToken cancellationToken = default)
+        => RequestAsync<ListResponse<ContactSegmentRef>>(HttpMethod.Get, $"/contacts/{E(contactIdOrEmail)}/segments" + WithDomain(Paginate(pagination), domain), null, null, cancellationToken);
+
+    public Task<ContactTopics> ContactRetrieveTopicsInDomainAsync(string contactIdOrEmail, string domain, PaginationOptions? pagination = null, CancellationToken cancellationToken = default)
+        => RequestAsync<ContactTopics>(HttpMethod.Get, $"/contacts/{E(contactIdOrEmail)}/topics" + WithDomain(Paginate(pagination), domain), null, null, cancellationToken);
+
+    /// <summary>Append <c>domain=</c> to an already-built query string.</summary>
+    private static string WithDomain(string query, string? domain)
+    {
+        if (domain is null) return query;
+        return query + (query.Length == 0 ? "?" : "&") + "domain=" + Uri.EscapeDataString(domain);
+    }
+
     public Task<IdResponse> ContactUpdateTopicsAsync(string contactId, ContactTopicsUpdateOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);

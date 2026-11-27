@@ -51,6 +51,9 @@ public partial class SendDartClient
     public Task<RemovedResponse> InboxDeleteAsync(string inboxId, CancellationToken cancellationToken = default)
         => RequestAsync<RemovedResponse>(HttpMethod.Delete, InboxPath(inboxId), null, null, cancellationToken);
 
+    public Task<InboxImportResult> InboxImportAsync(string inboxId, CancellationToken cancellationToken = default)
+        => RequestAsync<InboxImportResult>(HttpMethod.Post, InboxPath(inboxId) + "/import", null, null, cancellationToken);
+
     // ---- Labels ----
 
     public Task<InboxLabel> InboxLabelCreateAsync(string inboxId, InboxLabelCreateOptions options, CancellationToken cancellationToken = default)

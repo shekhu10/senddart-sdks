@@ -53,14 +53,36 @@ function createContext(overrides = {}) {
   };
 }
 
-/** Resolve auth/base-url flags (falling back to env) into an SDK client. */
+/**
+ * The request timeout from --timeout, else SENDDART_TIMEOUT_MS: whole
+ * milliseconds, 0 to disable. `undefined` (neither set) leaves the SDK's 30s
+ * default. The SDK still waits at least its own floor on long-running routes.
+ */
+function resolveTimeout(ctx, opts) {
+  const fromFlag = opts.timeout !== undefined;
+  const raw = fromFlag ? opts.timeout : ctx.env.SENDDART_TIMEOUT_MS;
+  if (raw === undefined || raw === '') return undefined;
+  const ms = Number(raw);
+  if (String(raw).trim() === '' || !Number.isInteger(ms) || ms < 0) {
+    throw new CliError(
+      `${fromFlag ? '--timeout' : 'SENDDART_TIMEOUT_MS'} must be a whole number of milliseconds, 0 or greater (0 disables the timeout), got: ${raw}`,
+    );
+  }
+  return ms;
+}
+
+/** Resolve auth/base-url/timeout flags (falling back to env) into an SDK client. */
 function getClient(ctx, opts) {
   const apiKey = opts.apiKey || ctx.env.SENDDART_API_KEY;
   if (!apiKey) {
     throw new CliError('Missing API key. Set the SENDDART_API_KEY environment variable or pass --api-key.');
   }
+  const options = {};
   const baseUrl = opts.baseUrl || ctx.env.SENDDART_BASE_URL;
-  return ctx.createClient(apiKey, baseUrl ? { baseUrl } : {});
+  if (baseUrl) options.baseUrl = baseUrl;
+  const timeoutMs = resolveTimeout(ctx, opts);
+  if (timeoutMs !== undefined) options.timeoutMs = timeoutMs;
+  return ctx.createClient(apiKey, options);
 }
 
 /** Print a success payload: pretty JSON by default, raw compact with --json. */
@@ -80,6 +102,15 @@ function fail(ctx, error, opts = {}) {
 }
 
 /**
+ * The error object for a failure that is neither an API answer nor a rejected
+ * flag: a fault inside the CLI or the SDK (a file that cannot be written, a
+ * bug). It is reported like every other failure, never as a bare message.
+ */
+function unexpected(err) {
+  return { statusCode: null, name: 'unexpected_error', message: String(err && err.message ? err.message : err) };
+}
+
+/**
  * Build the toolkit passed to each resource module: `group` creates a
  * top-level resource command, `leaf` a subcommand carrying the shared
  * auth/output flags, and `act` wires a handler that receives the SDK client
@@ -90,6 +121,11 @@ function makeToolkit(program, ctx) {
   // client nor advertise the auth flags. Declared once, on the leaf; `act` reads
   // it back rather than taking a second, drift-prone copy of the same fact.
   const localCommands = new WeakSet();
+  // Commands declared with `confirm` remove or move data for good. `confirm`
+  // returns a sentence saying what this run would do (or null when this run is
+  // harmless, e.g. a --preview); without --yes, `act` reports that sentence as
+  // a `confirmation_required` error and sends nothing.
+  const destructive = new WeakMap();
 
   function group(name, description) {
     return program.command(name).description(description);
@@ -101,7 +137,12 @@ function makeToolkit(program, ctx) {
     } else {
       cmd
         .option('--api-key <key>', 'API key (default: SENDDART_API_KEY env var)')
-        .option('--base-url <url>', 'API base URL (default: SENDDART_BASE_URL env var)');
+        .option('--base-url <url>', 'API base URL (default: SENDDART_BASE_URL env var)')
+        .option('--timeout <ms>', 'request timeout in milliseconds (default: SENDDART_TIMEOUT_MS env var, else 30000; 0 disables)');
+    }
+    if (options.confirm) {
+      destructive.set(cmd, options.confirm);
+      cmd.option('--yes', 'confirm this destructive action (without it nothing is changed)');
     }
     // `--json` still applies: a local command prints its result like any other.
     return cmd.option('--json', 'raw compact JSON output (default: pretty-printed)');
@@ -112,20 +153,29 @@ function makeToolkit(program, ctx) {
       const args = cbArgs.slice(0, -1);
       const opts = command.opts();
       try {
+        const confirm = destructive.get(cmd);
+        const pending = confirm && !opts.yes ? confirm({ opts, args }) : null;
+        if (pending) {
+          return fail(ctx, {
+            statusCode: null,
+            name: 'confirmation_required',
+            message: `${pending} Nothing was changed. Re-run with --yes to confirm.`,
+          }, opts);
+        }
         const client = localCommands.has(cmd) ? undefined : getClient(ctx, opts);
         const result = await handler({ client, ctx, opts, args });
         if (result && result.error) return fail(ctx, result.error, opts);
         print(ctx, result ? result.data : null, opts);
-        // Some endpoints answer 200 while reporting a failed operation in the
-        // body (e.g. POST /webhooks/:id/test → { ok: false }). A handler flags
-        // that with `failed` so the body is still printed but the shell sees 1.
+        // A handler can flag a 200 body that reports a failed operation with
+        // `failed` (an older API's POST /webhooks/:id/test → { ok: false }) so
+        // the body is still printed but the shell sees 1.
         if (result && result.failed) ctx.exitCode = 1;
         return undefined;
       } catch (err) {
         if (err instanceof CliError) {
           return fail(ctx, { statusCode: null, name: 'cli_error', message: err.message }, opts);
         }
-        throw err;
+        return fail(ctx, unexpected(err), opts);
       }
     });
     return cmd;
@@ -144,10 +194,13 @@ function buildProgram(ctx) {
     .configureOutput({
       writeOut: (s) => ctx.stdout(s),
       writeErr: (s) => ctx.stderr(s),
+      // Usage errors are reported by run() as the JSON error object; commander's
+      // own plain "error: ..." line would make stderr a mix of the two.
+      outputError: () => {},
     })
     .addHelpText(
       'after',
-      '\nAuthentication:\n  Set SENDDART_API_KEY (or pass --api-key to any command).\n  Set SENDDART_BASE_URL (or --base-url) to target a different API host.\n\nExamples:\n  senddart emails send --from \'Acme <hi@yourdomain.com>\' --to delivered@test.senddart.com --subject hello --html \'<p>hi</p>\'\n  senddart contacts list --domain yourdomain.com\n  senddart events send --domain yourdomain.com --name signup.completed --email ada@example.com --data \'{"plan":"pro"}\'',
+      '\nAuthentication:\n  Set SENDDART_API_KEY (or pass --api-key to any command).\n  Set SENDDART_BASE_URL (or --base-url) to target a different API host.\n  Set SENDDART_TIMEOUT_MS (or --timeout) to change the 30s request timeout.\n\nExamples:\n  senddart emails send --from \'Acme <hi@yourdomain.com>\' --to delivered@test.senddart.com --subject hello --html \'<p>hi</p>\'\n  senddart contacts list --domain yourdomain.com\n  senddart events send --domain yourdomain.com --name signup.completed --email ada@example.com --data \'{"plan":"pro"}\'',
     );
 
   const toolkit = makeToolkit(program, ctx);
@@ -164,13 +217,19 @@ async function run(ctx, argv) {
   try {
     await program.parseAsync(argv, { from: 'user' });
   } catch (err) {
-    // Commander throws for --help/--version (exitCode 0) and usage errors
-    // (exitCode 1) because of exitOverride; the message is already printed.
+    // No command has run, so --json is read from argv rather than parsed options.
+    const opts = { json: argv.includes('--json') };
+    // Commander throws for --help/--version (exitCode 0, text already on
+    // stdout) and for usage errors (exitCode 1) because of exitOverride.
     if (err && typeof err.exitCode === 'number' && String(err.code || '').startsWith('commander.')) {
-      if (err.exitCode !== 0) ctx.exitCode = err.exitCode;
+      if (err.exitCode === 0) return ctx.exitCode;
+      // A command group run with no subcommand has printed its help: that is
+      // the one non-zero exit that is help text rather than an error object.
+      if (err.code === 'commander.help') ctx.exitCode = err.exitCode;
+      else fail(ctx, { statusCode: null, name: 'cli_error', message: String(err.message).replace(/^error: /, '').trim() }, opts);
       return ctx.exitCode;
     }
-    throw err;
+    fail(ctx, unexpected(err), opts);
   }
   return ctx.exitCode;
 }

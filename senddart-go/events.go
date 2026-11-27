@@ -39,6 +39,10 @@ type SendEventResponse struct {
 	ContactId string `json:"contact_id,omitempty"`
 	// Enrolled is the number of automations the event enrolled the contact into.
 	Enrolled int `json:"enrolled,omitempty"`
+	// RunLimitReached is true when the plan's automation-run limit kept the
+	// contact out of an automation. The event is still recorded and still
+	// wakes runs already waiting for it; the limit no longer answers 429.
+	RunLimitReached bool `json:"run_limit_reached,omitempty"`
 }
 
 // ReservedEventPrefix cannot start a custom event name — the API reserves it
@@ -95,8 +99,8 @@ func (s *EventsService) SendWithContext(ctx context.Context, params *SendEventRe
 // SendWithOptions sends a custom event with per-request options.
 // POST /events/send
 //
-// Deprecated: this endpoint does not honour Idempotency-Key — only
-// POST /emails, POST /emails/batch, and received-email reply/forward read the header — so a retry here
+// Deprecated: this endpoint does not honour Idempotency-Key (see
+// RequestOptions.IdempotencyKey for the routes that do), so a retry here
 // ingests a second event. Use SendWithContext.
 func (s *EventsService) SendWithOptions(ctx context.Context, params *SendEventRequest, opts *RequestOptions) (*SendEventResponse, error) {
 	return request[SendEventResponse](ctx, s.client, http.MethodPost, "/events/send", params, opts)

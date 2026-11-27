@@ -45,7 +45,9 @@ function register({ group, leaf, act }) {
   );
 
   act(
-    leaf(suppressions, 'delete <idOrEmail>', 'Remove a suppression (by address: every row for it)'),
+    leaf(suppressions, 'delete <idOrEmail>', 'Remove a suppression (by address: every row for it)', {
+      confirm: ({ args: [ref] }) => `This would remove ${ref} from the suppression list, so it can be sent to again.`,
+    }),
     ({ client, args: [ref] }) => client.suppressions.remove(ref),
   );
 

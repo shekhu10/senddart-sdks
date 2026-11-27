@@ -198,12 +198,21 @@ public partial interface ISendDart
     /// <summary>Download the original RFC822/MIME message as raw bytes. GET /emails/receiving/:id/raw</summary>
     Task<byte[]> ReceivedEmailGetRawAsync(string receivedEmailId, CancellationToken cancellationToken = default);
 
-    /// <summary>Forward a received email. POST /emails/receiving/:id/forward</summary>
+    /// <summary>
+    /// Forward a received email. Needs a full-access key (a sending-only key is
+    /// a 401 <c>restricted_api_key</c>). <see cref="EmailCreated.SkippedAttachments"/>
+    /// names the original files that could not be attached.
+    /// POST /emails/receiving/:id/forward
+    /// </summary>
     Task<EmailCreated> ReceivedEmailForwardAsync(string receivedEmailId, ReceivedEmailForwardOptions options, CancellationToken cancellationToken = default);
     /// <summary>Forward with a stable operation key, preserving the existing cancellation-token overload.</summary>
     Task<EmailCreated> ReceivedEmailForwardWithIdempotencyKeyAsync(string receivedEmailId, ReceivedEmailForwardOptions options, string? idempotencyKey, CancellationToken cancellationToken = default);
 
-    /// <summary>Reply to a received email's sender, threaded into the same conversation. POST /emails/receiving/:id/reply</summary>
+    /// <summary>
+    /// Reply to a received email's sender, threaded into the same conversation.
+    /// Needs a full-access key (a sending-only key is a 401
+    /// <c>restricted_api_key</c>). POST /emails/receiving/:id/reply
+    /// </summary>
     Task<EmailCreated> ReceivedEmailReplyAsync(string receivedEmailId, ReceivedEmailReplyOptions options, CancellationToken cancellationToken = default);
     /// <summary>Reply with a stable operation key, preserving the existing cancellation-token overload.</summary>
     Task<EmailCreated> ReceivedEmailReplyWithIdempotencyKeyAsync(string receivedEmailId, ReceivedEmailReplyOptions options, string? idempotencyKey, CancellationToken cancellationToken = default);

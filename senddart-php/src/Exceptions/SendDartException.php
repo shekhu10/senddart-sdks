@@ -12,6 +12,12 @@ use SendDart\ResponseMeta;
  *
  * Carries the API error shape: `statusCode`, `name`, `message`.
  *
+ * Three names are raised by the SDK itself, with status 0 because no response
+ * is involved: `network_error` (the request failed in transit — it is never
+ * retried automatically), `validation_error` from {@see \SendDart\Client::e()}
+ * (an id that is empty, '.' or '..'), and `pagination_error` from
+ * {@see \SendDart\Client::autoPaginate()}.
+ *
  * Branch on {@see getName()} together with {@see getStatusCode()}, never on the
  * message: message text is scrubbed of provider identifiers server-side and is
  * not a stable contract, and a handler may answer with a status other than the
@@ -27,7 +33,9 @@ use SendDart\ResponseMeta;
  * - {@see getReputation()} — reputation gates (`reputation_paused`,
  *   `reputation_limit_exceeded`).
  * - {@see getSent()} / {@see getSentCount()} — a `POST /emails/batch` that
- *   failed part way through, naming the emails that DID go out.
+ *   failed part way through, naming the emails that DID go out;
+ *   {@see getFailedIndex()} the email that stopped it and {@see getErrors()}
+ *   the ones left out as unmailable.
  * - {@see getWaiting()} / {@see getOldest()} — 409 `waiting_enrollments` from
  *   `automations->update()` when enabling an automation whose contacts have
  *   waited over an hour. Not retryable as-is: repeat the update with
@@ -116,6 +124,18 @@ class SendDartException extends \Exception
     public function getRateLimit(): ?RateLimit
     {
         return RateLimit::fromHeaders($this->headers);
+    }
+
+    /**
+     * Seconds the server asked the caller to wait (the `Retry-After` header; an
+     * HTTP-date is converted, and it is never capped), or null when it sent
+     * none. Set on a 429/503 the SDK did not retry — including one whose
+     * Retry-After is longer than the 30 s the SDK is willing to sleep, which is
+     * thrown at once instead of being retried early.
+     */
+    public function getRetryAfter(): ?int
+    {
+        return $this->getRateLimit()?->retryAfter;
     }
 
     /**
@@ -244,6 +264,32 @@ class SendDartException extends \Exception
         $sent = $this->getSent();
 
         return $sent === null ? null : count($sent);
+    }
+
+    /**
+     * POST /emails/batch: the emails left out because they could not be mailed
+     * at all, as [['index', 'name', 'message'], …] by position in the request
+     * (on a batch that failed part way, or the 422 when none could be sent),
+     * else null.
+     *
+     * @return null|list<array{index: int, name: string, message: string}>
+     */
+    public function getErrors(): ?array
+    {
+        $errors = $this->body['errors'] ?? null;
+
+        return is_array($errors) ? $errors : null;
+    }
+
+    /**
+     * POST /emails/batch failed part way through: the position (0-based) of
+     * the email that stopped it, else null. Emails after it were not sent.
+     */
+    public function getFailedIndex(): ?int
+    {
+        $index = $this->body['failed_index'] ?? null;
+
+        return is_int($index) ? $index : null;
     }
 
     /** @return null|array<string, mixed> */
