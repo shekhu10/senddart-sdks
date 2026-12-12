@@ -13,14 +13,14 @@ Official Java SDK for the [SendDart](https://www.senddart.com) email API — sen
 <dependency>
   <groupId>com.senddart</groupId>
   <artifactId>senddart</artifactId>
-  <version>1.3.0</version>
+  <version>1.4.0</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation 'com.senddart:senddart:1.3.0'
+implementation 'com.senddart:senddart:1.4.0'
 ```
 
 The jar is plain JVM bytecode compiled for **Java 11**, so it is consumable

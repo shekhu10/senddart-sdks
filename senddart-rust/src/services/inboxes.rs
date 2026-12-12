@@ -136,20 +136,7 @@ impl ListInboxesParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 
     pub(crate) fn pagination(&self) -> PaginationParams {
         PaginationParams {

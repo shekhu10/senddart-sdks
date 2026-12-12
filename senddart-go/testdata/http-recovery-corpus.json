@@ -44,5 +44,6 @@
   {"name":"keyed campaign follow-up create proxy outage","method":"POST","path":"/campaigns/c_1/followups","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
   {"name":"keyed campaign test proxy outage","method":"POST","path":"/campaigns/c_1/test","key":"operation-1","status":503,"body":"proxy unavailable","attempts":2},
   {"name":"keyed campaign send with an empty campaign id","method":"POST","path":"/campaigns//send","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
-  {"name":"follow-up retry takes no key, so a key buys no retry","method":"POST","path":"/campaigns/c_1/followups/f_1/retry","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1}
+  {"name":"follow-up retry takes no key, so a key buys no retry","method":"POST","path":"/campaigns/c_1/followups/f_1/retry","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1},
+  {"name":"a send route suffix cannot protect an unrelated write","method":"POST","path":"/unrelated/emails","key":"operation-1","status":503,"body":"proxy unavailable","attempts":1}
 ]

@@ -59,6 +59,7 @@ jobs:
       # check against, so it falls back to internal consistency only — same as
       # sdks.yml. Run it locally with: node scripts/check-versions.mjs v2.0.1
       - run: node scripts/check-versions.mjs "$TAG"
+      - run: node scripts/generate-http-policy.mjs --check
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 

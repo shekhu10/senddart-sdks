@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Unsent messages — `$senddart->inboxes->drafts`.
@@ -23,13 +22,13 @@ class InboxDrafts extends Resource
      */
     public function create(string $inboxId, array $payload = []): array
     {
-        return $this->client->request('POST', '/inboxes/' . Client::e($inboxId) . '/drafts', $payload);
+        return $this->client->request('POST', '/inboxes/' . $this->client->pathSegment($inboxId) . '/drafts', $payload);
     }
 
     /** The inbox's drafts, most recently edited first. GET /inboxes/:id/drafts */
     public function list(string $inboxId, array $params = []): array
     {
-        return $this->client->request('GET', '/inboxes/' . Client::e($inboxId) . '/drafts' . $this->paginationQuery($params));
+        return $this->client->request('GET', '/inboxes/' . $this->client->pathSegment($inboxId) . '/drafts' . $this->paginationQuery($params));
     }
 
     /** Retrieve a draft. GET /inboxes/:id/drafts/:draftId */
@@ -66,6 +65,6 @@ class InboxDrafts extends Resource
 
     private function draftPath(string $inboxId, string $draftId): string
     {
-        return '/inboxes/' . Client::e($inboxId) . '/drafts/' . Client::e($draftId);
+        return '/inboxes/' . $this->client->pathSegment($inboxId) . '/drafts/' . $this->client->pathSegment($draftId);
     }
 }

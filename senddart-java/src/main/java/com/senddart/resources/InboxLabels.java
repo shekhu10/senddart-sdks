@@ -16,19 +16,19 @@ public final class InboxLabels extends Resource {
 
     /** Answers 201 with the label. {@code POST /inboxes/:id/labels} */
     public SendDartResponse create(String inboxId, CreateInboxLabelRequest request) {
-        return api.request("POST", "/inboxes/" + enc(inboxId) + "/labels", request);
+        return api.request("POST", "/inboxes/" + api.pathSegment(inboxId) + "/labels", request);
     }
 
     /** Every label of the inbox, by name. {@code GET /inboxes/:id/labels} */
     public SendDartResponse list(String inboxId) { return list(inboxId, null); }
 
     public SendDartResponse list(String inboxId, ListParams params) {
-        return api.request("GET", "/inboxes/" + enc(inboxId) + "/labels" + paginate(params));
+        return api.request("GET", "/inboxes/" + api.pathSegment(inboxId) + "/labels" + paginate(params));
     }
 
     /** {@code PATCH /inboxes/:id/labels/:labelId} */
     public SendDartResponse update(String inboxId, String labelId, UpdateInboxLabelRequest request) {
-        return api.request("PATCH", "/inboxes/" + enc(inboxId) + "/labels/" + enc(labelId), request);
+        return api.request("PATCH", "/inboxes/" + api.pathSegment(inboxId) + "/labels/" + api.pathSegment(labelId), request);
     }
 
     /**
@@ -37,6 +37,6 @@ public final class InboxLabels extends Resource {
      * {@code DELETE /inboxes/:id/labels/:labelId}
      */
     public SendDartResponse remove(String inboxId, String labelId) {
-        return api.request("DELETE", "/inboxes/" + enc(inboxId) + "/labels/" + enc(labelId));
+        return api.request("DELETE", "/inboxes/" + api.pathSegment(inboxId) + "/labels/" + api.pathSegment(labelId));
     }
 }

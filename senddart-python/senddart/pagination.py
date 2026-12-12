@@ -2,7 +2,10 @@
 
 from typing import Any, Callable, Dict, Iterator, Optional
 
+import senddart
+
 from .exceptions import SendDartError
+from .locales import sdk_message
 
 DEFAULT_PAGE_SIZE = 100
 
@@ -37,7 +40,7 @@ def auto_paginate(
     """
     query = dict(params or {})
     if query.get("before") is not None:
-        raise ValueError("auto_paginate pages forward with `after`; remove `before`.")
+        raise ValueError(sdk_message(senddart.locale, "pagination.forward", "auto_paginate pages forward with `after`; remove `before`."))
     query.pop("before", None)
     if query.get("limit") is None:
         query["limit"] = DEFAULT_PAGE_SIZE
@@ -72,8 +75,9 @@ def _pages(list_method, query):
             raise SendDartError(
                 0,
                 "pagination_error",
-                "auto_paginate: the list reports has_more but its last row has no "
-                "`id` or `email_id` to page from.",
+                sdk_message(senddart.locale, "pagination.cursor",
+                            "auto_paginate: the list reports has_more but its last row has no "
+                            "`id` or `email_id` to page from."),
             )
         if cursor == query.get("after"):
             # The same cursor again: stop rather than refetch the page forever.

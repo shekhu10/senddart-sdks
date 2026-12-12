@@ -1,10 +1,7 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,15 +13,11 @@ import java.util.Map;
  * {@code apply_label}, {@code assign}, {@code archive}, {@code mark_spam},
  * {@code forward}; a bad value is a {@code 422 validation_error}.
  */
-public final class UpdateInboxAgentRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class UpdateInboxAgentRequest extends RequestBody {
 
-    private UpdateInboxAgentRequest(Map<String, Object> body) { this.body = body; }
+    private UpdateInboxAgentRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -35,6 +28,6 @@ public final class UpdateInboxAgentRequest implements JsonPayload {
         public Builder actions(List<String> actions) { m.put("actions", new ArrayList<>(actions)); return this; }
         public Builder tone(InboxAgentTone tone) { m.put("tone", tone); return this; }
 
-        public UpdateInboxAgentRequest build() { return new UpdateInboxAgentRequest(new LinkedHashMap<>(m)); }
+        public UpdateInboxAgentRequest build() { return new UpdateInboxAgentRequest(m); }
     }
 }

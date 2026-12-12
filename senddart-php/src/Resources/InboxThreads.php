@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Conversations and their emails — `$senddart->inboxes->threads`.
@@ -27,7 +26,7 @@ class InboxThreads extends Resource
      */
     public function list(string $inboxId, array $params = []): array
     {
-        return $this->client->request('GET', '/inboxes/' . Client::e($inboxId) . '/threads' . $this->listQuery($params, self::QUERY));
+        return $this->client->request('GET', '/inboxes/' . $this->client->pathSegment($inboxId) . '/threads' . $this->listQuery($params, self::QUERY));
     }
 
     /**
@@ -39,7 +38,7 @@ class InboxThreads extends Resource
     {
         return $this->client->request(
             'GET',
-            '/inboxes/' . Client::e($inboxId) . '/threads/search' . $this->listQuery($params, self::QUERY)
+            '/inboxes/' . $this->client->pathSegment($inboxId) . '/threads/search' . $this->listQuery($params, self::QUERY)
         );
     }
 
@@ -87,7 +86,7 @@ class InboxThreads extends Resource
     /** Take one label off the thread; returns the thread. DELETE …/threads/:threadId/labels/:labelId */
     public function removeLabel(string $inboxId, string $threadId, string $labelId): array
     {
-        return $this->client->request('DELETE', $this->threadPath($inboxId, $threadId) . '/labels/' . Client::e($labelId));
+        return $this->client->request('DELETE', $this->threadPath($inboxId, $threadId) . '/labels/' . $this->client->pathSegment($labelId));
     }
 
     /**
@@ -141,11 +140,11 @@ class InboxThreads extends Resource
 
     private function threadPath(string $inboxId, string $threadId): string
     {
-        return '/inboxes/' . Client::e($inboxId) . '/threads/' . Client::e($threadId);
+        return '/inboxes/' . $this->client->pathSegment($inboxId) . '/threads/' . $this->client->pathSegment($threadId);
     }
 
     private function emailPath(string $inboxId, string $threadId, string $emailId): string
     {
-        return $this->threadPath($inboxId, $threadId) . '/emails/' . Client::e($emailId);
+        return $this->threadPath($inboxId, $threadId) . '/emails/' . $this->client->pathSegment($emailId);
     }
 }

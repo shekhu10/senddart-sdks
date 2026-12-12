@@ -484,7 +484,7 @@ func (s *EmailsService) Batch(params []*SendEmailRequest) (*BatchSendResponse, e
 // Attachments and ScheduledAt, which BatchEmailRequest enforces at compile
 // time.
 func (s *EmailsService) BatchWithContext(ctx context.Context, params []*SendEmailRequest) (*BatchSendResponse, error) {
-	return request[BatchSendResponse](ctx, s.client, http.MethodPost, "/emails/batch", params, nil)
+	return sendBatch(ctx, s.client, params, nil)
 }
 
 // List lists sent emails (trimmed SentEmailListItem rows). GET /emails
@@ -663,7 +663,7 @@ func (s *BatchService) Send(params []*SendEmailRequest) (*BatchSendResponse, err
 // Deprecated: use SendEmailsWithContext — batch items reject Attachments and
 // ScheduledAt, which BatchEmailRequest enforces at compile time.
 func (s *BatchService) SendWithContext(ctx context.Context, params []*SendEmailRequest) (*BatchSendResponse, error) {
-	return request[BatchSendResponse](ctx, s.client, http.MethodPost, "/emails/batch", params, nil)
+	return sendBatch(ctx, s.client, params, nil)
 }
 
 // SendWithOptions sends a batch with per-request options (e.g. an
@@ -672,7 +672,7 @@ func (s *BatchService) SendWithContext(ctx context.Context, params []*SendEmailR
 // Deprecated: use SendEmailsWithOptions — batch items reject Attachments and
 // ScheduledAt, which BatchEmailRequest enforces at compile time.
 func (s *BatchService) SendWithOptions(ctx context.Context, params []*SendEmailRequest, opts *RequestOptions) (*BatchSendResponse, error) {
-	return request[BatchSendResponse](ctx, s.client, http.MethodPost, "/emails/batch", params, opts)
+	return sendBatch(ctx, s.client, params, opts)
 }
 
 // SendEmails sends up to 100 emails in one request. Batch items reject
@@ -685,11 +685,16 @@ func (s *BatchService) SendEmails(params []*BatchEmailRequest) (*BatchSendRespon
 // SendEmailsWithContext sends up to 100 emails in one request.
 // POST /emails/batch
 func (s *BatchService) SendEmailsWithContext(ctx context.Context, params []*BatchEmailRequest) (*BatchSendResponse, error) {
-	return request[BatchSendResponse](ctx, s.client, http.MethodPost, "/emails/batch", params, nil)
+	return sendBatch(ctx, s.client, params, nil)
 }
 
 // SendEmailsWithOptions sends a batch with per-request options (e.g. an
 // Idempotency-Key). POST /emails/batch
 func (s *BatchService) SendEmailsWithOptions(ctx context.Context, params []*BatchEmailRequest, opts *RequestOptions) (*BatchSendResponse, error) {
-	return request[BatchSendResponse](ctx, s.client, http.MethodPost, "/emails/batch", params, opts)
+	return sendBatch(ctx, s.client, params, opts)
+}
+
+// The typed and legacy entry points send their original item shape over the same transport.
+func sendBatch[T SendEmailRequest | BatchEmailRequest](ctx context.Context, client *Client, params []*T, opts *RequestOptions) (*BatchSendResponse, error) {
+	return request[BatchSendResponse](ctx, client, http.MethodPost, "/emails/batch", params, opts)
 }

@@ -56,6 +56,8 @@
 //! [`events.send`](services::EventsSvc::send). See the README for details.
 
 mod client;
+mod locales;
+mod http_policy;
 pub mod services;
 pub mod types;
 

@@ -3,6 +3,9 @@ namespace SendDart;
 /// <summary>Optional configuration for <see cref="SendDartClient"/>.</summary>
 public class SendDartClientOptions
 {
+    /// <summary>Preferred language for product messages returned by the API.</summary>
+    public string? Locale { get; set; }
+
     /// <summary>API host override. Defaults to <c>https://www.senddart.com/api</c>.</summary>
     public string BaseUrl { get; set; } = SendDartClient.DefaultBaseUrl;
 

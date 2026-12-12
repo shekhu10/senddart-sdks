@@ -788,6 +788,14 @@ test('API key comes from env or --api-key; base URL override is passed through',
   assert.deepEqual(r.created[0], { apiKey: 'mb_flag', options: { baseUrl: 'http://localhost:3000/api' } });
 });
 
+test('the locale flag overrides the environment and localizes a missing-key error', async () => {
+  const ok = await runCli(['emails', 'get', 'em_1', '--locale', 'ja-JP'], { env: { SENDDART_API_KEY: 'mb_test', SENDDART_LOCALE: 'fr-CA' } });
+  assert.equal(ok.created[0].options.locale, 'ja-JP');
+  const missing = await runCli(['emails', 'get', 'em_1'], { env: { SENDDART_LOCALE: 'fr-CA' } });
+  assert.match(missing.err, /clé API/);
+  assert.match(missing.err, /--api-key/);
+});
+
 test('missing API key fails with exit 1 and a clear message', async () => {
   const r = await runCli(['emails', 'get', 'em_1'], { env: {} });
   assert.equal(r.exitCode, 1);

@@ -106,20 +106,7 @@ impl ListTemplatesParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 
     pub fn with_folder_id(mut self, folder_id: impl Into<String>) -> Self {
         self.folder_id = Some(folder_id.into());
@@ -223,30 +210,18 @@ impl CreateTemplateOptions {
         self
     }
 
-    pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
-        self.subject = Some(subject.into());
-        self
-    }
+    super::message_fields::text_setter!(with_subject, subject);
 
     pub fn with_from(mut self, from: impl Into<String>) -> Self {
         self.from = Some(from.into());
         self
     }
 
-    pub fn with_reply_to(mut self, reply_to: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.reply_to = Some(reply_to.into_iter().map(Into::into).collect());
-        self
-    }
+    super::message_fields::addresses_setter!(with_reply_to, reply_to);
 
-    pub fn with_html(mut self, html: impl Into<String>) -> Self {
-        self.html = Some(html.into());
-        self
-    }
+    super::message_fields::text_setter!(with_html, html);
 
-    pub fn with_text(mut self, text: impl Into<String>) -> Self {
-        self.text = Some(text.into());
-        self
-    }
+    super::message_fields::text_setter!(with_text, text);
 
     pub fn with_variable(mut self, variable: TemplateVariableInput) -> Self {
         self.variables.get_or_insert_with(Vec::new).push(variable);

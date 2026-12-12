@@ -70,11 +70,11 @@ class SendDartException extends \Exception
      *
      * @param array<string, mixed> $body
      */
-    public static function fromResponse(int $httpStatus, array $body): self
+    public static function fromResponse(int $httpStatus, array $body, ?string $locale = null): self
     {
-        $message = isset($body['message']) && is_string($body['message'])
+        $message = isset($body['message']) && is_string($body['message']) && trim($body['message']) !== ''
             ? $body['message']
-            : "Request failed with status {$httpStatus}";
+            : str_replace('{status}', (string) $httpStatus, \SendDart\LocaleMessages::message($locale, 'http.failure', "Request failed with status {$httpStatus}"));
         $statusCode = $httpStatus;
         $name = isset($body['name']) && is_string($body['name'])
             ? $body['name']
@@ -92,9 +92,9 @@ class SendDartException extends \Exception
      * @param array<string, mixed>     $body
      * @param array<int|string, mixed> $headers Name => value map or raw "Name: value" lines.
      */
-    public static function fromHttpResponse(int $httpStatus, array $body, array $headers): self
+    public static function fromHttpResponse(int $httpStatus, array $body, array $headers, ?string $locale = null): self
     {
-        $e = self::fromResponse($httpStatus, $body);
+        $e = self::fromResponse($httpStatus, $body, $locale);
         $e->headers = ResponseMeta::normalize($headers);
 
         return $e;

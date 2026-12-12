@@ -74,11 +74,16 @@ function resolveTimeout(ctx, opts) {
 
 /** Resolve auth/base-url/timeout flags (falling back to env) into an SDK client. */
 function getClient(ctx, opts) {
+  const locale = opts.locale || ctx.env.SENDDART_LOCALE;
   const apiKey = opts.apiKey || ctx.env.SENDDART_API_KEY;
   if (!apiKey) {
-    throw new CliError('Missing API key. Set the SENDDART_API_KEY environment variable or pass --api-key.');
+    const messages = require('./missing_key.json');
+    const tag = (locale || 'en').toLowerCase();
+    const text = Object.hasOwn(messages, tag) ? messages[tag] : messages[tag.split('-')[0]];
+    throw new CliError(typeof text === 'string' ? text : messages.en);
   }
   const options = {};
+  if (locale) options.locale = locale;
   const baseUrl = opts.baseUrl || ctx.env.SENDDART_BASE_URL;
   if (baseUrl) options.baseUrl = baseUrl;
   const timeoutMs = resolveTimeout(ctx, opts);
@@ -138,6 +143,7 @@ function makeToolkit(program, ctx) {
     } else {
       cmd
         .option('--api-key <key>', 'API key (default: SENDDART_API_KEY env var)')
+        .option('--locale <tag>', 'response language (default: SENDDART_LOCALE)')
         .option('--base-url <url>', 'API base URL (default: SENDDART_BASE_URL env var)')
         .option('--timeout <ms>', 'request timeout in milliseconds (default: SENDDART_TIMEOUT_MS env var, else 30000; 0 disables)');
     }

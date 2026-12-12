@@ -38,6 +38,22 @@ function mockFetch(status: number, responseBody: unknown) {
   return { fn, calls };
 }
 
+test('localized validation and empty API messages retain their machine-readable errors', async () => {
+  const { fn, calls } = mockFetch(403, { name: 'forbidden', message: '   ' });
+  const client = new SendDart('test-key', { locale: 'ja-JP', fetch: fn });
+  assert.deepEqual((await client.emails.get('')).error, {
+    statusCode: 0,
+    name: 'validation_error',
+    message: 'リクエストパスの ID に空文字列、「.」、「..」は指定できません。',
+  });
+  assert.equal(calls.length, 0);
+  assert.deepEqual((await client.emails.get('em_test')).error, {
+    statusCode: 403,
+    name: 'forbidden',
+    message: 'リクエストに失敗しました（HTTP 403）。',
+  });
+});
+
 test('constructor requires an API key', () => {
   // @ts-expect-error intentionally missing key
   assert.throws(() => new SendDart());

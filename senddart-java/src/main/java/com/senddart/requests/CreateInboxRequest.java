@@ -1,8 +1,5 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -17,18 +14,13 @@ import java.util.Map;
  * {@code 422 validation_error} with {@code code: receiving_choice_required}
  * (read it with {@code e.get("code")}).
  */
-public final class CreateInboxRequest implements JsonPayload {
+public final class CreateInboxRequest extends RequestBody {
     public static final String RECEIVING_DOMAIN = "domain";
     public static final String RECEIVING_FORWARD = "forward";
 
-    private final Map<String, Object> body;
-
-    private CreateInboxRequest(Map<String, Object> body) { this.body = body; }
+    private CreateInboxRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -46,6 +38,6 @@ public final class CreateInboxRequest implements JsonPayload {
         /** {@link CreateInboxRequest#RECEIVING_DOMAIN} or {@link CreateInboxRequest#RECEIVING_FORWARD}. */
         public Builder receiving(String receiving) { m.put("receiving", receiving); return this; }
 
-        public CreateInboxRequest build() { return new CreateInboxRequest(new LinkedHashMap<>(m)); }
+        public CreateInboxRequest build() { return new CreateInboxRequest(m); }
     }
 }

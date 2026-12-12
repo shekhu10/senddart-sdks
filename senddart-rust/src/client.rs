@@ -35,7 +35,7 @@ pub const DEFAULT_MAX_RETRIES: u32 = 2;
 /// Upper bound (seconds) on any single backoff wait. Exponential backoff is
 /// clamped to it; a `Retry-After` longer than it is not waited out at all —
 /// the error is returned instead (see [`Config::execute`]).
-const MAX_BACKOFF_SECS: f64 = 30.0;
+use crate::http_policy::{pre_application_error, MAX_BACKOFF_SECS};
 
 /// Stands in for an id that must never reach the URL path (see [`seg`]). No
 /// real segment can contain it: [`seg`] percent-encodes `!`.
@@ -51,18 +51,23 @@ fn timeout_floor(method: &Method, path: &str) -> Option<Duration> {
         return None;
     }
     let path = path.split('?').next().unwrap_or(path);
-    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let secs = match parts.as_slice() {
-        ["emails", "batch"] | ["contacts", "batch"] => 120,
-        ["audiences", _, "contacts", "batch"] => 120,
-        ["audiences", _, "contacts", "import-sheet"] => 120,
-        ["audiences", _, "contacts", "import"] => 300,
-        ["audiences", _, "contacts", "import", "preview"] => 300,
-        ["automations", _, "ai"] => 120,
-        ["segments", _, "move"] => 300,
-        _ => return None,
-    };
-    Some(Duration::from_secs(secs))
+    crate::http_policy::TIMEOUT_FLOORS
+        .iter()
+        .find(|(route, _)| route_matches(route, path.trim_end_matches('/')))
+        .map(|(_, secs)| Duration::from_secs(*secs))
+}
+
+fn route_matches(route: &str, path: &str) -> bool {
+    let mut actual = path.split('/');
+    route.split('/').all(|part| {
+        actual.next().is_some_and(|value| {
+            if part == ":id" {
+                !value.is_empty()
+            } else {
+                value == part
+            }
+        })
+    }) && actual.next().is_none()
 }
 
 /// This crate's version (kept in sync with `Cargo.toml`).
@@ -92,6 +97,7 @@ pub const IDEMPOTENCY_KEY_MAX_LEN: usize = 255;
 pub(crate) struct Config {
     api_key: String,
     base_url: String,
+    locale: Option<String>,
     client: reqwest::Client,
     /// The timeout the SDK-built `client` carries, so a long-running route
     /// can be given its floor. `None` when there is no timeout, and for a
@@ -124,6 +130,10 @@ impl Config {
             .request(method, format!("{}{}", self.base_url, path))
             .bearer_auth(&self.api_key)
             .header(reqwest::header::USER_AGENT, USER_AGENT);
+        let req = match &self.locale {
+            Some(locale) => req.header(reqwest::header::ACCEPT_LANGUAGE, locale.as_str()),
+            None => req,
+        };
         match (self.timeout, floor) {
             (Some(configured), Some(floor)) if floor > configured => req.timeout(floor),
             _ => req,
@@ -163,8 +173,8 @@ impl Config {
             return Err(Error::Api(Box::new(ApiError {
                 status_code: 0,
                 name: "validation_error".to_owned(),
-                message: "an id in the request path is empty, \".\" or \"..\" — nothing was sent"
-                    .to_owned(),
+                message: crate::locales::message(self.locale.as_deref(), "validation.pathId")
+                    .unwrap_or("an id in the request path is empty, \".\" or \"..\" — nothing was sent").to_owned(),
                 ..Default::default()
             })));
         }
@@ -199,7 +209,7 @@ impl Config {
                 || attempt >= self.max_retries
                 || spare.is_none()
                 || too_long
-                || !retry_allowed(code, &bytes, descriptor.as_ref())
+                || !retry_allowed(&self.base_url, code, &bytes, descriptor.as_ref())
             {
                 self.record(code, &headers);
                 return Ok((status, headers, bytes));
@@ -215,7 +225,7 @@ impl Config {
     pub(crate) async fn send<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T> {
         let (status, headers, bytes) = self.execute(req).await?;
         if !status.is_success() {
-            return Err(api_error_with_headers(status.as_u16(), &bytes, headers));
+            return Err(api_error_with_headers(status.as_u16(), &bytes, headers, self.locale.as_deref()));
         }
         serde_json::from_slice(&bytes).map_err(Error::Json)
     }
@@ -226,7 +236,7 @@ impl Config {
     pub(crate) async fn send_raw(&self, req: RequestBuilder) -> Result<Vec<u8>> {
         let (status, headers, bytes) = self.execute(req).await?;
         if !status.is_success() {
-            return Err(api_error_with_headers(status.as_u16(), &bytes, headers));
+            return Err(api_error_with_headers(status.as_u16(), &bytes, headers, self.locale.as_deref()));
         }
         Ok(bytes)
     }
@@ -262,7 +272,12 @@ fn header_map(headers: &HeaderMap) -> HashMap<String, String> {
     out
 }
 
-fn retry_allowed(status: u16, raw: &[u8], request: Option<&reqwest::Request>) -> bool {
+fn retry_allowed(
+    base_url: &str,
+    status: u16,
+    raw: &[u8],
+    request: Option<&reqwest::Request>,
+) -> bool {
     let body: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
     if body["id"].as_str().is_some_and(|id| !id.is_empty())
         || body["sent_count"].as_f64().is_some_and(|count| count > 0.0)
@@ -293,53 +308,19 @@ fn retry_allowed(status: u16, raw: &[u8], request: Option<&reqwest::Request>) ->
     if req.method() == Method::GET || req.method() == Method::HEAD {
         return true;
     }
-    if matches!(
-        body["name"].as_str(),
-        Some(
-            "service_unavailable"
-                | "sending_service_unavailable"
-                | "sending_configuration_unavailable"
-                | "contacts_busy"
-                | "contacts_timeout"
-        )
-    ) {
+    if pre_application_error(body["name"].as_str()) {
         return true;
     }
-    let path = req.url().path();
-    let parts: Vec<_> = path.rsplit('/').collect();
-    let send_path = path.ends_with("/emails")
-        || path.ends_with("/emails/batch")
-        || (parts.len() >= 4
-            && matches!(parts[0], "reply" | "forward")
-            && !parts[1].is_empty()
-            && parts[2] == "receiving"
-            && parts[3] == "emails")
-        // Inbox answers and draft sends honour the key too:
-        // /inboxes/:id/threads/:tid/emails/:eid/(reply|forward), /inboxes/:id/drafts/:did/send
-        // Every id segment must be non-empty, as for received-email answers.
-        || (parts.len() >= 7
-            && matches!(parts[0], "reply" | "forward")
-            && !parts[1].is_empty()
-            && parts[2] == "emails"
-            && !parts[3].is_empty()
-            && parts[4] == "threads"
-            && !parts[5].is_empty()
-            && parts[6] == "inboxes")
-        || (parts.len() >= 5
-            && parts[0] == "send"
-            && !parts[1].is_empty()
-            && parts[2] == "drafts"
-            && !parts[3].is_empty()
-            && parts[4] == "inboxes")
-        // Campaign create, and its test, follow-up create, send and continue:
-        // /campaigns, /campaigns/:id/(test|followups|send|continue).
-        || path.ends_with("/campaigns")
-        || (parts.len() >= 3
-            && matches!(parts[0], "test" | "followups" | "send" | "continue")
-            && !parts[1].is_empty()
-            && parts[2] == "campaigns")
-        // Event send — not POST /events, which records a definition.
-        || path.ends_with("/events/send");
+    let send_path = reqwest::Url::parse(base_url).ok().is_some_and(|base| {
+        req.url()
+            .path()
+            .strip_prefix(base.path().trim_end_matches('/'))
+            .is_some_and(|path| {
+                crate::http_policy::KEYED_POST_ROUTES
+                    .iter()
+                    .any(|route| route_matches(route, path))
+            })
+    });
     req.method() == Method::POST
         && send_path
         && req
@@ -369,7 +350,12 @@ fn backoff_delay(attempt: u32) -> Duration {
 /// Some errors are a superset of the envelope; the additive `limit`,
 /// `reputation` and `sent`/`sent_count` fields are parsed here too, and the
 /// raw body is retained so extras this version does not model stay reachable.
+#[cfg(test)]
 fn api_error(status: u16, body: &[u8]) -> Error {
+    api_error_with_headers(status, body, HashMap::new(), None)
+}
+
+fn api_error_with_headers(status: u16, body: &[u8], headers: HashMap<String, String>, locale: Option<&str>) -> Error {
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     // Read field by field: an additive field in a shape this SDK version does
     // not expect must never cost the caller the envelope itself.
@@ -395,24 +381,17 @@ fn api_error(status: u16, body: &[u8]) -> Error {
             .to_owned(),
         message: field("message")
             .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("Request failed with status {status}")),
+            .unwrap_or_else(|| crate::locales::message(locale, "http.failure")
+                .unwrap_or("Request failed with status {status}").replace("{status}", &status.to_string())),
         limit: detail(field("limit")),
         reputation: detail(field("reputation")),
         sent,
         sent_count,
         body: parsed,
-        headers: HashMap::new(),
+        headers,
     }))
-}
-
-/// [`api_error`] plus the response headers (rate-limit headers on a `429`).
-fn api_error_with_headers(status: u16, body: &[u8], headers: HashMap<String, String>) -> Error {
-    let mut err = api_error(status, body);
-    if let Error::Api(api) = &mut err {
-        api.headers = headers;
-    }
-    err
 }
 
 /// Percent-encode a single URL path segment (RFC 3986 unreserved characters
@@ -554,6 +533,7 @@ impl SendDart {
 pub struct SendDartBuilder {
     api_key: String,
     base_url: String,
+    locale: Option<String>,
     timeout: Option<Duration>,
     max_retries: u32,
     client: Option<reqwest::Client>,
@@ -576,10 +556,17 @@ impl SendDartBuilder {
         Self {
             api_key: api_key.into(),
             base_url: DEFAULT_BASE_URL.to_owned(),
+            locale: None,
             timeout: Some(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
             max_retries: DEFAULT_MAX_RETRIES,
             client: None,
         }
+    }
+
+    /// Set the preferred language for API messages.
+    pub fn locale(mut self, locale: impl Into<String>) -> Self {
+        self.locale = Some(locale.into());
+        self
     }
 
     /// Override the API host. A trailing `/` is trimmed at build time.
@@ -665,6 +652,7 @@ impl SendDartBuilder {
 
         let config = Arc::new(Config {
             api_key: self.api_key,
+            locale: self.locale,
             base_url: self.base_url.trim_end_matches('/').to_owned(),
             client,
             timeout,
@@ -721,16 +709,27 @@ mod tests {
                 .header("Idempotency-Key", "k1")
                 .build()
                 .unwrap();
-            assert!(retry_allowed(503, body, Some(&keyed)), "{path}");
+            assert!(
+                retry_allowed("http://127.0.0.1/api", 503, body, Some(&keyed)),
+                "{path}"
+            );
             let bare = client.post(&url).build().unwrap();
-            assert!(!retry_allowed(503, body, Some(&bare)), "{path}");
+            assert!(
+                !retry_allowed("http://127.0.0.1/api", 503, body, Some(&bare)),
+                "{path}"
+            );
         }
         let create = client
             .post("http://127.0.0.1/api/inboxes/inb_1/drafts")
             .header("Idempotency-Key", "k1")
             .build()
             .unwrap();
-        assert!(!retry_allowed(503, body, Some(&create)));
+        assert!(!retry_allowed(
+            "http://127.0.0.1/api",
+            503,
+            body,
+            Some(&create)
+        ));
     }
 
     /// Campaign create, test, follow-up create, send and continue, and event
@@ -756,18 +755,27 @@ mod tests {
             "/api/campaigns/cmp_1/continue",
             "/api/events/send",
         ] {
-            assert!(retry_allowed(503, body, Some(&keyed(path))), "{path}");
+            assert!(
+                retry_allowed("http://127.0.0.1/api", 503, body, Some(&keyed(path))),
+                "{path}"
+            );
             let bare = client
                 .post(format!("http://127.0.0.1{path}"))
                 .build()
                 .unwrap();
-            assert!(!retry_allowed(503, body, Some(&bare)), "{path}");
+            assert!(
+                !retry_allowed("http://127.0.0.1/api", 503, body, Some(&bare)),
+                "{path}"
+            );
             let blank = client
                 .post(format!("http://127.0.0.1{path}"))
                 .header("Idempotency-Key", "  ")
                 .build()
                 .unwrap();
-            assert!(!retry_allowed(503, body, Some(&blank)), "{path}");
+            assert!(
+                !retry_allowed("http://127.0.0.1/api", 503, body, Some(&blank)),
+                "{path}"
+            );
         }
         for path in [
             "/api/events",
@@ -779,14 +787,22 @@ mod tests {
             "/api/campaigns/cmp_1/followups/fu_1",
             "/api/events/send/",
         ] {
-            assert!(!retry_allowed(503, body, Some(&keyed(path))), "{path}");
+            assert!(
+                !retry_allowed("http://127.0.0.1/api", 503, body, Some(&keyed(path))),
+                "{path}"
+            );
         }
         let read = client
             .patch("http://127.0.0.1/api/campaigns/cmp_1/send")
             .header("Idempotency-Key", "k1")
             .build()
             .unwrap();
-        assert!(!retry_allowed(503, body, Some(&read)));
+        assert!(!retry_allowed(
+            "http://127.0.0.1/api",
+            503,
+            body,
+            Some(&read)
+        ));
     }
 
     #[test]
@@ -852,6 +868,7 @@ mod tests {
         let config = |timeout: Option<Duration>| Config {
             api_key: "mb_test".into(),
             base_url: "http://127.0.0.1".into(),
+            locale: None,
             client: reqwest::Client::new(),
             timeout,
             max_retries: 0,
@@ -940,12 +957,12 @@ mod tests {
             ("too many requests", false),
         ] {
             assert_eq!(
-                retry_allowed(429, body.as_bytes(), Some(&post)),
+                retry_allowed("http://127.0.0.1/api", 429, body.as_bytes(), Some(&post)),
                 retry,
                 "POST {body}"
             );
             assert_eq!(
-                retry_allowed(429, body.as_bytes(), Some(&get)),
+                retry_allowed("http://127.0.0.1/api", 429, body.as_bytes(), Some(&get)),
                 retry,
                 "GET {body}"
             );

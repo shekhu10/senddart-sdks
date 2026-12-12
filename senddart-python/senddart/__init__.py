@@ -56,6 +56,9 @@ from .reputation import Reputation
 # Your SendDart API key, e.g. senddart.api_key = "mb_xxxxxxxxx"
 api_key: Optional[str] = None
 
+# Preferred language of API response messages. A request option overrides this setting.
+locale: Optional[str] = None
+
 # Override to point at a different API host.
 base_url: str = DEFAULT_BASE_URL
 
@@ -63,6 +66,7 @@ __version__ = VERSION
 
 __all__ = [
     "api_key",
+    "locale",
     "base_url",
     "SendDartError",
     "RateLimit",

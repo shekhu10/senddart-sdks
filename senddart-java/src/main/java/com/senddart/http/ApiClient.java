@@ -25,14 +25,20 @@ public final class ApiClient {
     private final String apiKey;
     private final String baseUrl;
     private final String userAgent;
+    private final String locale;
     private final HttpTransport transport;
     /** Status + headers of the most recent HTTP response on this client (any thread). */
     private final AtomicReference<ResponseMeta> lastResponse = new AtomicReference<>();
 
     public ApiClient(String apiKey, String baseUrl, String userAgent, HttpTransport transport) {
+        this(apiKey, baseUrl, userAgent, transport, null);
+    }
+
+    public ApiClient(String apiKey, String baseUrl, String userAgent, HttpTransport transport, String locale) {
+        this.locale = locale;
         if (apiKey == null || apiKey.isEmpty()) {
             throw new IllegalArgumentException(
-                    "SendDart: an API key is required, e.g. new SendDart(\"mb_...\").");
+                    LocaleMessages.message(locale, "auth.missingKey", "SendDart: an API key is required, e.g. new SendDart(\"mb_...\")."));
         }
         if (userAgent == null || userAgent.trim().isEmpty()) {
             throw new IllegalArgumentException(
@@ -44,6 +50,8 @@ public final class ApiClient {
         this.userAgent = userAgent;
         this.transport = transport;
     }
+
+    public String pathSegment(String id) { return Urls.segment(id, locale); }
 
     public SendDartResponse request(String method, String path) {
         return request(method, path, null, null);
@@ -77,12 +85,13 @@ public final class ApiClient {
         headers.put("Authorization", "Bearer " + apiKey);
         if (json) headers.put("Content-Type", "application/json");
         headers.put("User-Agent", userAgent);
+        if (locale != null) headers.put("Accept-Language", locale);
         if (idempotencyKey != null) headers.put("Idempotency-Key", idempotencyKey);
 
         String serialized = body == null ? null : Json.write(body);
         HttpResult res;
         try {
-            res = transport.execute(method, baseUrl + path, headers, serialized);
+            res = transport.executeRoute(method, baseUrl, path, headers, serialized);
         } catch (Exception e) {
             throw new SendDartException(0, "network_error",
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
@@ -98,7 +107,8 @@ public final class ApiClient {
     private SendDartException errorFrom(HttpResult res) {
         int statusCode = res.statusCode();
         String name = "application_error";
-        String message = "Request failed with status " + res.statusCode();
+        String message = LocaleMessages.message(locale, "http.failure", "Request failed with status " + res.statusCode())
+                .replace("{status}", Integer.toString(res.statusCode()));
         Map<String, Object> body = null;
         try {
             Object parsed = Json.parse(res.bodyText());
@@ -111,14 +121,14 @@ public final class ApiClient {
                 Object n = m.get("name");
                 if (n instanceof String) name = (String) n;
                 Object msg = m.get("message");
-                if (msg instanceof String) {
+                if (msg instanceof String && !((String) msg).trim().isEmpty()) {
                     message = (String) msg;
                 } else {
                     // CSRF rejections use a non-envelope body: {"error":"csrf_failed"}.
                     Object err = m.get("error");
                     if (err instanceof String) {
                         name = (String) err;
-                        message = "Request rejected: " + err;
+                        message = LocaleMessages.message(locale, "http.rejected", "Request rejected: {code}").replace("{code}", (String) err);
                     }
                 }
             }

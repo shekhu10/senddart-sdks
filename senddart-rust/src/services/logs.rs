@@ -43,20 +43,7 @@ impl ListLogsParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 
     pub fn with_method(mut self, method: impl Into<String>) -> Self {
         self.method = Some(method.into());

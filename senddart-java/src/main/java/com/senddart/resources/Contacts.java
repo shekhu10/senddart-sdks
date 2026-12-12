@@ -32,7 +32,7 @@ public final class Contacts extends Resource {
      */
     public SendDartResponse create(CreateContactRequest request) {
         if (request.getAudienceId() != null) {
-            return api.request("POST", "/audiences/" + enc(request.getAudienceId()) + "/contacts", request.toMap());
+            return api.request("POST", "/audiences/" + api.pathSegment(request.getAudienceId()) + "/contacts", request.toMap());
         }
         Map<String, Object> body = new LinkedHashMap<>(request.toMap());
         // Only send `domain` when it is set: an explicit null would be reported
@@ -44,7 +44,7 @@ public final class Contacts extends Resource {
 
     /** Retrieve a contact by id (exact — no domain needed). {@code GET /contacts/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/contacts/" + enc(id));
+        return api.request("GET", "/contacts/" + api.pathSegment(id));
     }
 
     /**
@@ -53,12 +53,12 @@ public final class Contacts extends Resource {
      */
     public SendDartResponse get(String id, String domain) {
         Query q = new Query().add("domain", domain);
-        return api.request("GET", "/contacts/" + enc(id) + q);
+        return api.request("GET", "/contacts/" + api.pathSegment(id) + q);
     }
 
     /** Retrieve a contact via the nested API. {@code GET /audiences/:audienceId/contacts/:id} */
     public SendDartResponse getByAudience(String audienceId, String id) {
-        return api.request("GET", "/audiences/" + enc(audienceId) + "/contacts/" + enc(id));
+        return api.request("GET", "/audiences/" + api.pathSegment(audienceId) + "/contacts/" + api.pathSegment(id));
     }
 
     /** List a domain pool's contacts (shortcut for the flat API). */
@@ -79,7 +79,7 @@ public final class Contacts extends Resource {
         q.add("before", params.getBefore());
         q.add("segment_id", params.getSegmentId());
         String base = params.getAudienceId() != null
-                ? "/audiences/" + enc(params.getAudienceId()) + "/contacts"
+                ? "/audiences/" + api.pathSegment(params.getAudienceId()) + "/contacts"
                 : "/contacts";
         return api.request("GET", base + q);
     }
@@ -96,7 +96,7 @@ public final class Contacts extends Resource {
         if (request.getAudienceId() != null) {
             // The nested route derives its pool from the path; only the flat
             // route takes a domain.
-            return api.request("POST", "/audiences/" + enc(request.getAudienceId()) + "/contacts/batch" + q, body);
+            return api.request("POST", "/audiences/" + api.pathSegment(request.getAudienceId()) + "/contacts/batch" + q, body);
         }
         body.put("domain", request.getDomain());
         return api.request("POST", "/contacts/batch" + q, body);
@@ -124,7 +124,7 @@ public final class Contacts extends Resource {
             if (request.getFileName() != null) body.put("file_name", request.getFileName());
         }
         if (request.getMapping() != null) body.put("mapping", request.getMapping());
-        return api.request("POST", "/audiences/" + enc(request.getAudienceId()) + "/contacts/import" + q, body);
+        return api.request("POST", "/audiences/" + api.pathSegment(request.getAudienceId()) + "/contacts/import" + q, body);
     }
 
     /**
@@ -143,7 +143,7 @@ public final class Contacts extends Resource {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("filename", filename);
         body.put("size", size);
-        return api.request("POST", "/audiences/" + enc(audienceId) + "/contacts/import/upload", body);
+        return api.request("POST", "/audiences/" + api.pathSegment(audienceId) + "/contacts/import/upload", body);
     }
 
     /**
@@ -174,7 +174,7 @@ public final class Contacts extends Resource {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("storage_key", storageKey);
         if (mapping != null) body.put("mapping", new LinkedHashMap<>(mapping));
-        return api.request("POST", "/audiences/" + enc(audienceId) + "/contacts/import/preview", body);
+        return api.request("POST", "/audiences/" + api.pathSegment(audienceId) + "/contacts/import/preview", body);
     }
 
     /**
@@ -184,33 +184,33 @@ public final class Contacts extends Resource {
     public SendDartResponse update(UpdateContactRequest request) {
         if (request.getAudienceId() != null) {
             return api.request("PATCH",
-                    "/audiences/" + enc(request.getAudienceId()) + "/contacts/" + enc(request.getId()),
+                    "/audiences/" + api.pathSegment(request.getAudienceId()) + "/contacts/" + api.pathSegment(request.getId()),
                     request.toMap());
         }
         Map<String, Object> body = new LinkedHashMap<>(request.toMap());
         if (request.getDomain() != null) body.put("domain", request.getDomain());
-        return api.request("PATCH", "/contacts/" + enc(request.getId()), body);
+        return api.request("PATCH", "/contacts/" + api.pathSegment(request.getId()), body);
     }
 
     /** Delete a contact by id. {@code DELETE /contacts/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/contacts/" + enc(id));
+        return api.request("DELETE", "/contacts/" + api.pathSegment(id));
     }
 
     /** Delete a contact by id or EMAIL + domain. {@code DELETE /contacts/:id?domain=} */
     public SendDartResponse remove(String id, String domain) {
         Query q = new Query().add("domain", domain);
-        return api.request("DELETE", "/contacts/" + enc(id) + q);
+        return api.request("DELETE", "/contacts/" + api.pathSegment(id) + q);
     }
 
     /** Delete a contact via the nested API. {@code DELETE /audiences/:audienceId/contacts/:id} */
     public SendDartResponse removeByAudience(String audienceId, String id) {
-        return api.request("DELETE", "/audiences/" + enc(audienceId) + "/contacts/" + enc(id));
+        return api.request("DELETE", "/audiences/" + api.pathSegment(audienceId) + "/contacts/" + api.pathSegment(id));
     }
 
     /** Add a contact to a segment. {@code POST /contacts/:id/segments/:segmentId} */
     public SendDartResponse addToSegment(String id, String segmentId) {
-        return api.request("POST", "/contacts/" + enc(id) + "/segments/" + enc(segmentId));
+        return api.request("POST", "/contacts/" + api.pathSegment(id) + "/segments/" + api.pathSegment(segmentId));
     }
 
     /**
@@ -219,12 +219,12 @@ public final class Contacts extends Resource {
      * ({@code null} sends none). {@code POST /contacts/:id/segments/:segmentId?domain=}
      */
     public SendDartResponse addToSegment(String id, String segmentId, String domain) {
-        return api.request("POST", withDomain("/contacts/" + enc(id) + "/segments/" + enc(segmentId), domain));
+        return api.request("POST", withDomain("/contacts/" + api.pathSegment(id) + "/segments/" + api.pathSegment(segmentId), domain));
     }
 
     /** Remove a contact from a segment. {@code DELETE /contacts/:id/segments/:segmentId} */
     public SendDartResponse removeFromSegment(String id, String segmentId) {
-        return api.request("DELETE", "/contacts/" + enc(id) + "/segments/" + enc(segmentId));
+        return api.request("DELETE", "/contacts/" + api.pathSegment(id) + "/segments/" + api.pathSegment(segmentId));
     }
 
     /**
@@ -233,7 +233,7 @@ public final class Contacts extends Resource {
      * {@code DELETE /contacts/:id/segments/:segmentId?domain=}
      */
     public SendDartResponse removeFromSegment(String id, String segmentId, String domain) {
-        return api.request("DELETE", withDomain("/contacts/" + enc(id) + "/segments/" + enc(segmentId), domain));
+        return api.request("DELETE", withDomain("/contacts/" + api.pathSegment(id) + "/segments/" + api.pathSegment(segmentId), domain));
     }
 
     /**
@@ -248,7 +248,7 @@ public final class Contacts extends Resource {
     public SendDartResponse listSegments(String id) { return listSegments(id, null); }
 
     public SendDartResponse listSegments(String id, ListParams params) {
-        return api.request("GET", "/contacts/" + enc(id) + "/segments" + paginate(params));
+        return api.request("GET", "/contacts/" + api.pathSegment(id) + "/segments" + paginate(params));
     }
 
     /**
@@ -257,14 +257,14 @@ public final class Contacts extends Resource {
      * {@code GET /contacts/:id/segments?domain=}
      */
     public SendDartResponse listSegments(String id, ListParams params, String domain) {
-        return api.request("GET", withDomain("/contacts/" + enc(id) + "/segments" + paginate(params), domain));
+        return api.request("GET", withDomain("/contacts/" + api.pathSegment(id) + "/segments" + paginate(params), domain));
     }
 
     /** Get a contact's topic subscriptions. {@code GET /contacts/:id/topics} */
     public SendDartResponse getTopics(String id) { return getTopics(id, null); }
 
     public SendDartResponse getTopics(String id, ListParams params) {
-        return api.request("GET", "/contacts/" + enc(id) + "/topics" + paginate(params));
+        return api.request("GET", "/contacts/" + api.pathSegment(id) + "/topics" + paginate(params));
     }
 
     /**
@@ -272,7 +272,7 @@ public final class Contacts extends Resource {
      * pinned to one domain's record. {@code GET /contacts/:id/topics?domain=}
      */
     public SendDartResponse getTopics(String id, ListParams params, String domain) {
-        return api.request("GET", withDomain("/contacts/" + enc(id) + "/topics" + paginate(params), domain));
+        return api.request("GET", withDomain("/contacts/" + api.pathSegment(id) + "/topics" + paginate(params), domain));
     }
 
     /** {@code ?domain=} (or {@code &domain=}) on a path; a null or empty domain adds nothing. */
@@ -286,6 +286,6 @@ public final class Contacts extends Resource {
      * with {@code UpdateContactTopicsRequest.Builder#domain}. {@code PATCH /contacts/:id/topics}
      */
     public SendDartResponse updateTopics(String id, UpdateContactTopicsRequest request) {
-        return api.request("PATCH", "/contacts/" + enc(id) + "/topics", request);
+        return api.request("PATCH", "/contacts/" + api.pathSegment(id) + "/topics", request);
     }
 }

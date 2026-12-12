@@ -1,10 +1,7 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,18 +12,13 @@ import java.util.Map;
  * A domain restriction is valid only with {@code sending_access} — full access
  * always means every domain.
  */
-public final class CreateApiKeyRequest implements JsonPayload {
+public final class CreateApiKeyRequest extends RequestBody {
     public static final String PERMISSION_FULL_ACCESS = "full_access";
     public static final String PERMISSION_SENDING_ACCESS = "sending_access";
 
-    private final Map<String, Object> body;
-
-    private CreateApiKeyRequest(Map<String, Object> body) { this.body = body; }
+    private CreateApiKeyRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -41,6 +33,6 @@ public final class CreateApiKeyRequest implements JsonPayload {
         public Builder domainIds(String... domainIds) { return domainIds(Arrays.asList(domainIds)); }
         public Builder domainIds(List<String> domainIds) { m.put("domain_ids", new ArrayList<>(domainIds)); return this; }
 
-        public CreateApiKeyRequest build() { return new CreateApiKeyRequest(new LinkedHashMap<>(m)); }
+        public CreateApiKeyRequest build() { return new CreateApiKeyRequest(m); }
     }
 }

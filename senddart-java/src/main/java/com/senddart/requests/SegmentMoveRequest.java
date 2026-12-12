@@ -1,8 +1,5 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -13,15 +10,11 @@ import java.util.Map;
  * required — {@link Builder#build()} throws {@link IllegalStateException}
  * otherwise.
  */
-public final class SegmentMoveRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class SegmentMoveRequest extends RequestBody {
 
-    private SegmentMoveRequest(Map<String, Object> body) { this.body = body; }
+    private SegmentMoveRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -46,7 +39,7 @@ public final class SegmentMoveRequest implements JsonPayload {
             if (one == all) {
                 throw new IllegalStateException("SegmentMoveRequest: set exactly one of contactId(...) or all().");
             }
-            return new SegmentMoveRequest(new LinkedHashMap<>(m));
+            return new SegmentMoveRequest(m);
         }
     }
 }

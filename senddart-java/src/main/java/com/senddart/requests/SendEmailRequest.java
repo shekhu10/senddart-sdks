@@ -1,10 +1,6 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,26 +18,23 @@ import java.util.Map;
  * senddart.emails().send(req);
  * }</pre>
  */
-public final class SendEmailRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class SendEmailRequest extends RequestBody {
 
-    private SendEmailRequest(Map<String, Object> body) { this.body = body; }
+    private SendEmailRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
 
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
-
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
+        private final EmailFields emailFields = new EmailFields(m);
 
-        public Builder from(String from) { m.put("from", from); return this; }
-        public Builder to(String... to) { m.put("to", Arrays.asList(to)); return this; }
-        public Builder to(List<String> to) { m.put("to", new ArrayList<>(to)); return this; }
-        public Builder subject(String subject) { m.put("subject", subject); return this; }
-        public Builder cc(String... cc) { m.put("cc", Arrays.asList(cc)); return this; }
-        public Builder bcc(String... bcc) { m.put("bcc", Arrays.asList(bcc)); return this; }
-        public Builder replyTo(String... replyTo) { m.put("reply_to", Arrays.asList(replyTo)); return this; }
+        public Builder from(String from) { emailFields.from(from); return this; }
+        public Builder to(String... to) { emailFields.to(to); return this; }
+        public Builder to(List<String> to) { emailFields.to(to); return this; }
+        public Builder subject(String subject) { emailFields.subject(subject); return this; }
+        public Builder cc(String... cc) { emailFields.cc(cc); return this; }
+        public Builder bcc(String... bcc) { emailFields.bcc(bcc); return this; }
+        public Builder replyTo(String... replyTo) { emailFields.replyTo(replyTo); return this; }
         /**
          * HTML body. Write ordinary links — every destination becomes a tracked
          * redirect at send time (when the sending domain has click tracking on):
@@ -50,23 +43,18 @@ public final class SendEmailRequest implements JsonPayload {
          * The content you send is stored and returned UNCHANGED — only the
          * delivered copy carries the tracking URL.
          */
-        public Builder html(String html) { m.put("html", html); return this; }
+        public Builder html(String html) { emailFields.html(html); return this; }
         /**
          * Plain-text body (the text/plain alternative). URLs in it are rewritten
          * to tracked redirects at send time under the same rule as html, so a
          * click counts whichever alternative the recipient's client renders.
          */
-        public Builder text(String text) { m.put("text", text); return this; }
+        public Builder text(String text) { emailFields.text(text); return this; }
         /** Inbox preview text (preheader), max 150 characters. */
-        public Builder previewText(String previewText) { m.put("preview_text", previewText); return this; }
+        public Builder previewText(String previewText) { emailFields.previewText(previewText); return this; }
 
         /** Set a custom message header. */
-        @SuppressWarnings("unchecked")
-        public Builder header(String name, String value) {
-            ((Map<String, Object>) m.computeIfAbsent("headers", k -> new LinkedHashMap<String, Object>()))
-                    .put(name, value);
-            return this;
-        }
+        public Builder header(String name, String value) { emailFields.header(name, value); return this; }
 
         @SuppressWarnings("unchecked")
         public Builder attachment(Attachment attachment) {
@@ -82,25 +70,17 @@ public final class SendEmailRequest implements JsonPayload {
         /** ISO 8601 timestamp to schedule the send. */
         public Builder scheduledAt(String scheduledAt) { m.put("scheduled_at", scheduledAt); return this; }
         /** Drop recipients unsubscribed from this topic (topic gating). */
-        public Builder topicId(String topicId) { m.put("topic_id", topicId); return this; }
+        public Builder topicId(String topicId) { emailFields.topicId(topicId); return this; }
         /** Send using a saved template; its subject/html/text fill any omitted field. */
-        public Builder templateId(String templateId) { m.put("template_id", templateId); return this; }
+        public Builder templateId(String templateId) { emailFields.templateId(templateId); return this; }
         /** Nested template reference — provide {@code template} OR {@code html}/{@code text}, not both. */
-        public Builder template(TemplateRef template) { m.put("template", template); return this; }
+        public Builder template(TemplateRef template) { emailFields.template(template); return this; }
 
         /** Set one {{ placeholder }} variable value. */
-        @SuppressWarnings("unchecked")
-        public Builder variable(String key, Object value) {
-            ((Map<String, Object>) m.computeIfAbsent("variables", k -> new LinkedHashMap<String, Object>()))
-                    .put(key, value);
-            return this;
-        }
+        public Builder variable(String key, Object value) { emailFields.variable(key, value); return this; }
 
-        public Builder variables(Map<String, Object> variables) {
-            m.put("variables", new LinkedHashMap<>(variables));
-            return this;
-        }
+        public Builder variables(Map<String, Object> variables) { emailFields.variables(variables); return this; }
 
-        public SendEmailRequest build() { return new SendEmailRequest(new LinkedHashMap<>(m)); }
+        public SendEmailRequest build() { return new SendEmailRequest(m); }
     }
 }

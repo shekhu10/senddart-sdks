@@ -42,7 +42,7 @@ public final class Suppressions extends Resource {
      * {@code GET /suppressions/:id_or_email}
      */
     public SendDartResponse get(String idOrEmail) {
-        return api.request("GET", "/suppressions/" + enc(idOrEmail));
+        return api.request("GET", "/suppressions/" + api.pathSegment(idOrEmail));
     }
 
     /**
@@ -52,7 +52,7 @@ public final class Suppressions extends Resource {
      * {@code DELETE /suppressions/:id_or_email}
      */
     public SendDartResponse remove(String idOrEmail) {
-        return api.request("DELETE", "/suppressions/" + enc(idOrEmail));
+        return api.request("DELETE", "/suppressions/" + api.pathSegment(idOrEmail));
     }
 
     /**

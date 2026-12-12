@@ -457,6 +457,47 @@ pub struct RemovedResponse {
     pub deleted: bool,
 }
 
+// Keep public fields and inherent builder methods on each resource's option type.
+macro_rules! cursor_builders {
+    (forward) => {
+        pub fn with_limit(mut self, limit: u32) -> Self {
+            self.limit = Some(limit);
+            self
+        }
+
+        pub fn with_after(mut self, after: impl Into<String>) -> Self {
+            self.after = Some(after.into());
+            self
+        }
+    };
+    (both) => {
+        crate::types::cursor_builders!(forward);
+        pub fn with_before(mut self, before: impl Into<String>) -> Self {
+            self.before = Some(before.into());
+            self
+        }
+    };
+}
+pub(crate) use cursor_builders;
+
+pub(crate) fn cursor_query(
+    limit: Option<u32>,
+    after: Option<&str>,
+    before: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let mut query = Vec::new();
+    if let Some(value) = limit {
+        query.push(("limit", value.to_string()));
+    }
+    if let Some(value) = after {
+        query.push(("after", value.to_owned()));
+    }
+    if let Some(value) = before {
+        query.push(("before", value.to_owned()));
+    }
+    query
+}
+
 /// Cursor pagination accepted by most `list` methods, appended as
 /// `?limit=&after=&before=`.
 ///
@@ -481,33 +522,10 @@ impl PaginationParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 
     pub(crate) fn to_query(&self) -> Vec<(&'static str, String)> {
-        let mut q = Vec::new();
-        if let Some(limit) = self.limit {
-            q.push(("limit", limit.to_string()));
-        }
-        if let Some(after) = &self.after {
-            q.push(("after", after.clone()));
-        }
-        if let Some(before) = &self.before {
-            q.push(("before", before.clone()));
-        }
-        q
+        crate::types::cursor_query(self.limit, self.after.as_deref(), self.before.as_deref())
     }
 }
 

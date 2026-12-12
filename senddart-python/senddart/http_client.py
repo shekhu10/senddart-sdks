@@ -11,12 +11,13 @@ import urllib.request
 from urllib.parse import quote, urlencode
 
 from . import response as _response
+from ._http_policy import TIMEOUT_FLOORS as _TIMEOUT_FLOORS, KEYED_SEND_PATH, MAX_RETRY_WAIT, PRE_APPLICATION_ERRORS
 from .exceptions import SendDartError
 
 DEFAULT_BASE_URL = "https://www.senddart.com/api"
 
 # Keep in sync with pyproject.toml "version".
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 USER_AGENT = f"senddart-python/{VERSION}"
 
 # The API accepts an Idempotency-Key of 1-255 characters (measured after the
@@ -39,36 +40,9 @@ DEFAULT_MAX_RETRIES = 2
 # The longest the client sleeps before a retry. A longer Retry-After is not
 # waited out (nor cut short -- an early retry is refused again): the error is
 # raised at once with `retry_after` set, for the caller to schedule.
-MAX_RETRY_WAIT = 30.0  # seconds
 # Only 429/503 are candidates. _retry_allowed also checks progress and whether
 # a write was rejected before processing or protected by an operation key.
 _RETRYABLE_STATUS = (429, 503)
-# Routes whose server-side budget is longer than the 30s default, with the
-# shortest time (seconds) the client waits on them. Giving up earlier abandons
-# work the server is still doing -- and a batch abandoned mid-request cannot
-# tell what was already sent. POST only; matched on the path without its query.
-_TIMEOUT_FLOORS = (
-    (re.compile(r"^/emails/batch$"), 120.0),
-    (re.compile(r"^/(?:audiences/[^/]+/)?contacts/batch$"), 120.0),
-    (re.compile(r"^/audiences/[^/]+/contacts/import(?:/preview)?$"), 300.0),
-    (re.compile(r"^/audiences/[^/]+/contacts/import-sheet$"), 120.0),
-    (re.compile(r"^/automations/[^/]+/ai$"), 120.0),
-    (re.compile(r"^/segments/[^/]+/move$"), 300.0),
-)
-# Writes the server deduplicates by Idempotency-Key (one answer per key for
-# 24h): POST /emails, /emails/batch, received-email reply/forward, /campaigns,
-# campaign test, follow-up create, send and continue, /events/send, inbox
-# reply/forward and inbox draft send. A generic 503 on a write is retried only
-# for these, and only when a non-blank key was sent. Matched on the whole API
-# path (no base URL, no query), so POST /events (an event definition) and any
-# longer path that merely ends the same way are not retried.
-_KEYED_SEND_PATH = re.compile(
-    r"^/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
-    r"|campaigns(?:/[^/]+/(?:test|followups|send|continue))?"
-    r"|events/send"
-    r"|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$"
-)
-
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -111,11 +85,10 @@ def _retry_allowed(req, status, body, path=""):
                 and isinstance(reputation, dict) and reputation.get("retryable") is True)
     if req.get_method() in ("GET", "HEAD"):
         return True
-    if body.get("name") in ("service_unavailable", "sending_service_unavailable",
-                            "sending_configuration_unavailable", "contacts_busy", "contacts_timeout"):
+    if body.get("name") in PRE_APPLICATION_ERRORS:
         return True
     return bool(req.get_method() == "POST" and (req.get_header("Idempotency-key") or "").strip()
-                and _KEYED_SEND_PATH.search(path))
+                and KEYED_SEND_PATH.fullmatch(path))
 
 
 def path_escape(value):
@@ -129,10 +102,13 @@ def path_escape(value):
     empty id the whole collection."""
     text = str(value)
     if text in ("", ".", ".."):
+        import senddart
+        from .locales import sdk_message
+
         raise SendDartError(
             0,
             "validation_error",
-            'An id used in the request path cannot be empty, "." or "..".',
+            sdk_message(senddart.locale, "validation.pathId", 'An id used in the request path cannot be empty, "." or "..".'),
         )
     return quote(text, safe="")
 
@@ -175,17 +151,19 @@ def paginate(params):
     )
 
 
-def _config():
+def _config(options=None):
     # Late import: reads the module-level `senddart.api_key` / `base_url`
     # set by the caller.
     import senddart
+    from .locales import sdk_message
 
     api_key = getattr(senddart, "api_key", None)
     if not api_key or not isinstance(api_key, str):
         raise SendDartError(
             0,
             "missing_api_key",
-            'senddart.api_key must be set, e.g. senddart.api_key = "mb_xxxxxxxxx"',
+            sdk_message((options or {}).get("locale", senddart.locale), "auth.missingKey",
+                        'senddart.api_key must be set, e.g. senddart.api_key = "mb_xxxxxxxxx"'),
         )
     base_url = (getattr(senddart, "base_url", None) or DEFAULT_BASE_URL).rstrip("/")
     timeout = getattr(senddart, "timeout", None)
@@ -236,6 +214,11 @@ def _headers(api_key, json_body, options):
         "Authorization": f"Bearer {api_key}",
         "User-Agent": USER_AGENT,
     }
+    import senddart
+
+    locale = (options or {}).get("locale", senddart.locale)
+    if locale:
+        headers["Accept-Language"] = locale
     if json_body:
         headers["Content-Type"] = "application/json"
     # Sent verbatim: the server trims the value and owns the 1-255 bound
@@ -291,13 +274,18 @@ def _sent_count(body):
     return len(sent) if isinstance(sent, list) else 0
 
 
-def _error_from(status, raw, headers=None):
+def _error_from(status, raw, headers=None, locale=None):
+    from .locales import sdk_message
+
     body = _parse_body(raw)
     retry_after = _parse_retry_after(headers.get("Retry-After") if headers else None)
+    message = body.get("message")
+    if not isinstance(message, str) or not message.strip():
+        message = sdk_message(locale, "http.failure", f"Request failed with status {status}").replace("{status}", str(status))
     return SendDartError(
         status,
         body.get("name", "application_error"),
-        body.get("message", f"Request failed with status {status}"),
+        message,
         body=body,
         retry_after=retry_after,
         headers=headers,
@@ -309,7 +297,7 @@ def request(method, path, body=None, options=None):
     response is empty). Raises :class:`SendDartError` on any non-2xx status.
     The status and headers are kept for :func:`senddart.last_response`."""
     _response._reset()
-    api_key, base_url, timeout, max_retries = _config()
+    api_key, base_url, timeout, max_retries = _config(options)
     data = None if body is None else json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         base_url + path, data=data, headers=_headers(api_key, True, options), method=method
@@ -328,7 +316,7 @@ def request_raw(method, path, options=None):
     raw MIME downloads). Returns ``bytes``. Raises :class:`SendDartError` on
     any non-2xx status (the error body is JSON even on binary routes)."""
     _response._reset()
-    api_key, base_url, timeout, max_retries = _config()
+    api_key, base_url, timeout, max_retries = _config(options)
     req = urllib.request.Request(
         base_url + path, data=None, headers=_headers(api_key, False, options), method=method
     )
@@ -376,7 +364,7 @@ def _send(req, timeout, max_retries, path=""):
                 time.sleep(wait)
                 attempt += 1
                 continue
-            raise _error_from(err.code, raw, headers) from None
+            raise _error_from(err.code, raw, headers, req.get_header("Accept-language")) from None
         except urllib.error.URLError as err:
             # Includes socket.timeout (raised as URLError.reason on timeout).
             _response._reset()

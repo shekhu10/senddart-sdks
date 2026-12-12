@@ -1,8 +1,5 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -19,15 +16,11 @@ import java.util.Map;
  * follow-up you can read, edit and cancel one at a time, use
  * {@code campaigns().createFollowup(...)}.
  */
-public final class CampaignFollowup implements JsonPayload {
-    private final Map<String, Object> body;
+public final class CampaignFollowup extends RequestBody {
 
-    private CampaignFollowup(Map<String, Object> body) { this.body = body; }
+    private CampaignFollowup(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -40,6 +33,6 @@ public final class CampaignFollowup implements JsonPayload {
         public Builder subject(String subject) { m.put("subject", subject); return this; }
         public Builder html(String html) { m.put("html", html); return this; }
 
-        public CampaignFollowup build() { return new CampaignFollowup(new LinkedHashMap<>(m)); }
+        public CampaignFollowup build() { return new CampaignFollowup(m); }
     }
 }

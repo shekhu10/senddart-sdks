@@ -57,7 +57,7 @@ module SendDart
 
   class << self
     # Your API key, e.g. "mb_xxxxxxxxx". Required before any call.
-    attr_accessor :api_key
+    attr_accessor :api_key, :locale
 
     # Override the API host (defaults to https://www.senddart.com/api).
     attr_writer :base_url

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Custom events — the triggers for automations.
@@ -75,7 +74,7 @@ class Events extends Resource
      */
     public function get(string $idOrName): array
     {
-        return $this->client->request('GET', '/events/' . Client::e($idOrName));
+        return $this->client->request('GET', '/events/' . $this->client->pathSegment($idOrName));
     }
 
     /**
@@ -89,12 +88,12 @@ class Events extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/events/' . Client::e($id), self::emptyAsObject($payload, 'schema'));
+        return $this->client->request('PATCH', '/events/' . $this->client->pathSegment($id), self::emptyAsObject($payload, 'schema'));
     }
 
     /** Delete a custom-event definition. DELETE /events/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/events/' . Client::e($id));
+        return $this->client->request('DELETE', '/events/' . $this->client->pathSegment($id));
     }
 }

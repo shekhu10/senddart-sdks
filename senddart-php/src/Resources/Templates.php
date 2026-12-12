@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Email templates (draft/publish lifecycle, {{ variables }}, aliases).
@@ -34,7 +33,7 @@ class Templates extends Resource
     /** Retrieve a template (carries 'folder_id' and 'created_by'). GET /templates/:id */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/templates/' . Client::e($id));
+        return $this->client->request('GET', '/templates/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -59,7 +58,7 @@ class Templates extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/templates/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/templates/' . $this->client->pathSegment($id), $payload);
     }
 
     /**
@@ -69,18 +68,18 @@ class Templates extends Resource
      */
     public function duplicate(string $id, array $payload = []): array
     {
-        return $this->client->request('POST', '/templates/' . Client::e($id) . '/duplicate', $payload);
+        return $this->client->request('POST', '/templates/' . $this->client->pathSegment($id) . '/duplicate', $payload);
     }
 
     /** Publish a template (make its latest draft live). POST /templates/:id/publish */
     public function publish(string $id): array
     {
-        return $this->client->request('POST', '/templates/' . Client::e($id) . '/publish');
+        return $this->client->request('POST', '/templates/' . $this->client->pathSegment($id) . '/publish');
     }
 
     /** Delete a template. DELETE /templates/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/templates/' . Client::e($id));
+        return $this->client->request('DELETE', '/templates/' . $this->client->pathSegment($id));
     }
 }

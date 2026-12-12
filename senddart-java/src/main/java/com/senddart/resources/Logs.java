@@ -30,6 +30,6 @@ public final class Logs extends Resource {
 
     /** Retrieve one log entry (includes request/response bodies). {@code GET /logs/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/logs/" + enc(id));
+        return api.request("GET", "/logs/" + api.pathSegment(id));
     }
 }

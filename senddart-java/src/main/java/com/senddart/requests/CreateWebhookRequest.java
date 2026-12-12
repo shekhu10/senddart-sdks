@@ -1,9 +1,6 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -15,15 +12,11 @@ import java.util.Map;
  * loopback or link-local address — {@code http://} is rejected with
  * {@code Endpoint URL rejected: requires_https}.
  */
-public final class CreateWebhookRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class CreateWebhookRequest extends RequestBody {
 
-    private CreateWebhookRequest(Map<String, Object> body) { this.body = body; }
+    private CreateWebhookRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -63,6 +56,6 @@ public final class CreateWebhookRequest implements JsonPayload {
         /** Optional caller-supplied signing secret. When omitted, SendDart generates one. */
         public Builder secret(String secret) { m.put("secret", secret); return this; }
 
-        public CreateWebhookRequest build() { return new CreateWebhookRequest(new LinkedHashMap<>(m)); }
+        public CreateWebhookRequest build() { return new CreateWebhookRequest(m); }
     }
 }

@@ -23,7 +23,7 @@ public final class Segments extends Resource {
 
     /** {@code GET /segments/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/segments/" + enc(id));
+        return api.request("GET", "/segments/" + api.pathSegment(id));
     }
 
     /** List a domain's segments. {@code GET /segments?domain=} */
@@ -47,12 +47,12 @@ public final class Segments extends Resource {
     public SendDartResponse contacts(String id) { return contacts(id, null); }
 
     public SendDartResponse contacts(String id, ListParams params) {
-        return api.request("GET", "/segments/" + enc(id) + "/contacts" + paginate(params));
+        return api.request("GET", "/segments/" + api.pathSegment(id) + "/contacts" + paginate(params));
     }
 
     /** {@code PATCH /segments/:id} */
     public SendDartResponse update(String id, UpdateSegmentRequest request) {
-        return api.request("PATCH", "/segments/" + enc(id), request);
+        return api.request("PATCH", "/segments/" + api.pathSegment(id), request);
     }
 
     /**
@@ -66,11 +66,11 @@ public final class Segments extends Resource {
      * {@code POST /segments/:id/move}
      */
     public SendDartResponse move(String id, SegmentMoveRequest request) {
-        return api.request("POST", "/segments/" + enc(id) + "/move", request);
+        return api.request("POST", "/segments/" + api.pathSegment(id) + "/move", request);
     }
 
     /** {@code DELETE /segments/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/segments/" + enc(id));
+        return api.request("DELETE", "/segments/" + api.pathSegment(id));
     }
 }

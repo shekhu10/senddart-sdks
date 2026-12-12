@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 use SendDart\WebhookSignature;
 
 /**
@@ -27,7 +26,7 @@ class Webhooks extends Resource
     /** Retrieve a webhook. GET /webhooks/:id */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/webhooks/' . Client::e($id));
+        return $this->client->request('GET', '/webhooks/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -46,7 +45,7 @@ class Webhooks extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/webhooks/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/webhooks/' . $this->client->pathSegment($id), $payload);
     }
 
     /**
@@ -56,7 +55,7 @@ class Webhooks extends Resource
      */
     public function rotate(string $id): array
     {
-        return $this->client->request('POST', '/webhooks/' . Client::e($id) . '/rotate');
+        return $this->client->request('POST', '/webhooks/' . $this->client->pathSegment($id) . '/rotate');
     }
 
     /**
@@ -84,13 +83,13 @@ class Webhooks extends Resource
      */
     public function test(string $id): array
     {
-        return $this->client->request('POST', '/webhooks/' . Client::e($id) . '/test');
+        return $this->client->request('POST', '/webhooks/' . $this->client->pathSegment($id) . '/test');
     }
 
     /** Delete a webhook. DELETE /webhooks/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/webhooks/' . Client::e($id));
+        return $this->client->request('DELETE', '/webhooks/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -107,7 +106,7 @@ class Webhooks extends Resource
     {
         return $this->client->request(
             'GET',
-            '/webhooks/' . Client::e($id) . '/events' . $this->listQuery($params, ['limit', 'after', 'status', 'type'])
+            '/webhooks/' . $this->client->pathSegment($id) . '/events' . $this->listQuery($params, ['limit', 'after', 'status', 'type'])
         );
     }
 
@@ -117,7 +116,7 @@ class Webhooks extends Resource
      */
     public function getEvent(string $id, string $eventId): array
     {
-        return $this->client->request('GET', '/webhooks/' . Client::e($id) . '/events/' . Client::e($eventId));
+        return $this->client->request('GET', '/webhooks/' . $this->client->pathSegment($id) . '/events/' . $this->client->pathSegment($eventId));
     }
 
     /**
@@ -128,7 +127,7 @@ class Webhooks extends Resource
      */
     public function listEventAttempts(string $id, string $eventId): array
     {
-        return $this->client->request('GET', '/webhooks/' . Client::e($id) . '/events/' . Client::e($eventId) . '/attempts');
+        return $this->client->request('GET', '/webhooks/' . $this->client->pathSegment($id) . '/events/' . $this->client->pathSegment($eventId) . '/attempts');
     }
 
     /**
@@ -143,7 +142,7 @@ class Webhooks extends Resource
      */
     public function replayEvent(string $id, string $eventId): array
     {
-        return $this->client->request('POST', '/webhooks/' . Client::e($id) . '/events/' . Client::e($eventId) . '/replay');
+        return $this->client->request('POST', '/webhooks/' . $this->client->pathSegment($id) . '/events/' . $this->client->pathSegment($eventId) . '/replay');
     }
 
     /**

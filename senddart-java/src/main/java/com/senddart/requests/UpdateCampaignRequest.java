@@ -1,10 +1,7 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,15 +10,11 @@ import java.util.Map;
  * Body of {@code PATCH /campaigns/:id}. A body with only {@code name} renames
  * the campaign in any status; any other field still needs a {@code draft}.
  */
-public final class UpdateCampaignRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class UpdateCampaignRequest extends RequestBody {
 
-    private UpdateCampaignRequest(Map<String, Object> body) { this.body = body; }
+    private UpdateCampaignRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -76,6 +69,6 @@ public final class UpdateCampaignRequest implements JsonPayload {
         /** Clear daily batching (sends {@code daily_batch_size: null}). */
         public Builder clearDailyBatchSize() { m.put("daily_batch_size", null); return this; }
 
-        public UpdateCampaignRequest build() { return new UpdateCampaignRequest(new LinkedHashMap<>(m)); }
+        public UpdateCampaignRequest build() { return new UpdateCampaignRequest(m); }
     }
 }

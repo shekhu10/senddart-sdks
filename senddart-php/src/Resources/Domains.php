@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Domains — verification and claiming. (The one-click DNS apply methods are
@@ -29,7 +28,7 @@ class Domains extends Resource
      */
     public function trackingHealth(string $id): array
     {
-        return $this->client->request('GET', '/domains/' . Client::e($id) . '/tracking-health');
+        return $this->client->request('GET', '/domains/' . $this->client->pathSegment($id) . '/tracking-health');
     }
 
     /**
@@ -55,7 +54,7 @@ class Domains extends Resource
      */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/domains/' . Client::e($id));
+        return $this->client->request('GET', '/domains/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -92,7 +91,7 @@ class Domains extends Resource
      */
     public function recordsCsv(string $id): string
     {
-        return $this->client->requestRaw('GET', '/domains/' . Client::e($id) . '/records.csv');
+        return $this->client->requestRaw('GET', '/domains/' . $this->client->pathSegment($id) . '/records.csv');
     }
 
     /**
@@ -101,7 +100,7 @@ class Domains extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/domains/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/domains/' . $this->client->pathSegment($id), $payload);
     }
 
     /**
@@ -110,7 +109,7 @@ class Domains extends Resource
      */
     public function verify(string $id): array
     {
-        return $this->client->request('POST', '/domains/' . Client::e($id) . '/verify');
+        return $this->client->request('POST', '/domains/' . $this->client->pathSegment($id) . '/verify');
     }
 
     /**
@@ -126,13 +125,13 @@ class Domains extends Resource
     /** Retrieve a domain's claim record. GET /domains/:id/claim */
     public function getClaim(string $id): array
     {
-        return $this->client->request('GET', '/domains/' . Client::e($id) . '/claim');
+        return $this->client->request('GET', '/domains/' . $this->client->pathSegment($id) . '/claim');
     }
 
     /** Verify a domain claim (checks the claim TXT record). POST /domains/:id/claim/verify */
     public function verifyClaim(string $id): array
     {
-        return $this->client->request('POST', '/domains/' . Client::e($id) . '/claim/verify');
+        return $this->client->request('POST', '/domains/' . $this->client->pathSegment($id) . '/claim/verify');
     }
 
     /**
@@ -148,7 +147,7 @@ class Domains extends Resource
     public function detectDns(string $id): array
     {
         self::deprecated('detectDns');
-        return $this->client->request('GET', '/domains/' . Client::e($id) . '/dns/detect');
+        return $this->client->request('GET', '/domains/' . $this->client->pathSegment($id) . '/dns/detect');
     }
 
     /**
@@ -165,7 +164,7 @@ class Domains extends Resource
     public function applyCloudflareDns(string $id, array $payload): array
     {
         self::deprecated('applyCloudflareDns');
-        return $this->client->request('POST', '/domains/' . Client::e($id) . '/dns/cloudflare', $payload);
+        return $this->client->request('POST', '/domains/' . $this->client->pathSegment($id) . '/dns/cloudflare', $payload);
     }
 
     /**
@@ -182,7 +181,7 @@ class Domains extends Resource
     public function applyGoDaddyDns(string $id, array $payload): array
     {
         self::deprecated('applyGoDaddyDns');
-        return $this->client->request('POST', '/domains/' . Client::e($id) . '/dns/godaddy', $payload);
+        return $this->client->request('POST', '/domains/' . $this->client->pathSegment($id) . '/dns/godaddy', $payload);
     }
 
     /**
@@ -201,7 +200,7 @@ class Domains extends Resource
     public function applyNamecheapDns(string $id, array $payload): array
     {
         self::deprecated('applyNamecheapDns');
-        return $this->client->request('POST', '/domains/' . Client::e($id) . '/dns/namecheap', $payload);
+        return $this->client->request('POST', '/domains/' . $this->client->pathSegment($id) . '/dns/namecheap', $payload);
     }
 
     /**
@@ -219,6 +218,6 @@ class Domains extends Resource
     /** Delete a domain. DELETE /domains/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/domains/' . Client::e($id));
+        return $this->client->request('DELETE', '/domains/' . $this->client->pathSegment($id));
     }
 }

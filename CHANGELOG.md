@@ -1,6 +1,11 @@
 # SendDart SDKs
 
 <!-- Set the date when v1.3.0 is tagged. -->
+## 1.4.0
+
+- Add localized client messages and consolidate HTTP retry policy across SDKs.
+- Share request and response handling across Java, .NET, and Rust operations.
+
 ## 1.3.0 (unreleased)
 
 Sending-capacity and tracking release. All packages (npm, Python, Ruby, Go,

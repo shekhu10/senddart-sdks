@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * API request logs (read-only).
@@ -26,6 +25,6 @@ class Logs extends Resource
     /** Retrieve a log entry (includes request/response bodies). GET /logs/:id */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/logs/' . Client::e($id));
+        return $this->client->request('GET', '/logs/' . $this->client->pathSegment($id));
     }
 }

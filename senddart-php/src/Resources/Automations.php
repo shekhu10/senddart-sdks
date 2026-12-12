@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Automations — multi-step workflows triggered by events.
@@ -39,7 +38,7 @@ class Automations extends Resource
     /** Retrieve an automation (steps, connections, enrollments). GET /automations/:id */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/automations/' . Client::e($id));
+        return $this->client->request('GET', '/automations/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -82,7 +81,7 @@ class Automations extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/automations/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/automations/' . $this->client->pathSegment($id), $payload);
     }
 
     /**
@@ -98,7 +97,7 @@ class Automations extends Resource
      */
     public function addStep(string $id, array $payload): array
     {
-        return $this->client->request('POST', '/automations/' . Client::e($id) . '/steps', $payload);
+        return $this->client->request('POST', '/automations/' . $this->client->pathSegment($id) . '/steps', $payload);
     }
 
     /**
@@ -122,7 +121,7 @@ class Automations extends Resource
     {
         return $this->client->request(
             'PATCH',
-            '/automations/' . Client::e($id) . '/steps/' . Client::e($stepId),
+            '/automations/' . $this->client->pathSegment($id) . '/steps/' . $this->client->pathSegment($stepId),
             $payload
         );
     }
@@ -132,7 +131,7 @@ class Automations extends Resource
     {
         return $this->client->request(
             'DELETE',
-            '/automations/' . Client::e($id) . '/steps/' . Client::e($stepId)
+            '/automations/' . $this->client->pathSegment($id) . '/steps/' . $this->client->pathSegment($stepId)
         );
     }
 
@@ -154,7 +153,7 @@ class Automations extends Resource
      */
     public function createWithAi(string $id, array $payload): array
     {
-        return $this->client->request('POST', '/automations/' . Client::e($id) . '/ai', $payload);
+        return $this->client->request('POST', '/automations/' . $this->client->pathSegment($id) . '/ai', $payload);
     }
 
     /**
@@ -172,7 +171,7 @@ class Automations extends Resource
     {
         return $this->client->request(
             'GET',
-            '/automations/' . Client::e($id) . '/runs'
+            '/automations/' . $this->client->pathSegment($id) . '/runs'
                 . $this->listQuery($params, ['limit', 'after', 'before', 'status', 'created_after', 'created_before'])
         );
     }
@@ -187,7 +186,7 @@ class Automations extends Resource
      */
     public function cancelRun(string $id, string $runId): array
     {
-        return $this->client->request('POST', '/automations/' . Client::e($id) . '/runs/' . Client::e($runId) . '/cancel');
+        return $this->client->request('POST', '/automations/' . $this->client->pathSegment($id) . '/runs/' . $this->client->pathSegment($runId) . '/cancel');
     }
 
     /** Retrieve a single automation run (with its step trace). GET /automations/:id/runs/:runId */
@@ -195,7 +194,7 @@ class Automations extends Resource
     {
         return $this->client->request(
             'GET',
-            '/automations/' . Client::e($id) . '/runs/' . Client::e($runId)
+            '/automations/' . $this->client->pathSegment($id) . '/runs/' . $this->client->pathSegment($runId)
         );
     }
 
@@ -207,18 +206,18 @@ class Automations extends Resource
      */
     public function duplicate(string $id): array
     {
-        return $this->client->request('POST', '/automations/' . Client::e($id) . '/duplicate');
+        return $this->client->request('POST', '/automations/' . $this->client->pathSegment($id) . '/duplicate');
     }
 
     /** Stop an automation — prevents new runs; in-progress runs finish. POST /automations/:id/stop */
     public function stop(string $id): array
     {
-        return $this->client->request('POST', '/automations/' . Client::e($id) . '/stop');
+        return $this->client->request('POST', '/automations/' . $this->client->pathSegment($id) . '/stop');
     }
 
     /** Delete an automation. DELETE /automations/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/automations/' . Client::e($id));
+        return $this->client->request('DELETE', '/automations/' . $this->client->pathSegment($id));
     }
 }

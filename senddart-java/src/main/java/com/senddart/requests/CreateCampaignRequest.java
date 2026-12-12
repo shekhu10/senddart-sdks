@@ -1,10 +1,7 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,15 +12,11 @@ import java.util.Map;
  * targets (it replaces the retired {@code audience_id}; the {@code from}
  * address may be a different verified domain).
  */
-public final class CreateCampaignRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class CreateCampaignRequest extends RequestBody {
 
-    private CreateCampaignRequest(Map<String, Object> body) { this.body = body; }
+    private CreateCampaignRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -74,6 +67,6 @@ public final class CreateCampaignRequest implements JsonPayload {
         /** Max recipients fanned out per batch-day (1-100000). Omitted ⇒ everyone at once. */
         public Builder dailyBatchSize(int dailyBatchSize) { m.put("daily_batch_size", dailyBatchSize); return this; }
 
-        public CreateCampaignRequest build() { return new CreateCampaignRequest(new LinkedHashMap<>(m)); }
+        public CreateCampaignRequest build() { return new CreateCampaignRequest(m); }
     }
 }

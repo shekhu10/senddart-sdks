@@ -38,77 +38,14 @@ public class TemplateReference
 }
 
 /// <summary>Payload for sending a single email (POST /emails) or one entry of a batch send.</summary>
-public class EmailMessage
+public class EmailMessage : OutboundEmailFields
 {
-    [JsonPropertyName("from")]
-    public string From { get; set; } = null!;
-
-    [JsonPropertyName("to")]
-    public EmailAddressList To { get; set; } = new();
-
-    [JsonPropertyName("subject")]
-    public string Subject { get; set; } = null!;
-
-    [JsonPropertyName("cc")]
-    public EmailAddressList? Cc { get; set; }
-
-    [JsonPropertyName("bcc")]
-    public EmailAddressList? Bcc { get; set; }
-
-    [JsonPropertyName("reply_to")]
-    public EmailAddressList? ReplyTo { get; set; }
-
-    /// <summary>
-    /// HTML body. Write ordinary links — every destination becomes a tracked
-    /// redirect at send time (when the sending domain has click tracking on):
-    /// <c>&lt;a href&gt;</c> targets, markdown-style <c>[text](url)</c> links, and
-    /// bare URLs or domains (<c>https://…</c>, <c>www.…</c>, <c>acme.com</c>) in
-    /// the body text. Link text is preserved and opt-out links are never wrapped.
-    /// The content you send is stored and returned UNCHANGED — only the copy
-    /// delivered to the recipient carries the tracking URL.
-    /// </summary>
-    [JsonPropertyName("html")]
-    public string? HtmlBody { get; set; }
-
-    /// <summary>
-    /// Plain-text body (the <c>text/plain</c> alternative). URLs in it are
-    /// rewritten to tracked redirects at send time under the same rule as
-    /// <c>html</c>, so a click counts whichever alternative the recipient's mail
-    /// client renders. Omit to derive it from <c>html</c>; pass <c>""</c> to send
-    /// no text part.
-    /// </summary>
-    [JsonPropertyName("text")]
-    public string? TextBody { get; set; }
-
-    /// <summary>Inbox preview text (preheader). Max 150 characters.</summary>
-    [JsonPropertyName("preview_text")]
-    public string? PreviewText { get; set; }
-
-    [JsonPropertyName("headers")]
-    public Dictionary<string, string>? Headers { get; set; }
-
-    [JsonPropertyName("attachments")]
+    [JsonPropertyName("attachments"), JsonPropertyOrder(1)]
     public List<EmailAttachment>? Attachments { get; set; }
 
     /// <summary>ISO 8601 timestamp to schedule the send.</summary>
-    [JsonPropertyName("scheduled_at")]
+    [JsonPropertyName("scheduled_at"), JsonPropertyOrder(1)]
     public string? ScheduledAt { get; set; }
-
-    /// <summary>Drop recipients unsubscribed from this topic (topic gating).</summary>
-    [JsonPropertyName("topic_id")]
-    public string? TopicId { get; set; }
-
-    /// <summary>Send using a saved template; its subject/html/text fill any omitted field.</summary>
-    [JsonPropertyName("template_id")]
-    public string? TemplateId { get; set; }
-
-    /// <summary>Nested template reference. Provide <c>Template</c> OR <c>HtmlBody</c>/<c>TextBody</c>, not both.</summary>
-    [JsonPropertyName("template")]
-    public TemplateReference? Template { get; set; }
-
-    /// <summary>Values for the template's <c>{{ placeholder }}</c> variables.</summary>
-    [JsonPropertyName("variables")]
-    public Dictionary<string, object?>? Variables { get; set; }
 }
 
 /// <summary>
@@ -117,7 +54,10 @@ public class EmailMessage
 /// the batch endpoint rejects both per item; send those individually via
 /// <c>EmailSendAsync</c>.
 /// </summary>
-public class BatchEmailMessage
+public class BatchEmailMessage : OutboundEmailFields { }
+
+/// <summary>Message fields accepted by both send endpoints.</summary>
+public abstract class OutboundEmailFields
 {
     [JsonPropertyName("from")]
     public string From { get; set; } = null!;
@@ -167,19 +107,19 @@ public class BatchEmailMessage
     public Dictionary<string, string>? Headers { get; set; }
 
     /// <summary>Drop recipients unsubscribed from this topic (topic gating).</summary>
-    [JsonPropertyName("topic_id")]
+    [JsonPropertyName("topic_id"), JsonPropertyOrder(2)]
     public string? TopicId { get; set; }
 
     /// <summary>Send using a saved template; its subject/html/text fill any omitted field.</summary>
-    [JsonPropertyName("template_id")]
+    [JsonPropertyName("template_id"), JsonPropertyOrder(2)]
     public string? TemplateId { get; set; }
 
     /// <summary>Nested template reference. Provide <c>Template</c> OR <c>HtmlBody</c>/<c>TextBody</c>, not both.</summary>
-    [JsonPropertyName("template")]
+    [JsonPropertyName("template"), JsonPropertyOrder(2)]
     public TemplateReference? Template { get; set; }
 
     /// <summary>Values for the template's <c>{{ placeholder }}</c> variables.</summary>
-    [JsonPropertyName("variables")]
+    [JsonPropertyName("variables"), JsonPropertyOrder(2)]
     public Dictionary<string, object?>? Variables { get; set; }
 }
 

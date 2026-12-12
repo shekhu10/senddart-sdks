@@ -1,8 +1,5 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -14,15 +11,11 @@ import java.util.Map;
  * sending a {@code name} is a {@code 422 validation_error}, so this builder
  * deliberately exposes no way to set one. Create a new event instead.
  */
-public final class UpdateEventRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class UpdateEventRequest extends RequestBody {
 
-    private UpdateEventRequest(Map<String, Object> body) { this.body = body; }
+    private UpdateEventRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -48,6 +41,6 @@ public final class UpdateEventRequest implements JsonPayload {
         /** Clear the schema entirely (sends {@code "schema": null}). */
         public Builder clearSchema() { m.put("schema", null); return this; }
 
-        public UpdateEventRequest build() { return new UpdateEventRequest(new LinkedHashMap<>(m)); }
+        public UpdateEventRequest build() { return new UpdateEventRequest(m); }
     }
 }

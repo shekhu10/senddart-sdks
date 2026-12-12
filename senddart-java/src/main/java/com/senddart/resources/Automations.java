@@ -25,7 +25,7 @@ public final class Automations extends Resource {
 
     /** {@code GET /automations/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/automations/" + enc(id));
+        return api.request("GET", "/automations/" + api.pathSegment(id));
     }
 
     /**
@@ -48,7 +48,7 @@ public final class Automations extends Resource {
      * {@code PATCH /automations/:id}
      */
     public SendDartResponse update(String id, UpdateAutomationRequest request) {
-        return api.request("PATCH", "/automations/" + enc(id), request);
+        return api.request("PATCH", "/automations/" + api.pathSegment(id), request);
     }
 
     /**
@@ -57,7 +57,7 @@ public final class Automations extends Resource {
      * {@code POST /automations/:id/steps}
      */
     public SendDartResponse addStep(String id, AutomationStep step) {
-        return api.request("POST", "/automations/" + enc(id) + "/steps", step);
+        return api.request("POST", "/automations/" + api.pathSegment(id) + "/steps", step);
     }
 
     /**
@@ -68,19 +68,19 @@ public final class Automations extends Resource {
      * {@code PATCH /automations/:id/steps/:stepId}
      */
     public SendDartResponse updateStep(String id, String stepId, UpdateAutomationStepRequest step) {
-        return api.request("PATCH", "/automations/" + enc(id) + "/steps/" + enc(stepId), step);
+        return api.request("PATCH", "/automations/" + api.pathSegment(id) + "/steps/" + api.pathSegment(stepId), step);
     }
 
     /** Delete a step. The automation must be DISABLED first. {@code DELETE /automations/:id/steps/:stepId} */
     public SendDartResponse deleteStep(String id, String stepId) {
-        return api.request("DELETE", "/automations/" + enc(id) + "/steps/" + enc(stepId));
+        return api.request("DELETE", "/automations/" + api.pathSegment(id) + "/steps/" + api.pathSegment(stepId));
     }
 
     /** List an automation's runs. {@code GET /automations/:id/runs} */
     public SendDartResponse runs(String id) { return runs(id, (ListParams) null); }
 
     public SendDartResponse runs(String id, ListParams params) {
-        return api.request("GET", "/automations/" + enc(id) + "/runs" + paginate(params));
+        return api.request("GET", "/automations/" + api.pathSegment(id) + "/runs" + paginate(params));
     }
 
     /**
@@ -99,12 +99,12 @@ public final class Automations extends Resource {
              .add("created_after", params.getCreatedAfter())
              .add("created_before", params.getCreatedBefore());
         }
-        return api.request("GET", "/automations/" + enc(id) + "/runs" + q);
+        return api.request("GET", "/automations/" + api.pathSegment(id) + "/runs" + q);
     }
 
     /** Retrieve a single run with its step trace. {@code GET /automations/:id/runs/:runId} */
     public SendDartResponse getRun(String id, String runId) {
-        return api.request("GET", "/automations/" + enc(id) + "/runs/" + enc(runId));
+        return api.request("GET", "/automations/" + api.pathSegment(id) + "/runs/" + api.pathSegment(runId));
     }
 
     /**
@@ -116,7 +116,7 @@ public final class Automations extends Resource {
      * {@code POST /automations/:id/runs/:runId/cancel}
      */
     public SendDartResponse cancelRun(String id, String runId) {
-        return api.request("POST", "/automations/" + enc(id) + "/runs/" + enc(runId) + "/cancel");
+        return api.request("POST", "/automations/" + api.pathSegment(id) + "/runs/" + api.pathSegment(runId) + "/cancel");
     }
 
     /**
@@ -125,7 +125,7 @@ public final class Automations extends Resource {
      * {@code POST /automations/:id/ai}
      */
     public SendDartResponse createWithAi(String id, AutomationAiRequest request) {
-        return api.request("POST", "/automations/" + enc(id) + "/ai", request);
+        return api.request("POST", "/automations/" + api.pathSegment(id) + "/ai", request);
     }
 
     /** Shorthand for {@link #createWithAi(String, AutomationAiRequest)} with just a prompt. */
@@ -135,7 +135,7 @@ public final class Automations extends Resource {
 
     /** Stop an automation — prevents new runs; in-progress runs finish. {@code POST /automations/:id/stop} */
     public SendDartResponse stop(String id) {
-        return api.request("POST", "/automations/" + enc(id) + "/stop");
+        return api.request("POST", "/automations/" + api.pathSegment(id) + "/stop");
     }
 
     /**
@@ -144,11 +144,11 @@ public final class Automations extends Resource {
      * {@code POST /automations/:id/duplicate}
      */
     public SendDartResponse duplicate(String id) {
-        return api.request("POST", "/automations/" + enc(id) + "/duplicate");
+        return api.request("POST", "/automations/" + api.pathSegment(id) + "/duplicate");
     }
 
     /** {@code DELETE /automations/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/automations/" + enc(id));
+        return api.request("DELETE", "/automations/" + api.pathSegment(id));
     }
 }

@@ -67,7 +67,7 @@ public final class Inboxes extends Resource {
 
     /** {@code GET /inboxes/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/inboxes/" + enc(id));
+        return api.request("GET", "/inboxes/" + api.pathSegment(id));
     }
 
     /**
@@ -79,12 +79,12 @@ public final class Inboxes extends Resource {
      * inbox is skipped. {@code POST /inboxes/:id/import}
      */
     public SendDartResponse importMail(String id) {
-        return api.request("POST", "/inboxes/" + enc(id) + "/import");
+        return api.request("POST", "/inboxes/" + api.pathSegment(id) + "/import");
     }
 
     /** Rename it, change its sender name or view. {@code PATCH /inboxes/:id} */
     public SendDartResponse update(String id, UpdateInboxRequest request) {
-        return api.request("PATCH", "/inboxes/" + enc(id), request);
+        return api.request("PATCH", "/inboxes/" + api.pathSegment(id), request);
     }
 
     /**
@@ -93,6 +93,6 @@ public final class Inboxes extends Resource {
      * deleted: true }}. {@code DELETE /inboxes/:id}
      */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/inboxes/" + enc(id));
+        return api.request("DELETE", "/inboxes/" + api.pathSegment(id));
     }
 }

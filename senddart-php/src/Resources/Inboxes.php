@@ -60,7 +60,7 @@ class Inboxes extends Resource
     /** Retrieve an inbox. GET /inboxes/:id */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/inboxes/' . Client::e($id));
+        return $this->client->request('GET', '/inboxes/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -70,7 +70,7 @@ class Inboxes extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/inboxes/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/inboxes/' . $this->client->pathSegment($id), $payload);
     }
 
     /**
@@ -81,7 +81,7 @@ class Inboxes extends Resource
      */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/inboxes/' . Client::e($id));
+        return $this->client->request('DELETE', '/inboxes/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -99,6 +99,6 @@ class Inboxes extends Resource
      */
     public function import(string $id): array
     {
-        return $this->client->request('POST', '/inboxes/' . Client::e($id) . '/import');
+        return $this->client->request('POST', '/inboxes/' . $this->client->pathSegment($id) . '/import');
     }
 }

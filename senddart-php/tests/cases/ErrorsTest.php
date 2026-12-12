@@ -80,7 +80,7 @@ check_same('errors: reputation scope_key', 'acme.com', $caught?->getReputation()
 check_same('errors: reputation retry_at', '2026-08-08T12:00:00.000Z', $caught?->getReputation()['retry_at'] ?? null);
 check_same('errors: reputation is not a limit error', null, $caught?->getLimit());
 
-// ---- the documented 429 reputation body exposes every 1.3.0 field ----
+// ---- the documented 429 reputation body exposes every 1.4.0 field ----
 [$mb, $t] = make_client();
 $repBody = json_decode((string) file_get_contents(__DIR__ . '/../fixtures/reputation-limit-error.json'), true);
 $t->queue(429, $repBody);
@@ -222,7 +222,7 @@ check_same('client: custom baseUrl', 'https://api.staging.senddart.com/emails/em
 $mb->emails->get('em_1');
 check('client: default base URL', str_starts_with($t->last()['url'], 'https://www.senddart.com/api/'));
 check('client: user-agent header present', in_array('User-Agent: senddart-php/' . \SendDart\SendDart::VERSION, $t->last()['headers'], true));
-check_same('client: version', '1.3.0', \SendDart\SendDart::VERSION);
+check_same('client: version', '1.4.0', \SendDart\SendDart::VERSION);
 
 // The API rejects a blank User-Agent with a 403 before authenticating, so every
 // request — JSON and raw/binary alike — must carry a non-empty one.

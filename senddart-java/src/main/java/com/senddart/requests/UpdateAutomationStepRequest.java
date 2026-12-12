@@ -1,8 +1,5 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -25,40 +22,29 @@ import java.util.Map;
  * step and re-add it with the new key to actually re-key it, repointing the
  * connections that reference the old one.
  */
-public final class UpdateAutomationStepRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class UpdateAutomationStepRequest extends RequestBody {
 
-    private UpdateAutomationStepRequest(Map<String, Object> body) { this.body = body; }
+    private UpdateAutomationStepRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
 
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
-
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
+        private final AutomationFields automationFields = new AutomationFields(m);
 
         /**
          * The type the step should have AFTER the update — resend its current
          * type when you are only changing {@code config}. Required.
          */
-        public Builder type(String type) { m.put("type", type); return this; }
+        public Builder type(String type) { automationFields.type(type); return this; }
 
         /** Set one config entry. */
-        @SuppressWarnings("unchecked")
-        public Builder config(String key, Object value) {
-            ((Map<String, Object>) m.computeIfAbsent("config", k -> new LinkedHashMap<String, Object>()))
-                    .put(key, value);
-            return this;
-        }
+        public Builder config(String key, Object value) { automationFields.config(key, value); return this; }
 
-        public Builder config(Map<String, Object> config) {
-            m.put("config", new LinkedHashMap<>(config));
-            return this;
-        }
+        public Builder config(Map<String, Object> config) { automationFields.config(config); return this; }
 
         public UpdateAutomationStepRequest build() {
-            return new UpdateAutomationStepRequest(new LinkedHashMap<>(m));
+            return new UpdateAutomationStepRequest(m);
         }
     }
 }

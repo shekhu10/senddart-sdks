@@ -368,20 +368,7 @@ impl ListAutomationRunsParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 
     /// Keep only runs in these statuses.
     pub fn with_status(mut self, status: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -389,27 +376,13 @@ impl ListAutomationRunsParams {
         self
     }
 
-    pub fn with_created_after(mut self, created_after: impl Into<String>) -> Self {
-        self.created_after = Some(created_after.into());
-        self
-    }
+    super::message_fields::text_setter!(with_created_after, created_after);
 
-    pub fn with_created_before(mut self, created_before: impl Into<String>) -> Self {
-        self.created_before = Some(created_before.into());
-        self
-    }
+    super::message_fields::text_setter!(with_created_before, created_before);
 
     pub(crate) fn to_query(&self) -> Vec<(&'static str, String)> {
-        let mut q = Vec::new();
-        if let Some(limit) = self.limit {
-            q.push(("limit", limit.to_string()));
-        }
-        if let Some(after) = &self.after {
-            q.push(("after", after.clone()));
-        }
-        if let Some(before) = &self.before {
-            q.push(("before", before.clone()));
-        }
+        let mut q =
+            crate::types::cursor_query(self.limit, self.after.as_deref(), self.before.as_deref());
         if let Some(status) = &self.status {
             if !status.is_empty() {
                 q.push(("status", status.join(",")));

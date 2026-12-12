@@ -20,7 +20,7 @@ public final class Audiences extends Resource {
 
     /** {@code GET /audiences/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/audiences/" + enc(id));
+        return api.request("GET", "/audiences/" + api.pathSegment(id));
     }
 
     /**
@@ -53,18 +53,18 @@ public final class Audiences extends Resource {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("url", url);
         if (segmentName != null) body.put("segment_name", segmentName);
-        return api.request("POST", "/audiences/" + enc(audienceId) + "/contacts/import-sheet", body);
+        return api.request("POST", "/audiences/" + api.pathSegment(audienceId) + "/contacts/import-sheet", body);
     }
 
     /** Rename an audience. {@code PATCH /audiences/:id} */
     public SendDartResponse update(String id, String name) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", name);
-        return api.request("PATCH", "/audiences/" + enc(id), body);
+        return api.request("PATCH", "/audiences/" + api.pathSegment(id), body);
     }
 
     /** {@code DELETE /audiences/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/audiences/" + enc(id));
+        return api.request("DELETE", "/audiences/" + api.pathSegment(id));
     }
 }

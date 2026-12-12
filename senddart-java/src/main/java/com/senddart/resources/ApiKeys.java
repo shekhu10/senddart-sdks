@@ -51,7 +51,7 @@ public final class ApiKeys extends Resource {
      * {@code PATCH /api-keys/:id}
      */
     public SendDartResponse update(String id, UpdateApiKeyRequest request) {
-        return api.request("PATCH", "/api-keys/" + enc(id), request);
+        return api.request("PATCH", "/api-keys/" + api.pathSegment(id), request);
     }
 
     /**
@@ -59,6 +59,6 @@ public final class ApiKeys extends Resource {
      * {@code { object: 'api_key', id, deleted: true }}. {@code DELETE /api-keys/:id}
      */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/api-keys/" + enc(id));
+        return api.request("DELETE", "/api-keys/" + api.pathSegment(id));
     }
 }

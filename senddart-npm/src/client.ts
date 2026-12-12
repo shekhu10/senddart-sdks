@@ -1,10 +1,12 @@
+import { sdkMessage } from './locales';
+import { TIMEOUT_FLOORS_MS, KEYED_SEND_PATH, MAX_RETRY_WAIT_MS, PRE_APPLICATION_ERRORS } from './http_policy';
 import type { SendDartError, Result, RequestOptions, ResponseHeaders } from './types';
 import { REFUSED_ID } from './query';
 
 export const DEFAULT_BASE_URL = 'https://www.senddart.com/api';
 
 /** Keep in sync with package.json "version". */
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 export const USER_AGENT = `senddart-node/${VERSION}`;
 
 /**
@@ -15,6 +17,8 @@ export const USER_AGENT = `senddart-node/${VERSION}`;
 export const IDEMPOTENCY_KEY_MAX_LENGTH = 255;
 
 export interface ClientConfig {
+  /** Preferred language for product messages returned by the API. */
+  locale?: string;
   baseUrl?: string;
   /** Override the fetch implementation (e.g. for tests or older runtimes). */
   fetch?: typeof fetch;
@@ -38,36 +42,8 @@ export interface ClientConfig {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RETRIES = 2;
-/** The longest the client sleeps before a retry. A longer `Retry-After` is the caller's to schedule. */
-const MAX_RETRY_WAIT_MS = 30_000;
 const RETRYABLE_STATUS = new Set([429, 503]);
-const PRE_APPLICATION_ERRORS = new Set(['service_unavailable', 'sending_service_unavailable',
-  'sending_configuration_unavailable', 'contacts_busy', 'contacts_timeout']);
 
-/**
- * Writes the server deduplicates by Idempotency-Key (one answer per key for
- * 24h): POST /emails, /emails/batch, received-email reply/forward, /campaigns,
- * campaign test, follow-up create, send and continue, /events/send, inbox
- * reply/forward and inbox draft send. A generic 503 on a write is retried only
- * for these, and only when a non-blank Idempotency-Key was sent. POST /events
- * (an event definition) is not one of them.
- */
-const KEYED_SEND_PATH = /^\/(?:emails(?:\/batch|\/receiving\/[^/]+\/(?:reply|forward))?|campaigns(?:\/[^/]+\/(?:test|followups|send|continue))?|events\/send|inboxes\/[^/]+\/(?:drafts\/[^/]+\/send|threads\/[^/]+\/emails\/[^/]+\/(?:reply|forward)))$/;
-
-/**
- * Routes whose server-side budget is longer than the 30s default, with the
- * shortest time (ms) the client waits on them. Giving up earlier abandons work
- * the server is still doing — and a batch abandoned mid-request cannot tell
- * what was already sent. POST only; matched on the path without its query.
- */
-const TIMEOUT_FLOORS_MS: ReadonlyArray<readonly [RegExp, number]> = [
-  [/^\/emails\/batch$/, 120_000],
-  [/^\/(?:audiences\/[^/]+\/)?contacts\/batch$/, 120_000],
-  [/^\/audiences\/[^/]+\/contacts\/import(?:\/preview)?$/, 300_000],
-  [/^\/audiences\/[^/]+\/contacts\/import-sheet$/, 120_000],
-  [/^\/automations\/[^/]+\/ai$/, 120_000],
-  [/^\/segments\/[^/]+\/move$/, 300_000],
-];
 
 /**
  * The timeout (ms) one request really uses: the configured `timeoutMs`, raised
@@ -162,7 +138,7 @@ function parseBody(text: string): unknown {
  * `webhook_delivery_failed` reports why the delivery failed there — so it is
  * kept like any other additive field.
  */
-function toError(parsed: unknown, status: number, retryAfter: number | null = null): SendDartError {
+function toError(parsed: unknown, status: number, retryAfter: number | null = null, locale?: string): SendDartError {
   const body = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
   const { statusCode, name, message, error, ...rest } = body;
   const sent = rest.sent;
@@ -176,15 +152,15 @@ function toError(parsed: unknown, status: number, retryAfter: number | null = nu
     // Trust the transport status; `statusCode` in the body always mirrors it.
     statusCode: status,
     name: typeof name === 'string' ? name : typeof error === 'string' ? error : 'application_error',
-    message: typeof message === 'string' ? message : `Request failed with status ${status}`,
+    message: typeof message === 'string' && message.trim() ? message : sdkMessage(locale, 'http.failure', `Request failed with status ${status}`).replace('{status}', String(status)),
   };
 }
 
 /** The answer for a path built from a refused id (see `seg` in ./query). Nothing is sent. */
-function refusedId(): { data: null; error: SendDartError; headers: null } {
+function refusedId(locale?: string): { data: null; error: SendDartError; headers: null } {
   return {
     data: null,
-    error: { statusCode: 0, name: 'validation_error', message: 'SendDart: an id used in the request path cannot be empty, "." or "..".' },
+    error: { statusCode: 0, name: 'validation_error', message: sdkMessage(locale, 'validation.pathId', 'SendDart: an id used in the request path cannot be empty, "." or "..".') },
     headers: null,
   };
 }
@@ -193,23 +169,25 @@ export class HttpClient {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly locale?: string;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
 
   constructor(apiKey: string, config: ClientConfig = {}) {
     if (!apiKey || typeof apiKey !== 'string') {
-      throw new Error('SendDart: an API key is required, e.g. new SendDart("mb_...").');
+      throw new Error(sdkMessage(config.locale, 'auth.missingKey', 'SendDart: an API key is required, e.g. new SendDart("mb_...").'));
     }
     this.apiKey = apiKey;
     this.baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/$/, '');
     const f = config.fetch ?? (globalThis.fetch as typeof fetch | undefined);
     if (!f) {
-      throw new Error('SendDart: no global fetch available. Use Node 18+ or pass { fetch } in the options.');
+      throw new Error(sdkMessage(config.locale, 'client.fetch', 'SendDart: no global fetch available. Use Node 18+ or pass { fetch } in the options.'));
     }
     this.fetchImpl = f;
+    this.locale = config.locale;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     if (!Number.isFinite(this.timeoutMs) || !Number.isFinite(config.maxRetries ?? DEFAULT_MAX_RETRIES)) {
-      throw new RangeError('SendDart: timeoutMs and maxRetries must be finite numbers.');
+      throw new RangeError(sdkMessage(this.locale, 'client.finiteOptions', 'SendDart: timeoutMs and maxRetries must be finite numbers.'));
     }
     this.maxRetries = Math.max(0, Math.floor(config.maxRetries ?? DEFAULT_MAX_RETRIES));
   }
@@ -239,11 +217,12 @@ export class HttpClient {
   }
 
   async request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<Result<T>> {
-    if (path.includes(REFUSED_ID)) return refusedId();
+    if (path.includes(REFUSED_ID)) return refusedId(this.locale);
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.apiKey}`,
       'Content-Type': 'application/json',
       'User-Agent': USER_AGENT,
+      ...(this.locale ? { 'Accept-Language': this.locale } : {}),
     };
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
 
@@ -259,7 +238,7 @@ export class HttpClient {
     }
 
     const parsed = parseBody(res.body as string);
-    if (!res.ok) return { data: null, error: toError(parsed, res.status, res.retryAfter), headers: res.headers };
+    if (!res.ok) return { data: null, error: toError(parsed, res.status, res.retryAfter, this.locale), headers: res.headers };
     return { data: parsed as T, error: null, headers: res.headers };
   }
 
@@ -268,10 +247,11 @@ export class HttpClient {
    * (e.g. a domain's DNS records as CSV). Errors are still the JSON envelope.
    */
   async requestText(method: string, path: string): Promise<Result<string>> {
-    if (path.includes(REFUSED_ID)) return refusedId();
+    if (path.includes(REFUSED_ID)) return refusedId(this.locale);
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.apiKey}`,
       'User-Agent': USER_AGENT,
+      ...(this.locale ? { 'Accept-Language': this.locale } : {}),
     };
 
     let res: Awaited<ReturnType<HttpClient['send']>>;
@@ -282,7 +262,7 @@ export class HttpClient {
     }
 
     const text = res.body as string;
-    if (!res.ok) return { data: null, error: toError(parseBody(text), res.status, res.retryAfter), headers: res.headers };
+    if (!res.ok) return { data: null, error: toError(parseBody(text), res.status, res.retryAfter, this.locale), headers: res.headers };
     return { data: text, error: null, headers: res.headers };
   }
 
@@ -292,10 +272,11 @@ export class HttpClient {
    * as an ArrayBuffer; on error parses the JSON error body like `request`.
    */
   async requestRaw(method: string, path: string, options: RequestOptions = {}): Promise<Result<ArrayBuffer>> {
-    if (path.includes(REFUSED_ID)) return refusedId();
+    if (path.includes(REFUSED_ID)) return refusedId(this.locale);
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.apiKey}`,
       'User-Agent': USER_AGENT,
+      ...(this.locale ? { 'Accept-Language': this.locale } : {}),
     };
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
 
@@ -306,7 +287,7 @@ export class HttpClient {
       return { data: null, error: { statusCode: 0, name: 'network_error', message: (err as Error).message }, headers: null };
     }
 
-    if (!res.ok) return { data: null, error: toError(parseBody(res.body as string), res.status, res.retryAfter), headers: res.headers };
+    if (!res.ok) return { data: null, error: toError(parseBody(res.body as string), res.status, res.retryAfter, this.locale), headers: res.headers };
     return { data: res.body as ArrayBuffer, error: null, headers: res.headers };
   }
 }
