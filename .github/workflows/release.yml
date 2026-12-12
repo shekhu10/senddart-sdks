@@ -117,10 +117,11 @@ jobs:
         # exact tarball and vary its cache key so a cached 404 cannot stall the release.
         run: |
           VERSION=$(node -p "require('../senddart-npm/package.json').version")
+          ARCHIVE="$RUNNER_TEMP/senddart-${VERSION}.tgz"
           for attempt in $(seq 1 30); do
             TARBALL="https://registry.npmjs.org/senddart/-/senddart-${VERSION}.tgz?run=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
-            if curl -fsSI "$TARBALL" >/dev/null; then
-              npm install --no-save --package-lock=false "$TARBALL"
+            if curl -fsS "$TARBALL" -o "$ARCHIVE"; then
+              npm install --no-save --package-lock=false "$ARCHIVE"
               exit 0
             fi
             sleep 10
