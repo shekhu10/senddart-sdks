@@ -112,21 +112,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '22', registry-url: 'https://registry.npmjs.org' }
-      - name: Wait for THIS release's senddart on the registry
-        # Must poll for the exact version just published, not merely for the
-        # package: `npm view senddart version` succeeds against whatever is
-        # already on the registry, so a bare existence check returns instantly
-        # and the CLI's `npm install` can still race registry propagation.
+      - name: Install the newly published SDK
+        # The version manifest and tarball can propagate separately. Fetch the
+        # exact tarball and vary its cache key so a cached 404 cannot stall the release.
         run: |
           VERSION=$(node -p "require('../senddart-npm/package.json').version")
-          for i in $(seq 1 30); do
-            if [ "$(npm view "senddart@${VERSION}" version 2>/dev/null)" = "${VERSION}" ]; then
-              echo "senddart@${VERSION} is visible on npm"; exit 0
+          for attempt in $(seq 1 30); do
+            TARBALL="https://registry.npmjs.org/senddart/-/senddart-${VERSION}.tgz?run=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
+            if curl -fsSI "$TARBALL" >/dev/null; then
+              npm install --no-save --package-lock=false "$TARBALL"
+              exit 0
             fi
             sleep 10
           done
-          echo "senddart@${VERSION} not visible on npm after 5m" >&2; exit 1
-      - run: npm install
+          echo "senddart@${VERSION} tarball not visible on npm after 5m" >&2
+          exit 1
       - run: npm test
       - run: npm install -g npm@^11.5.1 # trusted publishing, as in npm-sdk
       - run: npm publish --provenance --access public
