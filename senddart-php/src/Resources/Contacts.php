@@ -39,7 +39,7 @@ class Contacts extends Resource
             // The nested audience route derives its pool from the path; only
             // the flat route takes `domain` in the body.
             unset($params['domain']);
-            return $this->client->request('POST', '/audiences/' . Client::e((string) $audienceId) . '/contacts', $params);
+            return $this->client->request('POST', '/audiences/' . $this->client->pathSegment((string) $audienceId) . '/contacts', $params);
         }
         return $this->client->request('POST', '/contacts', $params);
     }
@@ -53,12 +53,12 @@ class Contacts extends Resource
      */
     public function get(array $params): array
     {
-        $id = Client::e((string) ($params['id'] ?? ''));
+        $id = $this->client->pathSegment((string) ($params['id'] ?? ''));
         $audienceId = Client::opt($params, 'audienceId');
         if (!empty($audienceId)) {
             return $this->client->request(
                 'GET',
-                '/audiences/' . Client::e((string) $audienceId) . '/contacts/' . $id
+                '/audiences/' . $this->client->pathSegment((string) $audienceId) . '/contacts/' . $id
             );
         }
         $qs = isset($params['domain']) ? '?domain=' . rawurlencode((string) $params['domain']) : '';
@@ -86,7 +86,7 @@ class Contacts extends Resource
             }
         }
         $base = $audienceId !== null
-            ? '/audiences/' . Client::e((string) $audienceId) . '/contacts'
+            ? '/audiences/' . $this->client->pathSegment((string) $audienceId) . '/contacts'
             : '/contacts';
         return $this->client->request('GET', $base . $this->client->query($query));
     }
@@ -117,7 +117,7 @@ class Contacts extends Resource
         if (!empty($audienceId)) {
             return $this->client->request(
                 'POST',
-                '/audiences/' . Client::e((string) $audienceId) . '/contacts/batch' . $qs,
+                '/audiences/' . $this->client->pathSegment((string) $audienceId) . '/contacts/batch' . $qs,
                 $body
             );
         }
@@ -191,7 +191,7 @@ class Contacts extends Resource
 
         return $this->client->request(
             'POST',
-            '/audiences/' . Client::e((string) Client::opt($params, 'audienceId')) . '/contacts/import' . $this->client->query($query),
+            '/audiences/' . $this->client->pathSegment((string) Client::opt($params, 'audienceId')) . '/contacts/import' . $this->client->query($query),
             self::emptyAsObject($body, 'mapping')
         );
     }
@@ -219,7 +219,7 @@ class Contacts extends Resource
         }
         return $this->client->request(
             'POST',
-            '/audiences/' . Client::e((string) Client::opt($params, 'audienceId')) . '/contacts/import/upload',
+            '/audiences/' . $this->client->pathSegment((string) Client::opt($params, 'audienceId')) . '/contacts/import/upload',
             $body
         );
     }
@@ -254,7 +254,7 @@ class Contacts extends Resource
         }
         return $this->client->request(
             'POST',
-            '/audiences/' . Client::e((string) Client::opt($params, 'audienceId')) . '/contacts/import/preview',
+            '/audiences/' . $this->client->pathSegment((string) Client::opt($params, 'audienceId')) . '/contacts/import/preview',
             self::emptyAsObject($body, 'mapping')
         );
     }
@@ -279,11 +279,11 @@ class Contacts extends Resource
             unset($params['domain']);
             return $this->client->request(
                 'PATCH',
-                '/audiences/' . Client::e((string) $audienceId) . '/contacts/' . Client::e($id),
+                '/audiences/' . $this->client->pathSegment((string) $audienceId) . '/contacts/' . $this->client->pathSegment($id),
                 $params
             );
         }
-        return $this->client->request('PATCH', '/contacts/' . Client::e($id), $params);
+        return $this->client->request('PATCH', '/contacts/' . $this->client->pathSegment($id), $params);
     }
 
     /**
@@ -294,12 +294,12 @@ class Contacts extends Resource
      */
     public function remove(array $params): array
     {
-        $id = Client::e((string) ($params['id'] ?? ''));
+        $id = $this->client->pathSegment((string) ($params['id'] ?? ''));
         $audienceId = Client::opt($params, 'audienceId');
         if (!empty($audienceId)) {
             return $this->client->request(
                 'DELETE',
-                '/audiences/' . Client::e((string) $audienceId) . '/contacts/' . $id
+                '/audiences/' . $this->client->pathSegment((string) $audienceId) . '/contacts/' . $id
             );
         }
         $qs = isset($params['domain']) ? '?domain=' . rawurlencode((string) $params['domain']) : '';
@@ -319,7 +319,7 @@ class Contacts extends Resource
     {
         return $this->client->request(
             'POST',
-            '/contacts/' . Client::e($id) . '/segments/' . Client::e($segmentId) . $this->listQuery($params, ['domain'])
+            '/contacts/' . $this->client->pathSegment($id) . '/segments/' . $this->client->pathSegment($segmentId) . $this->listQuery($params, ['domain'])
         );
     }
 
@@ -331,7 +331,7 @@ class Contacts extends Resource
     {
         return $this->client->request(
             'DELETE',
-            '/contacts/' . Client::e($id) . '/segments/' . Client::e($segmentId) . $this->listQuery($params, ['domain'])
+            '/contacts/' . $this->client->pathSegment($id) . '/segments/' . $this->client->pathSegment($segmentId) . $this->listQuery($params, ['domain'])
         );
     }
 
@@ -348,7 +348,7 @@ class Contacts extends Resource
     {
         return $this->client->request(
             'GET',
-            '/contacts/' . Client::e($id) . '/segments' . $this->paginationQuery($params, ['domain'])
+            '/contacts/' . $this->client->pathSegment($id) . '/segments' . $this->paginationQuery($params, ['domain'])
         );
     }
 
@@ -365,7 +365,7 @@ class Contacts extends Resource
     {
         return $this->client->request(
             'GET',
-            '/contacts/' . Client::e($id) . '/topics' . $this->paginationQuery($params, ['domain'])
+            '/contacts/' . $this->client->pathSegment($id) . '/topics' . $this->paginationQuery($params, ['domain'])
         );
     }
 
@@ -377,6 +377,6 @@ class Contacts extends Resource
      */
     public function updateTopics(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/contacts/' . Client::e($id) . '/topics', $payload);
+        return $this->client->request('PATCH', '/contacts/' . $this->client->pathSegment($id) . '/topics', $payload);
     }
 }

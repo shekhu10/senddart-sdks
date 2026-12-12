@@ -29,7 +29,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -48,34 +47,7 @@ const (
 	// DefaultMaxRetries is how many times a retryable (429/503) response is
 	// retried, i.e. up to DefaultMaxRetries+1 total attempts.
 	DefaultMaxRetries = 2
-
-	// maxBackoff caps how long the client will wait between retries. A
-	// Retry-After longer than this is not waited out: the error is returned.
-	maxBackoff = 30 * time.Second
 )
-
-// timeoutFloors are the routes that legitimately run longer than
-// DefaultTimeout, with the least time a request to each is given. Such a
-// request uses max(Client.Timeout, floor): a shorter timeout would abandon a
-// request the server is still working on, leaving the caller unable to tell
-// whether it took effect. A Client.Timeout of 0 (no timeout) stays unbounded.
-var timeoutFloors = []struct {
-	path  *regexp.Regexp
-	floor time.Duration
-}{
-	// POST /emails/batch
-	{regexp.MustCompile(`/emails/batch$`), 120 * time.Second},
-	// POST /contacts/batch, POST /audiences/:id/contacts/batch
-	{regexp.MustCompile(`/contacts/batch$`), 120 * time.Second},
-	// POST /audiences/:id/contacts/import and .../import/preview
-	{regexp.MustCompile(`/audiences/[^/]+/contacts/import(?:/preview)?$`), 300 * time.Second},
-	// POST /audiences/:id/contacts/import-sheet
-	{regexp.MustCompile(`/audiences/[^/]+/contacts/import-sheet$`), 120 * time.Second},
-	// POST /automations/:id/ai
-	{regexp.MustCompile(`/automations/[^/]+/ai$`), 120 * time.Second},
-	// POST /segments/:id/move
-	{regexp.MustCompile(`/segments/[^/]+/move$`), 300 * time.Second},
-}
 
 // timeoutFloor returns the minimum timeout of a long-running route, or 0 for
 // every other request. Only POSTs have one; path is the URL path without its
@@ -510,6 +482,8 @@ type Client struct {
 	// authentication, so setting this to "" falls back to the default rather
 	// than producing a client that 403s on every call.
 	UserAgent string
+	// Locale sets the preferred language for API messages.
+	Locale string
 
 	// Timeout bounds every HTTP request (JSON and raw/binary paths alike),
 	// applied per attempt via a request context. Default DefaultTimeout (30s).
@@ -607,7 +581,7 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any, 
 	if strings.Contains(path, invalidSegment) {
 		return nil, nil, &SendDartError{
 			Name:    "validation_error",
-			Message: `an id in the request path is empty, "." or ".." — nothing was sent`,
+			Message: sdkMessage(c.Locale, "validation.pathId", `an id in the request path is empty, "." or ".." — nothing was sent`),
 		}
 	}
 	var bodyBytes []byte
@@ -633,6 +607,9 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any, 
 		userAgent = defaultUserAgent
 	}
 	req.Header.Set("User-Agent", userAgent)
+	if c.Locale != "" {
+		req.Header.Set("Accept-Language", c.Locale)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -671,10 +648,15 @@ func (c *Client) httpClient(floor time.Duration) *http.Client {
 }
 
 func parseAPIError(status int, body []byte) *SendDartError {
+	return parseLocalizedAPIError(status, body, "")
+}
+
+func parseLocalizedAPIError(status int, body []byte, locale string) *SendDartError {
+	fallback := sdkMessage(locale, "http.failure", "request failed with status {status}")
 	apiErr := &SendDartError{
 		StatusCode: status,
 		Name:       "application_error",
-		Message:    fmt.Sprintf("request failed with status %d", status),
+		Message:    strings.ReplaceAll(fallback, "{status}", strconv.Itoa(status)),
 	}
 	// Decode field by field: an additive field in a shape this SDK version
 	// does not expect must never cost the caller the envelope itself.
@@ -692,7 +674,7 @@ func parseAPIError(status int, body []byte) *SendDartError {
 		if envelope.Name != "" {
 			apiErr.Name = envelope.Name
 		}
-		if envelope.Message != "" {
+		if strings.TrimSpace(envelope.Message) != "" {
 			apiErr.Message = envelope.Message
 		}
 	}
@@ -779,14 +761,7 @@ func isRetryable(status int) bool {
 	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
 }
 
-// idempotentSendPath matches the writes the server deduplicates by
-// Idempotency-Key: POST /emails, /emails/batch, received-email reply/forward,
-// /campaigns, campaign test, follow-up create, send and continue,
-// /events/send, inbox reply/forward and draft send. POST /events (an event
-// definition) is not one of them.
-var idempotentSendPath = regexp.MustCompile(`/emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?$|/campaigns(?:/[^/]+/(?:test|followups|send|continue))?$|/events/send$|/inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward))$`)
-
-func retryAllowed(req *http.Request, status int, body []byte) bool {
+func retryAllowed(baseURL string, req *http.Request, status int, body []byte) bool {
 	apiErr := parseAPIError(status, body)
 	// Raw progress survives item-schema changes and numeric decoding failures.
 	var progress map[string]any
@@ -813,11 +788,18 @@ func retryAllowed(req *http.Request, status int, body []byte) bool {
 	if req.Method == http.MethodGet || req.Method == http.MethodHead {
 		return true
 	}
-	switch apiErr.Name {
-	case "service_unavailable", "sending_service_unavailable", "sending_configuration_unavailable", "contacts_busy", "contacts_timeout":
+	if preApplicationError(apiErr.Name) {
 		return true
 	}
-	return req.Method == http.MethodPost && strings.TrimSpace(req.Header.Get("Idempotency-Key")) != "" && idempotentSendPath.MatchString(req.URL.EscapedPath())
+	if req.Method != http.MethodPost || strings.TrimSpace(req.Header.Get("Idempotency-Key")) == "" {
+		return false
+	}
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	path, ok := strings.CutPrefix(req.URL.EscapedPath(), strings.TrimRight(base.EscapedPath(), "/"))
+	return ok && idempotentSendPath.MatchString(path)
 }
 
 // capDelay clamps a wait duration to [0, maxBackoff].
@@ -886,7 +868,7 @@ func (c *Client) doRequest(req *http.Request, reqBody []byte) (int, http.Header,
 			// Network errors and timeouts are not retried.
 			return 0, nil, nil, err
 		}
-		if !isRetryable(status) || attempt >= maxRetries || !retryAllowed(req, status, body) {
+		if !isRetryable(status) || attempt >= maxRetries || !retryAllowed(c.BaseURL, req, status, body) {
 			recordResponse(req.Context(), status, header)
 			return status, header, body, nil
 		}
@@ -908,8 +890,8 @@ func (c *Client) doRequest(req *http.Request, reqBody []byte) (int, http.Header,
 }
 
 // apiError parses a non-2xx response and attaches its headers.
-func apiError(status int, header http.Header, body []byte) *SendDartError {
-	e := parseAPIError(status, body)
+func (c *Client) apiError(status int, header http.Header, body []byte) *SendDartError {
+	e := parseLocalizedAPIError(status, body, c.Locale)
 	e.Header = header
 	return e
 }
@@ -949,7 +931,7 @@ func (c *Client) do(req *http.Request, reqBody []byte, v any) error {
 		return err
 	}
 	if status < 200 || status >= 300 {
-		return apiError(status, header, body)
+		return c.apiError(status, header, body)
 	}
 	if v == nil || len(body) == 0 {
 		return nil
@@ -983,7 +965,7 @@ func requestRaw(ctx context.Context, c *Client, method, path string) ([]byte, er
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, apiError(status, header, body)
+		return nil, c.apiError(status, header, body)
 	}
 	return body, nil
 }

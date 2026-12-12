@@ -151,10 +151,7 @@ impl CampaignFollowup {
         }
     }
 
-    pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
-        self.subject = Some(subject.into());
-        self
-    }
+    super::message_fields::text_setter!(with_subject, subject);
 }
 
 /// A follow-up as returned on retrieve.
@@ -351,25 +348,13 @@ impl CreateCampaignOptions {
         }
     }
 
-    pub fn with_html(mut self, html: impl Into<String>) -> Self {
-        self.html = Some(html.into());
-        self
-    }
+    super::message_fields::text_setter!(with_html, html);
 
-    pub fn with_text(mut self, text: impl Into<String>) -> Self {
-        self.text = Some(text.into());
-        self
-    }
+    super::message_fields::text_setter!(with_text, text);
 
-    pub fn with_reply_to(mut self, reply_to: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.reply_to = Some(reply_to.into_iter().map(Into::into).collect());
-        self
-    }
+    super::message_fields::addresses_setter!(with_reply_to, reply_to);
 
-    pub fn with_preview_text(mut self, preview_text: impl Into<String>) -> Self {
-        self.preview_text = Some(preview_text.into());
-        self
-    }
+    super::message_fields::text_setter!(with_preview_text, preview_text);
 
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
@@ -508,30 +493,15 @@ impl UpdateCampaignOptions {
         self
     }
 
-    pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
-        self.subject = Some(subject.into());
-        self
-    }
+    super::message_fields::text_setter!(with_subject, subject);
 
-    pub fn with_html(mut self, html: impl Into<String>) -> Self {
-        self.html = Some(html.into());
-        self
-    }
+    super::message_fields::text_setter!(with_html, html);
 
-    pub fn with_text(mut self, text: impl Into<String>) -> Self {
-        self.text = Some(text.into());
-        self
-    }
+    super::message_fields::text_setter!(with_text, text);
 
-    pub fn with_reply_to(mut self, reply_to: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.reply_to = Some(reply_to.into_iter().map(Into::into).collect());
-        self
-    }
+    super::message_fields::addresses_setter!(with_reply_to, reply_to);
 
-    pub fn with_preview_text(mut self, preview_text: impl Into<String>) -> Self {
-        self.preview_text = Some(preview_text.into());
-        self
-    }
+    super::message_fields::text_setter!(with_preview_text, preview_text);
 
     pub fn with_domain(mut self, domain: impl Into<String>) -> Self {
         self.domain = Some(domain.into());

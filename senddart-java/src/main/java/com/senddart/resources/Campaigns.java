@@ -46,7 +46,7 @@ public final class Campaigns extends Resource {
      * {@code GET /campaigns/:id}
      */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/campaigns/" + enc(id));
+        return api.request("GET", "/campaigns/" + api.pathSegment(id));
     }
 
     /**
@@ -67,7 +67,7 @@ public final class Campaigns extends Resource {
      * {@code PATCH /campaigns/:id}
      */
     public SendDartResponse update(String id, UpdateCampaignRequest request) {
-        return api.request("PATCH", "/campaigns/" + enc(id), request);
+        return api.request("PATCH", "/campaigns/" + api.pathSegment(id), request);
     }
 
     /**
@@ -76,14 +76,14 @@ public final class Campaigns extends Resource {
      * {@code POST /campaigns/:id/send}
      */
     public SendDartResponse send(String id) {
-        return api.request("POST", "/campaigns/" + enc(id) + "/send", Collections.emptyMap());
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/send", Collections.emptyMap());
     }
 
     /** Schedule the send. {@code POST /campaigns/:id/send} with {@code { scheduled_at }}. */
     public SendDartResponse send(String id, String scheduledAt) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("scheduled_at", scheduledAt);
-        return api.request("POST", "/campaigns/" + enc(id) + "/send", body);
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/send", body);
     }
 
     /**
@@ -106,7 +106,7 @@ public final class Campaigns extends Resource {
         Map<String, Object> body = new LinkedHashMap<>();
         if (scheduledAt != null) body.put("scheduled_at", scheduledAt);
         if (scheduleTimezone != null) body.put("schedule_timezone", scheduleTimezone);
-        return api.request("POST", "/campaigns/" + enc(id) + "/send", body, idempotencyKey);
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/send", body, idempotencyKey);
     }
 
     /**
@@ -148,7 +148,7 @@ public final class Campaigns extends Resource {
         if (scheduledAt != null) body.put("scheduled_at", scheduledAt);
         if (scheduleTimezone != null) body.put("schedule_timezone", scheduleTimezone);
         body.put("recipient_limit", recipientLimit);
-        return api.request("POST", "/campaigns/" + enc(id) + "/send", body, idempotencyKey);
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/send", body, idempotencyKey);
     }
 
     /**
@@ -174,12 +174,12 @@ public final class Campaigns extends Resource {
      * {@code POST /campaigns/:id/cancel}
      */
     public SendDartResponse cancel(String id) {
-        return api.request("POST", "/campaigns/" + enc(id) + "/cancel");
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/cancel");
     }
 
     /** Per-campaign analytics (counts, engagement rates, top links). {@code GET /campaigns/:id/stats} */
     public SendDartResponse stats(String id) {
-        return api.request("GET", "/campaigns/" + enc(id) + "/stats");
+        return api.request("GET", "/campaigns/" + api.pathSegment(id) + "/stats");
     }
 
     /**
@@ -188,7 +188,7 @@ public final class Campaigns extends Resource {
      * {@code GET /campaigns/:id/engagement}
      */
     public SendDartResponse engagement(String id) {
-        return api.request("GET", "/campaigns/" + enc(id) + "/engagement");
+        return api.request("GET", "/campaigns/" + api.pathSegment(id) + "/engagement");
     }
 
     /**
@@ -198,7 +198,7 @@ public final class Campaigns extends Resource {
      * {@code GET /campaigns/:id/ab}
      */
     public SendDartResponse ab(String id) {
-        return api.request("GET", "/campaigns/" + enc(id) + "/ab");
+        return api.request("GET", "/campaigns/" + api.pathSegment(id) + "/ab");
     }
 
     /** The first page of a campaign's recipients (20). {@code GET /campaigns/:id/recipients} */
@@ -216,7 +216,7 @@ public final class Campaigns extends Resource {
     public SendDartResponse recipients(String id, ListCampaignRecipientsParams params) {
         Query q = new Query();
         if (params != null) params.applyTo(q);
-        return api.request("GET", "/campaigns/" + enc(id) + "/recipients" + q);
+        return api.request("GET", "/campaigns/" + api.pathSegment(id) + "/recipients" + q);
     }
 
     /**
@@ -225,17 +225,17 @@ public final class Campaigns extends Resource {
      * 'campaign_link', url, clicks }] }}. {@code GET /campaigns/:id/clicked-links}
      */
     public SendDartResponse clickedLinks(String id) {
-        return api.request("GET", "/campaigns/" + enc(id) + "/clicked-links");
+        return api.request("GET", "/campaigns/" + api.pathSegment(id) + "/clicked-links");
     }
 
     /** {@link #clickedLinks(String)} with a {@code limit} of 1–100. */
     public SendDartResponse clickedLinks(String id, int limit) {
-        return api.request("GET", "/campaigns/" + enc(id) + "/clicked-links" + new Query().add("limit", limit));
+        return api.request("GET", "/campaigns/" + api.pathSegment(id) + "/clicked-links" + new Query().add("limit", limit));
     }
 
     /** {@code DELETE /campaigns/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/campaigns/" + enc(id));
+        return api.request("DELETE", "/campaigns/" + api.pathSegment(id));
     }
 
     /**
@@ -244,7 +244,7 @@ public final class Campaigns extends Resource {
      * the NEW campaign's id. {@code POST /campaigns/:id/duplicate}
      */
     public SendDartResponse duplicate(String id) {
-        return api.request("POST", "/campaigns/" + enc(id) + "/duplicate");
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/duplicate");
     }
 
     /**
@@ -265,7 +265,7 @@ public final class Campaigns extends Resource {
     public SendDartResponse test(String id, List<String> to, String idempotencyKey) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("to", to == null ? null : new ArrayList<>(to));
-        return api.request("POST", "/campaigns/" + enc(id) + "/test", body, idempotencyKey);
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/test", body, idempotencyKey);
     }
 
     /** {@link #test(String, List)} for one address, or several comma-separated. */
@@ -277,7 +277,7 @@ public final class Campaigns extends Resource {
     public SendDartResponse test(String id, String to, String idempotencyKey) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("to", to);
-        return api.request("POST", "/campaigns/" + enc(id) + "/test", body, idempotencyKey);
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/test", body, idempotencyKey);
     }
 
     /**
@@ -286,7 +286,7 @@ public final class Campaigns extends Resource {
      * {@code 422 validation_error}. {@code POST /campaigns/:id/template}
      */
     public SendDartResponse saveAsTemplate(String id) {
-        return api.request("POST", "/campaigns/" + enc(id) + "/template");
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/template");
     }
 
     /**
@@ -309,7 +309,7 @@ public final class Campaigns extends Resource {
      * of resuming twice. {@code null} sends no key.
      */
     public SendDartResponse continueSending(String id, String idempotencyKey) {
-        return api.request("POST", "/campaigns/" + enc(id) + "/continue", null, idempotencyKey);
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/continue", null, idempotencyKey);
     }
 
     /**
@@ -320,7 +320,7 @@ public final class Campaigns extends Resource {
      * {@code GET /campaigns/:id/bounced-contacts}
      */
     public SendDartResponse bouncedContacts(String id) {
-        return api.request("GET", "/campaigns/" + enc(id) + "/bounced-contacts");
+        return api.request("GET", "/campaigns/" + api.pathSegment(id) + "/bounced-contacts");
     }
 
     /**
@@ -332,7 +332,7 @@ public final class Campaigns extends Resource {
     public SendDartResponse removeBouncedContacts(String id, String version) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("version", version);
-        return api.request("POST", "/campaigns/" + enc(id) + "/bounced-contacts", body);
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/bounced-contacts", body);
     }
 
     /**
@@ -345,7 +345,7 @@ public final class Campaigns extends Resource {
      * {@code GET /campaigns/:id/batches}
      */
     public SendDartResponse batches(String id) {
-        return api.request("GET", "/campaigns/" + enc(id) + "/batches");
+        return api.request("GET", "/campaigns/" + api.pathSegment(id) + "/batches");
     }
 
     /**
@@ -370,7 +370,7 @@ public final class Campaigns extends Resource {
      * people. {@code null} sends no key.
      */
     public SendDartResponse createFollowup(String id, CampaignFollowupRequest request, String idempotencyKey) {
-        return api.request("POST", "/campaigns/" + enc(id) + "/followups", request, idempotencyKey);
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/followups", request, idempotencyKey);
     }
 
     /**
@@ -384,7 +384,7 @@ public final class Campaigns extends Resource {
      * {@code updated_at}. {@code GET /campaigns/:id/followups/:followupId}
      */
     public SendDartResponse getFollowup(String id, String followupId) {
-        return api.request("GET", "/campaigns/" + enc(id) + "/followups/" + enc(followupId));
+        return api.request("GET", "/campaigns/" + api.pathSegment(id) + "/followups/" + api.pathSegment(followupId));
     }
 
     /**
@@ -396,7 +396,7 @@ public final class Campaigns extends Resource {
      * {@code PATCH /campaigns/:id/followups/:followupId}
      */
     public SendDartResponse updateFollowup(String id, String followupId, CampaignFollowupRequest request) {
-        return api.request("PATCH", "/campaigns/" + enc(id) + "/followups/" + enc(followupId), request);
+        return api.request("PATCH", "/campaigns/" + api.pathSegment(id) + "/followups/" + api.pathSegment(followupId), request);
     }
 
     /**
@@ -407,7 +407,7 @@ public final class Campaigns extends Resource {
      * {@code DELETE /campaigns/:id/followups/:followupId}
      */
     public SendDartResponse removeFollowup(String id, String followupId) {
-        return api.request("DELETE", "/campaigns/" + enc(id) + "/followups/" + enc(followupId));
+        return api.request("DELETE", "/campaigns/" + api.pathSegment(id) + "/followups/" + api.pathSegment(followupId));
     }
 
     /**
@@ -423,6 +423,6 @@ public final class Campaigns extends Resource {
      * {@code POST /campaigns/:id/followups/:followupId/retry}
      */
     public SendDartResponse retryFollowup(String id, String followupId) {
-        return api.request("POST", "/campaigns/" + enc(id) + "/followups/" + enc(followupId) + "/retry");
+        return api.request("POST", "/campaigns/" + api.pathSegment(id) + "/followups/" + api.pathSegment(followupId) + "/retry");
     }
 }

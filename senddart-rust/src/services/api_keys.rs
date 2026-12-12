@@ -66,6 +66,28 @@ pub struct CreateApiKeyOptions {
     pub domain_ids: Option<Vec<String>>,
 }
 
+macro_rules! key_permission_builders {
+    () => {
+        pub fn with_permission(mut self, permission: ApiKeyPermission) -> Self {
+            self.permission = Some(permission);
+            self
+        }
+
+        pub fn with_domain_id(mut self, domain_id: impl Into<String>) -> Self {
+            self.domain_id = Some(domain_id.into());
+            self
+        }
+
+        pub fn with_domain_ids(
+            mut self,
+            domain_ids: impl IntoIterator<Item = impl Into<String>>,
+        ) -> Self {
+            self.domain_ids = Some(strings(domain_ids));
+            self
+        }
+    };
+}
+
 impl CreateApiKeyOptions {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -76,23 +98,7 @@ impl CreateApiKeyOptions {
         }
     }
 
-    pub fn with_permission(mut self, permission: ApiKeyPermission) -> Self {
-        self.permission = Some(permission);
-        self
-    }
-
-    pub fn with_domain_id(mut self, domain_id: impl Into<String>) -> Self {
-        self.domain_id = Some(domain_id.into());
-        self
-    }
-
-    pub fn with_domain_ids(
-        mut self,
-        domain_ids: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.domain_ids = Some(strings(domain_ids));
-        self
-    }
+    key_permission_builders!();
 }
 
 /// The new key from `api_keys.create`. `token` is the FULL secret, shown
@@ -132,23 +138,7 @@ impl UpdateApiKeyOptions {
         self
     }
 
-    pub fn with_permission(mut self, permission: ApiKeyPermission) -> Self {
-        self.permission = Some(permission);
-        self
-    }
-
-    pub fn with_domain_id(mut self, domain_id: impl Into<String>) -> Self {
-        self.domain_id = Some(domain_id.into());
-        self
-    }
-
-    pub fn with_domain_ids(
-        mut self,
-        domain_ids: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.domain_ids = Some(strings(domain_ids));
-        self
-    }
+    key_permission_builders!();
 }
 
 /// `senddart.api_keys`.

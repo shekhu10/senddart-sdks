@@ -27,9 +27,13 @@ public final class Urls {
      *         any request is sent
      */
     public static String segment(String value) {
+        return segment(value, null);
+    }
+
+    static String segment(String value, String locale) {
         if ("".equals(value) || ".".equals(value) || "..".equals(value)) {
             throw new SendDartException(0, "validation_error",
-                    "An id in the request path is empty, \".\" or \"..\" — nothing was sent.");
+                    LocaleMessages.message(locale, "validation.pathId", "An id in the request path is empty, \".\" or \"..\" — nothing was sent."));
         }
         return encode(value);
     }

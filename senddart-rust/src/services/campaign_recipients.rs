@@ -61,15 +61,7 @@ impl ListCampaignRecipientsParams {
         self
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
+    crate::types::cursor_builders!(forward);
 
     pub(crate) fn to_query(&self) -> Vec<(&'static str, String)> {
         let mut q = Vec::new();

@@ -1,8 +1,5 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -11,15 +8,11 @@ import java.util.Map;
  * flat payload schema). The name cannot start with the reserved
  * {@code senddart:} prefix.
  */
-public final class CreateEventRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class CreateEventRequest extends RequestBody {
 
-    private CreateEventRequest(Map<String, Object> body) { this.body = body; }
+    private CreateEventRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -39,6 +32,6 @@ public final class CreateEventRequest implements JsonPayload {
             return this;
         }
 
-        public CreateEventRequest build() { return new CreateEventRequest(new LinkedHashMap<>(m)); }
+        public CreateEventRequest build() { return new CreateEventRequest(m); }
     }
 }

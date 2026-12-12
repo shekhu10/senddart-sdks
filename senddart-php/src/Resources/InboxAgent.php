@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * The inbox's AI agent settings — `$senddart->inboxes->agent`.
@@ -20,7 +19,7 @@ class InboxAgent extends Resource
      */
     public function get(string $inboxId): array
     {
-        return $this->client->request('GET', '/inboxes/' . Client::e($inboxId) . '/agent');
+        return $this->client->request('GET', '/inboxes/' . $this->client->pathSegment($inboxId) . '/agent');
     }
 
     /**
@@ -32,6 +31,6 @@ class InboxAgent extends Resource
      */
     public function update(string $inboxId, array $payload): array
     {
-        return $this->client->request('PATCH', '/inboxes/' . Client::e($inboxId) . '/agent', $payload);
+        return $this->client->request('PATCH', '/inboxes/' . $this->client->pathSegment($inboxId) . '/agent', $payload);
     }
 }

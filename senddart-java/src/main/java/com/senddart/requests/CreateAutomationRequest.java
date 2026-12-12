@@ -1,9 +1,6 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,22 +11,19 @@ import java.util.Map;
  * automation belongs to. Only {@code events().send(...)} calls carrying the
  * same {@code domain} trigger it.
  */
-public final class CreateAutomationRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class CreateAutomationRequest extends RequestBody {
 
-    private CreateAutomationRequest(Map<String, Object> body) { this.body = body; }
+    private CreateAutomationRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
 
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
-
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
+        private final AutomationFields automationFields = new AutomationFields(m);
 
-        public Builder name(String name) { m.put("name", name); return this; }
+        public Builder name(String name) { automationFields.name(name); return this; }
         /** REQUIRED. The sending domain this automation belongs to. */
-        public Builder domain(String domain) { m.put("domain", domain); return this; }
+        public Builder domain(String domain) { automationFields.domain(domain); return this; }
         /**
          * The event that starts a run: {@code contact.created}, the built-in
          * scheduled trigger {@code senddart:schedule} (requires
@@ -39,7 +33,7 @@ public final class CreateAutomationRequest implements JsonPayload {
          * {@code events().send(...)}. Usually supplied as a steps[0] trigger
          * step instead.
          */
-        public Builder trigger(String trigger) { m.put("trigger", trigger); return this; }
+        public Builder trigger(String trigger) { automationFields.trigger(trigger); return this; }
         /**
          * Schedule for the {@code senddart:schedule} trigger — required with
          * that trigger; not accepted on any other.
@@ -47,15 +41,9 @@ public final class CreateAutomationRequest implements JsonPayload {
          * @param at ISO 8601 instant the automation fires (future, at most 366 days ahead)
          * @param timezone IANA timezone the schedule was picked in, e.g. {@code "America/New_York"}
          */
-        public Builder triggerConfig(String at, String timezone) {
-            Map<String, Object> config = new LinkedHashMap<>();
-            config.put("at", at);
-            config.put("timezone", timezone);
-            m.put("trigger_config", config);
-            return this;
-        }
+        public Builder triggerConfig(String at, String timezone) { automationFields.triggerConfig(at, timezone); return this; }
         /** Initial status: {@code "enabled"} or {@code "disabled"} (default disabled). */
-        public Builder status(String status) { m.put("status", status); return this; }
+        public Builder status(String status) { automationFields.status(status); return this; }
 
         /** Append an inline step; give steps a {@code key} to reference them from connections. */
         @SuppressWarnings("unchecked")
@@ -69,17 +57,10 @@ public final class CreateAutomationRequest implements JsonPayload {
             return this;
         }
 
-        @SuppressWarnings("unchecked")
-        public Builder connection(AutomationConnection connection) {
-            ((List<Object>) m.computeIfAbsent("connections", k -> new ArrayList<>())).add(connection);
-            return this;
-        }
+        public Builder connection(AutomationConnection connection) { automationFields.connection(connection); return this; }
 
-        public Builder connections(List<AutomationConnection> connections) {
-            m.put("connections", new ArrayList<>(connections));
-            return this;
-        }
+        public Builder connections(List<AutomationConnection> connections) { automationFields.connections(connections); return this; }
 
-        public CreateAutomationRequest build() { return new CreateAutomationRequest(new LinkedHashMap<>(m)); }
+        public CreateAutomationRequest build() { return new CreateAutomationRequest(m); }
     }
 }

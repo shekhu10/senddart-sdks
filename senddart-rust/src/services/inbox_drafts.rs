@@ -52,49 +52,34 @@ pub struct InboxDraft {
     pub updated_at: Option<String>,
 }
 
-/// Options for `inboxes.drafts.create`. Every mode but `compose` answers
-/// `email_id`, a message of one of the inbox's threads; a message has at most
-/// one open answer, and asking again returns that draft.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct CreateInboxDraftOptions {
-    /// `compose` (default) | `reply` | `reply_all` | `forward`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub email_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bcc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub html: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// At most 20 files, each with base64 `content` (a `path` is refused).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<Vec<Attachment>>,
+super::message_fields::inbox_message! {
+    /// Options for `inboxes.drafts.create`. Every mode but `compose` answers
+    /// `email_id`, a message of one of the inbox's threads; a message has at most
+    /// one open answer, and asking again returns that draft.
+    #[derive(Debug, Clone, Default, Serialize)]
+    CreateInboxDraftOptions {
+        /// `compose` (default) | `reply` | `reply_all` | `forward`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mode: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub email_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub to: Option<Vec<String>>,
+    } {
+        /// At most 20 files, each with base64 `content` (a `path` is refused).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub attachments: Option<Vec<Attachment>>,
+    }
 }
 
-/// Options for `inboxes.drafts.update`; only what is set is changed.
-/// Recipients are checked when the draft is sent.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct UpdateInboxDraftOptions {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bcc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub html: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
+super::message_fields::inbox_message! {
+    /// Options for `inboxes.drafts.update`; only what is set is changed.
+    /// Recipients are checked when the draft is sent.
+    #[derive(Debug, Clone, Default, Serialize)]
+    UpdateInboxDraftOptions {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub to: Option<Vec<String>>,
+    } {}
 }
 
 macro_rules! draft_setters {
@@ -109,30 +94,15 @@ macro_rules! draft_setters {
                 self
             }
 
-            pub fn with_cc(mut self, cc: impl IntoIterator<Item = impl Into<String>>) -> Self {
-                self.cc = Some(strings(cc));
-                self
-            }
+            super::message_fields::addresses_setter!(with_cc, cc);
 
-            pub fn with_bcc(mut self, bcc: impl IntoIterator<Item = impl Into<String>>) -> Self {
-                self.bcc = Some(strings(bcc));
-                self
-            }
+            super::message_fields::addresses_setter!(with_bcc, bcc);
 
-            pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
-                self.subject = Some(subject.into());
-                self
-            }
+            super::message_fields::text_setter!(with_subject, subject);
 
-            pub fn with_html(mut self, html: impl Into<String>) -> Self {
-                self.html = Some(html.into());
-                self
-            }
+            super::message_fields::text_setter!(with_html, html);
 
-            pub fn with_text(mut self, text: impl Into<String>) -> Self {
-                self.text = Some(text.into());
-                self
-            }
+            super::message_fields::text_setter!(with_text, text);
         }
     };
 }
@@ -171,20 +141,7 @@ impl ListInboxDraftsParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 }
 
 /// `senddart.inboxes.drafts`.

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * An inbox's labels — `$senddart->inboxes->labels`. A label is
@@ -20,13 +19,13 @@ class InboxLabels extends Resource
      */
     public function create(string $inboxId, array $payload): array
     {
-        return $this->client->request('POST', '/inboxes/' . Client::e($inboxId) . '/labels', $payload);
+        return $this->client->request('POST', '/inboxes/' . $this->client->pathSegment($inboxId) . '/labels', $payload);
     }
 
     /** Every label of the inbox with how many threads carry it. GET /inboxes/:id/labels */
     public function list(string $inboxId, array $params = []): array
     {
-        return $this->client->request('GET', '/inboxes/' . Client::e($inboxId) . '/labels' . $this->paginationQuery($params));
+        return $this->client->request('GET', '/inboxes/' . $this->client->pathSegment($inboxId) . '/labels' . $this->paginationQuery($params));
     }
 
     /** Rename or recolour a label ('name', 'color'). PATCH /inboxes/:id/labels/:labelId */
@@ -34,7 +33,7 @@ class InboxLabels extends Resource
     {
         return $this->client->request(
             'PATCH',
-            '/inboxes/' . Client::e($inboxId) . '/labels/' . Client::e($labelId),
+            '/inboxes/' . $this->client->pathSegment($inboxId) . '/labels/' . $this->client->pathSegment($labelId),
             $payload
         );
     }
@@ -42,6 +41,6 @@ class InboxLabels extends Resource
     /** Delete a label (it comes off every thread; the threads stay). DELETE /inboxes/:id/labels/:labelId */
     public function remove(string $inboxId, string $labelId): array
     {
-        return $this->client->request('DELETE', '/inboxes/' . Client::e($inboxId) . '/labels/' . Client::e($labelId));
+        return $this->client->request('DELETE', '/inboxes/' . $this->client->pathSegment($inboxId) . '/labels/' . $this->client->pathSegment($labelId));
     }
 }

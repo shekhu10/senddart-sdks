@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * The addresses SendDart will not send to — `$senddart->suppressions`.
@@ -46,7 +45,7 @@ class Suppressions extends Resource
     /** One suppression by id or address (the account-wide row first). GET /suppressions/:id_or_email */
     public function get(string $idOrEmail): array
     {
-        return $this->client->request('GET', '/suppressions/' . Client::e($idOrEmail));
+        return $this->client->request('GET', '/suppressions/' . $this->client->pathSegment($idOrEmail));
     }
 
     /**
@@ -57,7 +56,7 @@ class Suppressions extends Resource
      */
     public function remove(string $idOrEmail): array
     {
-        return $this->client->request('DELETE', '/suppressions/' . Client::e($idOrEmail));
+        return $this->client->request('DELETE', '/suppressions/' . $this->client->pathSegment($idOrEmail));
     }
 
     /**

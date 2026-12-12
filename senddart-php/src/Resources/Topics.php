@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Topics — granular subscription channels (e.g. "Product updates").
@@ -29,7 +28,7 @@ class Topics extends Resource
     /** Retrieve a topic. GET /topics/:id */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/topics/' . Client::e($id));
+        return $this->client->request('GET', '/topics/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -45,12 +44,12 @@ class Topics extends Resource
     /** Update a topic. PATCH /topics/:id */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/topics/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/topics/' . $this->client->pathSegment($id), $payload);
     }
 
     /** Delete a topic. DELETE /topics/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/topics/' . Client::e($id));
+        return $this->client->request('DELETE', '/topics/' . $this->client->pathSegment($id));
     }
 }

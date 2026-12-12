@@ -147,7 +147,7 @@ public partial class SendDartClient
         ArgumentNullException.ThrowIfNull(options);
         if ((options.Csv is null) == (options.StorageKey is null))
         {
-            throw new ArgumentException("Set exactly one of Csv or StorageKey.", nameof(options));
+            throw new ArgumentException(LocaleMessages.Message(_locale, "contacts.importSource", "Set exactly one of Csv or StorageKey."), nameof(options));
         }
         var query = Query(
             ("on_conflict", options.OnConflict),

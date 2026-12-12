@@ -29,7 +29,7 @@ public final class Domains extends Resource {
      * {@code shared} instead of {@code none}. {@code GET /domains/:id/tracking-health}
      */
     public SendDartResponse trackingHealth(String id) {
-        return api.request("GET", "/domains/" + enc(id) + "/tracking-health");
+        return api.request("GET", "/domains/" + api.pathSegment(id) + "/tracking-health");
     }
 
     /**
@@ -39,7 +39,7 @@ public final class Domains extends Resource {
      * {@code GET /domains/:id}
      */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/domains/" + enc(id));
+        return api.request("GET", "/domains/" + api.pathSegment(id));
     }
 
     /**
@@ -70,18 +70,18 @@ public final class Domains extends Resource {
      * {@code text/csv}, not JSON). {@code GET /domains/:id/records.csv}
      */
     public String recordsCsv(String id) {
-        byte[] bytes = api.requestRaw("GET", "/domains/" + enc(id) + "/records.csv");
+        byte[] bytes = api.requestRaw("GET", "/domains/" + api.pathSegment(id) + "/records.csv");
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
     /** Returns the slim ack {@code { object: 'domain', id }}. {@code PATCH /domains/:id} */
     public SendDartResponse update(String id, UpdateDomainRequest request) {
-        return api.request("PATCH", "/domains/" + enc(id), request);
+        return api.request("PATCH", "/domains/" + api.pathSegment(id), request);
     }
 
     /** Trigger DNS verification. {@code POST /domains/:id/verify} */
     public SendDartResponse verify(String id) {
-        return api.request("POST", "/domains/" + enc(id) + "/verify");
+        return api.request("POST", "/domains/" + api.pathSegment(id) + "/verify");
     }
 
     /** Claim a domain already verified elsewhere. {@code POST /domains/claim} */
@@ -91,12 +91,12 @@ public final class Domains extends Resource {
 
     /** Retrieve a domain's claim record. {@code GET /domains/:id/claim} */
     public SendDartResponse getClaim(String id) {
-        return api.request("GET", "/domains/" + enc(id) + "/claim");
+        return api.request("GET", "/domains/" + api.pathSegment(id) + "/claim");
     }
 
     /** Verify a domain claim. {@code POST /domains/:id/claim/verify} */
     public SendDartResponse verifyClaim(String id) {
-        return api.request("POST", "/domains/" + enc(id) + "/claim/verify");
+        return api.request("POST", "/domains/" + api.pathSegment(id) + "/claim/verify");
     }
 
     /**
@@ -110,7 +110,7 @@ public final class Domains extends Resource {
      */
     @Deprecated
     public SendDartResponse detectDns(String id) {
-        return api.request("GET", "/domains/" + enc(id) + "/dns/detect");
+        return api.request("GET", "/domains/" + api.pathSegment(id) + "/dns/detect");
     }
 
     /**
@@ -125,7 +125,7 @@ public final class Domains extends Resource {
     public SendDartResponse applyCloudflareDns(String id, String token) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("token", token);
-        return api.request("POST", "/domains/" + enc(id) + "/dns/cloudflare", body);
+        return api.request("POST", "/domains/" + api.pathSegment(id) + "/dns/cloudflare", body);
     }
 
     /**
@@ -141,7 +141,7 @@ public final class Domains extends Resource {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("key", key);
         body.put("secret", secret);
-        return api.request("POST", "/domains/" + enc(id) + "/dns/godaddy", body);
+        return api.request("POST", "/domains/" + api.pathSegment(id) + "/dns/godaddy", body);
     }
 
     /**
@@ -174,11 +174,11 @@ public final class Domains extends Resource {
         body.put("apiUser", apiUser);
         body.put("apiKey", apiKey);
         if (userName != null) body.put("userName", userName);
-        return api.request("POST", "/domains/" + enc(id) + "/dns/namecheap", body);
+        return api.request("POST", "/domains/" + api.pathSegment(id) + "/dns/namecheap", body);
     }
 
     /** {@code DELETE /domains/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/domains/" + enc(id));
+        return api.request("DELETE", "/domains/" + api.pathSegment(id));
     }
 }

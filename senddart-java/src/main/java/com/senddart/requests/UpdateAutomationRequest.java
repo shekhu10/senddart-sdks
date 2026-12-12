@@ -1,9 +1,5 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,27 +16,23 @@ import java.util.Map;
  * {@code SendDartException#getWaiting()} / {@code getOldest()}); repeat the
  * request with {@link Builder#onWaiting(String)}.
  */
-public final class UpdateAutomationRequest implements JsonPayload {
+public final class UpdateAutomationRequest extends RequestBody {
     /** {@code on_waiting}: run each waiting contact's next step now. */
     public static final String ON_WAITING_RESUME = "resume";
     /** {@code on_waiting}: skip the waiting contacts; the automation runs for new contacts only. */
     public static final String ON_WAITING_SKIP_WAITING = "skip_waiting";
 
-    private final Map<String, Object> body;
-
-    private UpdateAutomationRequest(Map<String, Object> body) { this.body = body; }
+    private UpdateAutomationRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
 
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
-
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
+        private final AutomationFields automationFields = new AutomationFields(m);
 
-        public Builder name(String name) { m.put("name", name); return this; }
+        public Builder name(String name) { automationFields.name(name); return this; }
         /** {@code "enabled"} or {@code "disabled"}. */
-        public Builder status(String status) { m.put("status", status); return this; }
+        public Builder status(String status) { automationFields.status(status); return this; }
         /**
          * What to do with contacts left waiting while the automation was off,
          * when this update enables it: {@link UpdateAutomationRequest#ON_WAITING_RESUME}
@@ -57,7 +49,7 @@ public final class UpdateAutomationRequest implements JsonPayload {
          */
         public Builder allowPartial(boolean allowPartial) { m.put("allow_partial", allowPartial); return this; }
         /** Re-point at another of your domains (disabled automations only). */
-        public Builder domain(String domain) { m.put("domain", domain); return this; }
+        public Builder domain(String domain) { automationFields.domain(domain); return this; }
 
         /**
          * Change the event that starts a run (disabled automations only). Same
@@ -68,7 +60,7 @@ public final class UpdateAutomationRequest implements JsonPayload {
          * {@code events().send(...)}. Any other {@code senddart:} name is
          * rejected.
          */
-        public Builder trigger(String trigger) { m.put("trigger", trigger); return this; }
+        public Builder trigger(String trigger) { automationFields.trigger(trigger); return this; }
 
         /**
          * Rename the trigger node that {@link #connection(AutomationConnection)
@@ -85,25 +77,12 @@ public final class UpdateAutomationRequest implements JsonPayload {
          * @param at ISO 8601 instant the automation fires (future, at most 366 days ahead)
          * @param timezone IANA timezone the schedule was picked in, e.g. {@code "America/New_York"}
          */
-        public Builder triggerConfig(String at, String timezone) {
-            Map<String, Object> config = new LinkedHashMap<>();
-            config.put("at", at);
-            config.put("timezone", timezone);
-            m.put("trigger_config", config);
-            return this;
-        }
+        public Builder triggerConfig(String at, String timezone) { automationFields.triggerConfig(at, timezone); return this; }
 
-        @SuppressWarnings("unchecked")
-        public Builder connection(AutomationConnection connection) {
-            ((List<Object>) m.computeIfAbsent("connections", k -> new ArrayList<>())).add(connection);
-            return this;
-        }
+        public Builder connection(AutomationConnection connection) { automationFields.connection(connection); return this; }
 
-        public Builder connections(List<AutomationConnection> connections) {
-            m.put("connections", new ArrayList<>(connections));
-            return this;
-        }
+        public Builder connections(List<AutomationConnection> connections) { automationFields.connections(connections); return this; }
 
-        public UpdateAutomationRequest build() { return new UpdateAutomationRequest(new LinkedHashMap<>(m)); }
+        public UpdateAutomationRequest build() { return new UpdateAutomationRequest(m); }
     }
 }

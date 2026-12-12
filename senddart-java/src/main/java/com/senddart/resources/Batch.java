@@ -21,13 +21,13 @@ public final class Batch extends Resource {
      */
     @Deprecated
     public SendDartResponse send(List<SendEmailRequest> requests) {
-        return api.request("POST", "/emails/batch", requests);
+        return Batch.post(api, requests, null);
     }
 
     /** @deprecated use {@link #sendEmails(List, String)} — see {@link #send(List)}. */
     @Deprecated
     public SendDartResponse send(List<SendEmailRequest> requests, String idempotencyKey) {
-        return api.request("POST", "/emails/batch", requests, idempotencyKey);
+        return Batch.post(api, requests, idempotencyKey);
     }
 
     /**
@@ -59,7 +59,7 @@ public final class Batch extends Resource {
      * {@code null} for every inline batch, so unboxing it there throws.
      */
     public SendDartResponse sendEmails(List<BatchEmailRequest> requests) {
-        return api.request("POST", "/emails/batch", requests);
+        return Batch.post(api, requests, null);
     }
 
     /**
@@ -82,6 +82,10 @@ public final class Batch extends Resource {
      * than enqueuing a second copy.
      */
     public SendDartResponse sendEmails(List<BatchEmailRequest> requests, String idempotencyKey) {
+        return Batch.post(api, requests, idempotencyKey);
+    }
+
+    static SendDartResponse post(ApiClient api, List<?> requests, String idempotencyKey) {
         return api.request("POST", "/emails/batch", requests, idempotencyKey);
     }
 }

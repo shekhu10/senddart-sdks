@@ -1,8 +1,5 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -16,20 +13,15 @@ import java.util.Map;
  * <p>This is not {@link CampaignFollowup}, which is the draft-time follow-up
  * set inside {@code CreateCampaignRequest} / {@code UpdateCampaignRequest}.
  */
-public final class CampaignFollowupRequest implements JsonPayload {
+public final class CampaignFollowupRequest extends RequestBody {
     public static final String CONDITION_DELIVERED = "delivered";
     public static final String CONDITION_OPENED = "opened";
     public static final String CONDITION_CLICKED = "clicked";
     public static final String CONDITION_REPLIED = "replied";
 
-    private final Map<String, Object> body;
-
-    private CampaignFollowupRequest(Map<String, Object> body) { this.body = body; }
+    private CampaignFollowupRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -56,6 +48,6 @@ public final class CampaignFollowupRequest implements JsonPayload {
          */
         public Builder resendPreviouslySent(boolean resend) { m.put("resend_previously_sent", resend); return this; }
 
-        public CampaignFollowupRequest build() { return new CampaignFollowupRequest(new LinkedHashMap<>(m)); }
+        public CampaignFollowupRequest build() { return new CampaignFollowupRequest(m); }
     }
 }

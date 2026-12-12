@@ -1,8 +1,5 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -12,15 +9,11 @@ import java.util.Map;
  * listed is not an error — the API answers 200 with the row that is there
  * (201 when it was added).
  */
-public final class CreateSuppressionRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class CreateSuppressionRequest extends RequestBody {
 
-    private CreateSuppressionRequest(Map<String, Object> body) { this.body = body; }
+    private CreateSuppressionRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -28,6 +21,6 @@ public final class CreateSuppressionRequest implements JsonPayload {
         /** REQUIRED. The address to suppress; anything else is a {@code 422 validation_error}. */
         public Builder email(String email) { m.put("email", email); return this; }
 
-        public CreateSuppressionRequest build() { return new CreateSuppressionRequest(new LinkedHashMap<>(m)); }
+        public CreateSuppressionRequest build() { return new CreateSuppressionRequest(m); }
     }
 }

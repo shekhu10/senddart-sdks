@@ -33,9 +33,9 @@ import com.senddart.requests.UpdateInboxThreadRequest;
 public final class InboxThreads extends Resource {
     InboxThreads(ApiClient api) { super(api); }
 
-    private static String base(String inboxId) { return "/inboxes/" + enc(inboxId) + "/threads"; }
+    private String base(String inboxId) { return "/inboxes/" + api.pathSegment(inboxId) + "/threads"; }
 
-    private static String thread(String inboxId, String threadId) { return base(inboxId) + "/" + enc(threadId); }
+    private String thread(String inboxId, String threadId) { return base(inboxId) + "/" + api.pathSegment(threadId); }
 
     /** The first page of the Inbox folder, most recently active first. {@code GET /inboxes/:id/threads} */
     public SendDartResponse list(String inboxId) { return list(inboxId, null); }
@@ -88,7 +88,7 @@ public final class InboxThreads extends Resource {
 
     /** Take one label off. Answers the thread. {@code DELETE /inboxes/:id/threads/:threadId/labels/:labelId} */
     public SendDartResponse removeLabel(String inboxId, String threadId, String labelId) {
-        return api.request("DELETE", thread(inboxId, threadId) + "/labels/" + enc(labelId));
+        return api.request("DELETE", thread(inboxId, threadId) + "/labels/" + api.pathSegment(labelId));
     }
 
     /** The first page (up to 100) of the conversation's messages, oldest first. {@code GET /inboxes/:id/threads/:threadId/emails} */
@@ -108,7 +108,7 @@ public final class InboxThreads extends Resource {
 
     /** One message of the conversation. {@code GET /inboxes/:id/threads/:threadId/emails/:emailId} */
     public SendDartResponse getEmail(String inboxId, String threadId, String emailId) {
-        return api.request("GET", thread(inboxId, threadId) + "/emails/" + enc(emailId));
+        return api.request("GET", thread(inboxId, threadId) + "/emails/" + api.pathSegment(emailId));
     }
 
     /** Reply to a message, threaded. {@code POST /inboxes/:id/threads/:threadId/emails/:emailId/reply} */
@@ -118,7 +118,7 @@ public final class InboxThreads extends Resource {
 
     /** {@link #reply} with an {@code Idempotency-Key}: a retry with the same key and body sends nothing. */
     public SendDartResponse reply(String inboxId, String threadId, String emailId, ReplyInboxThreadEmailRequest request, String idempotencyKey) {
-        return api.request("POST", thread(inboxId, threadId) + "/emails/" + enc(emailId) + "/reply", request, idempotencyKey);
+        return api.request("POST", thread(inboxId, threadId) + "/emails/" + api.pathSegment(emailId) + "/reply", request, idempotencyKey);
     }
 
     /** Forward a message (quoted, with its stored files). {@code POST /inboxes/:id/threads/:threadId/emails/:emailId/forward} */
@@ -128,6 +128,6 @@ public final class InboxThreads extends Resource {
 
     /** {@link #forward} with an {@code Idempotency-Key}. */
     public SendDartResponse forward(String inboxId, String threadId, String emailId, ForwardInboxThreadEmailRequest request, String idempotencyKey) {
-        return api.request("POST", thread(inboxId, threadId) + "/emails/" + enc(emailId) + "/forward", request, idempotencyKey);
+        return api.request("POST", thread(inboxId, threadId) + "/emails/" + api.pathSegment(emailId) + "/forward", request, idempotencyKey);
     }
 }

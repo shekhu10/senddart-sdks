@@ -33,7 +33,7 @@ public final class Templates extends Resource {
      * {@code GET /templates/:id}
      */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/templates/" + enc(id));
+        return api.request("GET", "/templates/" + api.pathSegment(id));
     }
 
     /**
@@ -62,25 +62,25 @@ public final class Templates extends Resource {
 
     /** Returns the slim ack. {@code PATCH /templates/:id} */
     public SendDartResponse update(String id, UpdateTemplateRequest request) {
-        return api.request("PATCH", "/templates/" + enc(id), request);
+        return api.request("PATCH", "/templates/" + api.pathSegment(id), request);
     }
 
     /** Duplicate a template. {@code POST /templates/:id/duplicate} */
     public SendDartResponse duplicate(String id) {
-        return api.request("POST", "/templates/" + enc(id) + "/duplicate", Collections.emptyMap());
+        return api.request("POST", "/templates/" + api.pathSegment(id) + "/duplicate", Collections.emptyMap());
     }
 
     public SendDartResponse duplicate(String id, DuplicateTemplateRequest request) {
-        return api.request("POST", "/templates/" + enc(id) + "/duplicate", request);
+        return api.request("POST", "/templates/" + api.pathSegment(id) + "/duplicate", request);
     }
 
     /** Publish a template (make its latest draft live). {@code POST /templates/:id/publish} */
     public SendDartResponse publish(String id) {
-        return api.request("POST", "/templates/" + enc(id) + "/publish");
+        return api.request("POST", "/templates/" + api.pathSegment(id) + "/publish");
     }
 
     /** {@code DELETE /templates/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/templates/" + enc(id));
+        return api.request("DELETE", "/templates/" + api.pathSegment(id));
     }
 }

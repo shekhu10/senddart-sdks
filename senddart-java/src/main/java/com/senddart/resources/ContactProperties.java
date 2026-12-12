@@ -18,7 +18,7 @@ public final class ContactProperties extends Resource {
 
     /** {@code GET /contact-properties/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/contact-properties/" + enc(id));
+        return api.request("GET", "/contact-properties/" + api.pathSegment(id));
     }
 
     /**
@@ -38,12 +38,12 @@ public final class ContactProperties extends Resource {
      * immutable; pass {@code null} to clear). {@code PATCH /contact-properties/:id}
      */
     public SendDartResponse update(String id, Object fallbackValue) {
-        return api.request("PATCH", "/contact-properties/" + enc(id),
+        return api.request("PATCH", "/contact-properties/" + api.pathSegment(id),
                 Collections.singletonMap("fallback_value", fallbackValue));
     }
 
     /** {@code DELETE /contact-properties/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/contact-properties/" + enc(id));
+        return api.request("DELETE", "/contact-properties/" + api.pathSegment(id));
     }
 }

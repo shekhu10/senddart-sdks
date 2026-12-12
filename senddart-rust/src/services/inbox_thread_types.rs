@@ -172,15 +172,7 @@ macro_rules! thread_query {
                 Self::default()
             }
 
-            pub fn with_limit(mut self, limit: u32) -> Self {
-                self.limit = Some(limit);
-                self
-            }
-
-            pub fn with_after(mut self, after: impl Into<String>) -> Self {
-                self.after = Some(after.into());
-                self
-            }
+            crate::types::cursor_builders!(forward);
 
             pub fn with_folder(mut self, folder: impl Into<String>) -> Self {
                 self.folder = Some(folder.into());
@@ -278,15 +270,7 @@ impl ListInboxThreadEmailsParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
+    crate::types::cursor_builders!(forward);
 
     pub(crate) fn to_query(&self) -> Vec<(&'static str, String)> {
         let mut q = Vec::new();
@@ -371,75 +355,46 @@ impl SetInboxThreadLabelsOptions {
     }
 }
 
-/// Options for `inboxes.threads.reply`. Goes to the sender (everyone with
-/// `reply_all`) unless `to` is set; `html`, `text` or an attachment is
-/// required.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct ReplyInboxThreadEmailOptions {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bcc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub html: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_all: Option<bool>,
-    /// At most 20, as on `emails.send` (content or path).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<Vec<Attachment>>,
+super::message_fields::inbox_message! {
+    /// Options for `inboxes.threads.reply`. Goes to the sender (everyone with
+    /// `reply_all`) unless `to` is set; `html`, `text` or an attachment is
+    /// required.
+    #[derive(Debug, Clone, Default, Serialize)]
+    ReplyInboxThreadEmailOptions {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub to: Option<Vec<String>>,
+    } {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub reply_all: Option<bool>,
+        /// At most 20, as on `emails.send` (content or path).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub attachments: Option<Vec<Attachment>>,
+    }
 }
 
-/// Options for `inboxes.threads.forward`; `to` is required.
-#[derive(Debug, Clone, Serialize)]
-pub struct ForwardInboxThreadEmailOptions {
-    pub to: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bcc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub html: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<Vec<Attachment>>,
+super::message_fields::inbox_message! {
+    /// Options for `inboxes.threads.forward`; `to` is required.
+    #[derive(Debug, Clone, Serialize)]
+    ForwardInboxThreadEmailOptions {
+        pub to: Vec<String>,
+    } {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub attachments: Option<Vec<Attachment>>,
+    }
 }
 
 macro_rules! answer_setters {
     ($name:ident) => {
         impl $name {
-            pub fn with_cc(mut self, cc: impl IntoIterator<Item = impl Into<String>>) -> Self {
-                self.cc = Some(strings(cc));
-                self
-            }
+            super::message_fields::addresses_setter!(with_cc, cc);
 
-            pub fn with_bcc(mut self, bcc: impl IntoIterator<Item = impl Into<String>>) -> Self {
-                self.bcc = Some(strings(bcc));
-                self
-            }
+            super::message_fields::addresses_setter!(with_bcc, bcc);
 
-            pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
-                self.subject = Some(subject.into());
-                self
-            }
+            super::message_fields::text_setter!(with_subject, subject);
 
-            pub fn with_html(mut self, html: impl Into<String>) -> Self {
-                self.html = Some(html.into());
-                self
-            }
+            super::message_fields::text_setter!(with_html, html);
 
-            pub fn with_text(mut self, text: impl Into<String>) -> Self {
-                self.text = Some(text.into());
-                self
-            }
+            super::message_fields::text_setter!(with_text, text);
 
             pub fn with_attachments(mut self, attachments: Vec<Attachment>) -> Self {
                 self.attachments = Some(attachments);

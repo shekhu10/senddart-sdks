@@ -3,6 +3,7 @@
 from typing import Any, Dict, List, TypedDict, Union
 
 from . import http_client
+from .batch import Batch
 from .http_client import paginate, path_escape as _e, pick_query
 
 
@@ -276,7 +277,7 @@ class Emails:
         ones and ``errors`` the others as ``{"index", "name", "message"}``
         (also on the error of a partial or wholly refused batch, as
         :attr:`SendDartError.errors`)."""
-        return http_client.request("POST", "/emails/batch", params, options)
+        return Batch.send(params, options)
 
     @classmethod
     def list(cls, params=None):

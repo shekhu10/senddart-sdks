@@ -28,6 +28,20 @@ public class InboxTests
         Assert.Equal(url, stub.LastRequest.RequestUri!.AbsoluteUri);
     }
 
+    // Public models also support default System.Text.Json serialization outside the SDK.
+    [Theory]
+    [InlineData(typeof(EmailMessage), "from,to,subject,cc,bcc,reply_to,html,text,preview_text,headers,attachments,scheduled_at,topic_id,template_id,template,variables")]
+    [InlineData(typeof(BatchEmailMessage), "from,to,subject,cc,bcc,reply_to,html,text,preview_text,headers,topic_id,template_id,template,variables")]
+    [InlineData(typeof(InboxThreadReplyOptions), "html,text,to,cc,bcc,subject,reply_all,attachments")]
+    [InlineData(typeof(InboxThreadForwardOptions), "to,cc,bcc,subject,html,text,attachments")]
+    [InlineData(typeof(InboxDraftCreateOptions), "mode,email_id,to,cc,bcc,subject,html,text,attachments")]
+    [InlineData(typeof(InboxDraftUpdateOptions), "to,cc,bcc,subject,html,text")]
+    public void MessageFieldsPreserveTheExistingWireShape(Type type, string expected)
+    {
+        var json = JsonSerializer.SerializeToElement(Activator.CreateInstance(type), type);
+        Assert.Equal(expected, string.Join(",", json.EnumerateObject().Select(field => field.Name)));
+    }
+
     [Fact]
     public async Task Inboxes_CrudAndDecode()
     {

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * API keys — `$senddart->apiKeys`.
@@ -57,7 +56,7 @@ class ApiKeys extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/api-keys/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/api-keys/' . $this->client->pathSegment($id), $payload);
     }
 
     /**
@@ -67,6 +66,6 @@ class ApiKeys extends Resource
      */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/api-keys/' . Client::e($id));
+        return $this->client->request('DELETE', '/api-keys/' . $this->client->pathSegment($id));
     }
 }

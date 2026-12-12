@@ -46,6 +46,46 @@ pub struct CreateContactOptions {
     pub properties: Option<HashMap<String, Value>>,
 }
 
+macro_rules! contact_property_builders {
+    () => {
+        pub fn with_first_name(mut self, first_name: impl Into<String>) -> Self {
+            self.first_name = Some(first_name.into());
+            self
+        }
+
+        pub fn with_last_name(mut self, last_name: impl Into<String>) -> Self {
+            self.last_name = Some(last_name.into());
+            self
+        }
+
+        pub fn with_unsubscribed(mut self, unsubscribed: bool) -> Self {
+            self.unsubscribed = Some(unsubscribed);
+            self
+        }
+
+        pub fn with_property(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+            self.properties
+                .get_or_insert_with(HashMap::new)
+                .insert(key.into(), value.into());
+            self
+        }
+    };
+}
+
+macro_rules! contact_domain_builders {
+    () => {
+        pub fn with_domain(mut self, domain: impl Into<String>) -> Self {
+            self.domain = Some(domain.into());
+            self
+        }
+
+        pub fn with_audience_id(mut self, audience_id: impl Into<String>) -> Self {
+            self.audience_id = Some(audience_id.into());
+            self
+        }
+    };
+}
+
 impl CreateContactOptions {
     pub fn new(email: impl Into<String>) -> Self {
         Self {
@@ -54,37 +94,9 @@ impl CreateContactOptions {
         }
     }
 
-    pub fn with_domain(mut self, domain: impl Into<String>) -> Self {
-        self.domain = Some(domain.into());
-        self
-    }
+    contact_domain_builders!();
 
-    pub fn with_audience_id(mut self, audience_id: impl Into<String>) -> Self {
-        self.audience_id = Some(audience_id.into());
-        self
-    }
-
-    pub fn with_first_name(mut self, first_name: impl Into<String>) -> Self {
-        self.first_name = Some(first_name.into());
-        self
-    }
-
-    pub fn with_last_name(mut self, last_name: impl Into<String>) -> Self {
-        self.last_name = Some(last_name.into());
-        self
-    }
-
-    pub fn with_unsubscribed(mut self, unsubscribed: bool) -> Self {
-        self.unsubscribed = Some(unsubscribed);
-        self
-    }
-
-    pub fn with_property(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.properties
-            .get_or_insert_with(HashMap::new)
-            .insert(key.into(), value.into());
-        self
-    }
+    contact_property_builders!();
 }
 
 /// Options for `contacts.update`. `id` may be a contact id (exact) or an
@@ -120,37 +132,9 @@ impl UpdateContactOptions {
         }
     }
 
-    pub fn with_domain(mut self, domain: impl Into<String>) -> Self {
-        self.domain = Some(domain.into());
-        self
-    }
+    contact_domain_builders!();
 
-    pub fn with_audience_id(mut self, audience_id: impl Into<String>) -> Self {
-        self.audience_id = Some(audience_id.into());
-        self
-    }
-
-    pub fn with_first_name(mut self, first_name: impl Into<String>) -> Self {
-        self.first_name = Some(first_name.into());
-        self
-    }
-
-    pub fn with_last_name(mut self, last_name: impl Into<String>) -> Self {
-        self.last_name = Some(last_name.into());
-        self
-    }
-
-    pub fn with_unsubscribed(mut self, unsubscribed: bool) -> Self {
-        self.unsubscribed = Some(unsubscribed);
-        self
-    }
-
-    pub fn with_property(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.properties
-            .get_or_insert_with(HashMap::new)
-            .insert(key.into(), value.into());
-        self
-    }
+    contact_property_builders!();
 }
 
 /// Identifies a contact for `get`/`remove`: by contact id (exact) or by
@@ -205,27 +189,7 @@ impl ContactInput {
         }
     }
 
-    pub fn with_first_name(mut self, first_name: impl Into<String>) -> Self {
-        self.first_name = Some(first_name.into());
-        self
-    }
-
-    pub fn with_last_name(mut self, last_name: impl Into<String>) -> Self {
-        self.last_name = Some(last_name.into());
-        self
-    }
-
-    pub fn with_unsubscribed(mut self, unsubscribed: bool) -> Self {
-        self.unsubscribed = Some(unsubscribed);
-        self
-    }
-
-    pub fn with_property(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.properties
-            .get_or_insert_with(HashMap::new)
-            .insert(key.into(), value.into());
-        self
-    }
+    contact_property_builders!();
 }
 
 /// What to do when an imported email already exists.
@@ -458,20 +422,7 @@ impl ListContactsParams {
         }
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 
     pub fn with_segment_id(mut self, segment_id: impl Into<String>) -> Self {
         self.segment_id = Some(segment_id.into());

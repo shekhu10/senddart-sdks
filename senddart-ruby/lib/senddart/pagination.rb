@@ -37,7 +37,7 @@ module SendDart
       raise ArgumentError, "SendDart.paginate needs a list method or a block" unless fetch.respond_to?(:call)
       raise ArgumentError, "SendDart.paginate params must be a Hash" unless params.is_a?(Hash)
       unless Client.opt(params, :before).nil?
-        raise ArgumentError, "SendDart.paginate walks forward with `after`; drop `before`"
+        raise ArgumentError, Locales.message(locale, "pagination.forward", "SendDart.paginate walks forward with `after`; drop `before`")
       end
 
       Enumerator.new do |yielder|
@@ -52,8 +52,9 @@ module SendDart
           cursor = page_cursor(data.last)
           if cursor.nil?
             raise SendDart::Error.new(
-              "SendDart.paginate: the page reports has_more but its last row has no `id` or `email_id` " \
-              "to continue from — stopping here would silently drop the remaining rows.",
+              Locales.message(locale, "pagination.cursor",
+                             "SendDart.paginate: the page reports has_more but its last row has no `id` or `email_id` " \
+              "to continue from — stopping here would silently drop the remaining rows."),
               status_code: 0,
               error_name: "pagination_error"
             )

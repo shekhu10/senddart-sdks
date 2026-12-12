@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Segments. DOMAIN-FIRST: 'domain' is REQUIRED on create and list — segment
@@ -33,7 +32,7 @@ class Segments extends Resource
     /** Retrieve a segment. GET /segments/:id */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/segments/' . Client::e($id));
+        return $this->client->request('GET', '/segments/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -63,7 +62,7 @@ class Segments extends Resource
     {
         return $this->client->request(
             'GET',
-            '/segments/' . Client::e($id) . '/contacts' . $this->paginationQuery($params)
+            '/segments/' . $this->client->pathSegment($id) . '/contacts' . $this->paginationQuery($params)
         );
     }
 
@@ -73,7 +72,7 @@ class Segments extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/segments/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/segments/' . $this->client->pathSegment($id), $payload);
     }
 
     /**
@@ -97,12 +96,12 @@ class Segments extends Resource
      */
     public function move(string $id, array $payload): array
     {
-        return $this->client->request('POST', '/segments/' . Client::e($id) . '/move', $payload);
+        return $this->client->request('POST', '/segments/' . $this->client->pathSegment($id) . '/move', $payload);
     }
 
     /** Delete a segment. DELETE /segments/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/segments/' . Client::e($id));
+        return $this->client->request('DELETE', '/segments/' . $this->client->pathSegment($id));
     }
 }

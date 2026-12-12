@@ -138,20 +138,7 @@ impl ListTopicsParams {
         }
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 }
 
 /// `senddart.topics`.
@@ -182,16 +169,12 @@ impl TopicsSvc {
 
     /// List a domain's topics (`domain` required). `GET /topics?domain=`
     pub async fn list(&self, params: ListTopicsParams) -> Result<ListResponse<Topic>> {
-        let mut query: Vec<(&str, String)> = vec![("domain", params.domain.clone())];
-        if let Some(limit) = params.limit {
-            query.push(("limit", limit.to_string()));
-        }
-        if let Some(after) = &params.after {
-            query.push(("after", after.clone()));
-        }
-        if let Some(before) = &params.before {
-            query.push(("before", before.clone()));
-        }
+        let mut query = vec![("domain", params.domain)];
+        query.extend(crate::types::cursor_query(
+            params.limit,
+            params.after.as_deref(),
+            params.before.as_deref(),
+        ));
         self.config
             .send(self.config.request(Method::GET, "/topics").query(&query))
             .await

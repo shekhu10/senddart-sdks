@@ -68,7 +68,7 @@ public final class Events extends Resource {
      * {@code GET /events/:id}
      */
     public SendDartResponse get(String idOrName) {
-        return api.request("GET", "/events/" + enc(idOrName));
+        return api.request("GET", "/events/" + api.pathSegment(idOrName));
     }
 
     /**
@@ -77,11 +77,11 @@ public final class Events extends Resource {
      * {@code PATCH /events/:id}
      */
     public SendDartResponse update(String id, UpdateEventRequest request) {
-        return api.request("PATCH", "/events/" + enc(id), request);
+        return api.request("PATCH", "/events/" + api.pathSegment(id), request);
     }
 
     /** Delete a custom-event definition. {@code DELETE /events/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/events/" + enc(id));
+        return api.request("DELETE", "/events/" + api.pathSegment(id));
     }
 }

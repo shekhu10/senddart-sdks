@@ -84,15 +84,7 @@ impl ListWebhookEventsParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
+    crate::types::cursor_builders!(forward);
 
     pub fn with_status(mut self, status: impl Into<String>) -> Self {
         self.status = Some(status.into());

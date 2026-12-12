@@ -1,10 +1,7 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,15 +12,11 @@ import java.util.Map;
  * switching a key to {@code full_access} clears its domain restriction.
  * Needs a full-access key (a sending-only key gets {@code 401 restricted_api_key}).
  */
-public final class UpdateApiKeyRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class UpdateApiKeyRequest extends RequestBody {
 
-    private UpdateApiKeyRequest(Map<String, Object> body) { this.body = body; }
+    private UpdateApiKeyRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -39,6 +32,6 @@ public final class UpdateApiKeyRequest implements JsonPayload {
         /** Remove the domain restriction (sends {@code "domain_ids": null}). */
         public Builder clearDomainIds() { m.put("domain_ids", null); return this; }
 
-        public UpdateApiKeyRequest build() { return new UpdateApiKeyRequest(new LinkedHashMap<>(m)); }
+        public UpdateApiKeyRequest build() { return new UpdateApiKeyRequest(m); }
     }
 }

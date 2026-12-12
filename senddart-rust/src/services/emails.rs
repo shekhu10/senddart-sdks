@@ -96,20 +96,7 @@ impl ListEmailsParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 
     pub fn with_campaign_id(mut self, campaign_id: impl Into<String>) -> Self {
         self.campaign_id = Some(campaign_id.into());
@@ -195,16 +182,8 @@ impl ListEmailsParams {
     }
 
     fn to_query(&self) -> Vec<(&'static str, String)> {
-        let mut q = Vec::new();
-        if let Some(limit) = self.limit {
-            q.push(("limit", limit.to_string()));
-        }
-        if let Some(after) = &self.after {
-            q.push(("after", after.clone()));
-        }
-        if let Some(before) = &self.before {
-            q.push(("before", before.clone()));
-        }
+        let mut q =
+            crate::types::cursor_query(self.limit, self.after.as_deref(), self.before.as_deref());
         if let Some(campaign_id) = &self.campaign_id {
             q.push(("campaign_id", campaign_id.clone()));
         }
@@ -278,20 +257,7 @@ impl ListReceivedEmailsParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 
     pub fn with_received_for(mut self, received_for: impl Into<String>) -> Self {
         self.received_for = Some(received_for.into());
@@ -319,16 +285,8 @@ impl ListReceivedEmailsParams {
     }
 
     fn to_query(&self) -> Vec<(&'static str, String)> {
-        let mut q = Vec::new();
-        if let Some(limit) = self.limit {
-            q.push(("limit", limit.to_string()));
-        }
-        if let Some(after) = &self.after {
-            q.push(("after", after.clone()));
-        }
-        if let Some(before) = &self.before {
-            q.push(("before", before.clone()));
-        }
+        let mut q =
+            crate::types::cursor_query(self.limit, self.after.as_deref(), self.before.as_deref());
         if let Some(received_for) = &self.received_for {
             q.push(("received_for", received_for.clone()));
         }
@@ -593,13 +551,7 @@ impl EmailsSvc {
         note = "use `senddart.batch.send_emails` — batch items reject `attachments` and `scheduled_at`, which `BatchEmailOptions` enforces at compile time"
     )]
     pub async fn batch(&self, emails: Vec<SendEmailOptions>) -> Result<SendEmailBatchResponse> {
-        self.config
-            .send(
-                self.config
-                    .request(Method::POST, "/emails/batch")
-                    .json(&emails),
-            )
-            .await
+        send_batch(&self.config, &emails, None).await
     }
 
     /// List sent emails — trimmed [`SentEmailListItem`] rows. For the
@@ -708,13 +660,7 @@ impl BatchSvc {
         note = "use `send_emails` — batch items reject `attachments` and `scheduled_at`, which `BatchEmailOptions` enforces at compile time"
     )]
     pub async fn send(&self, emails: Vec<SendEmailOptions>) -> Result<SendEmailBatchResponse> {
-        self.config
-            .send(
-                self.config
-                    .request(Method::POST, "/emails/batch")
-                    .json(&emails),
-            )
-            .await
+        send_batch(&self.config, &emails, None).await
     }
 
     /// Like [`send`](Self::send), with an `Idempotency-Key` header.
@@ -727,14 +673,7 @@ impl BatchSvc {
         emails: Vec<SendEmailOptions>,
         idempotency_key: &str,
     ) -> Result<SendEmailBatchResponse> {
-        self.config
-            .send(
-                self.config
-                    .request(Method::POST, "/emails/batch")
-                    .header("Idempotency-Key", idempotency_key)
-                    .json(&emails),
-            )
-            .await
+        send_batch(&self.config, &emails, Some(idempotency_key)).await
     }
 
     /// Send up to 100 emails in one request. Batch items reject `attachments`
@@ -744,13 +683,7 @@ impl BatchSvc {
         &self,
         emails: Vec<BatchEmailOptions>,
     ) -> Result<SendEmailBatchResponse> {
-        self.config
-            .send(
-                self.config
-                    .request(Method::POST, "/emails/batch")
-                    .json(&emails),
-            )
-            .await
+        send_batch(&self.config, &emails, None).await
     }
 
     /// Like [`send_emails`](Self::send_emails), with an `Idempotency-Key`
@@ -766,13 +699,18 @@ impl BatchSvc {
         emails: Vec<BatchEmailOptions>,
         idempotency_key: &str,
     ) -> Result<SendEmailBatchResponse> {
-        self.config
-            .send(
-                self.config
-                    .request(Method::POST, "/emails/batch")
-                    .header("Idempotency-Key", idempotency_key)
-                    .json(&emails),
-            )
-            .await
+        send_batch(&self.config, &emails, Some(idempotency_key)).await
     }
+}
+
+async fn send_batch<T: serde::Serialize>(
+    config: &Config,
+    emails: &[T],
+    key: Option<&str>,
+) -> Result<SendEmailBatchResponse> {
+    let mut req = config.request(Method::POST, "/emails/batch").json(emails);
+    if let Some(key) = key {
+        req = req.header("Idempotency-Key", key);
+    }
+    config.send(req).await
 }

@@ -4,9 +4,9 @@ namespace SendDart;
 
 public partial class SendDartClient
 {
-    private static string InboxPath(string inboxId) => $"/inboxes/{E(inboxId)}";
+    private string InboxPath(string inboxId) => $"/inboxes/{E(inboxId)}";
 
-    private static string ThreadPath(string inboxId, string threadId) => $"{InboxPath(inboxId)}/threads/{E(threadId)}";
+    private string ThreadPath(string inboxId, string threadId) => $"{InboxPath(inboxId)}/threads/{E(threadId)}";
 
     private static string ThreadQuery(InboxThreadListOptions? o) => Query(
         ("folder", o?.Folder),

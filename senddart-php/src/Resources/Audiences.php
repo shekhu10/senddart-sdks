@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Audiences. Note the domain-first model: each sending domain also has its own
@@ -25,7 +24,7 @@ class Audiences extends Resource
     /** Retrieve an audience. GET /audiences/:id */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/audiences/' . Client::e($id));
+        return $this->client->request('GET', '/audiences/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -57,7 +56,7 @@ class Audiences extends Resource
     {
         return $this->client->request(
             'POST',
-            '/audiences/' . Client::e($audienceId) . '/contacts/import-sheet',
+            '/audiences/' . $this->client->pathSegment($audienceId) . '/contacts/import-sheet',
             $payload
         );
     }
@@ -69,12 +68,12 @@ class Audiences extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/audiences/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/audiences/' . $this->client->pathSegment($id), $payload);
     }
 
     /** Delete an audience. DELETE /audiences/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/audiences/' . Client::e($id));
+        return $this->client->request('DELETE', '/audiences/' . $this->client->pathSegment($id));
     }
 }

@@ -122,129 +122,157 @@ fn drop_empty_from_and_subject(mut value: Value) -> Value {
     value
 }
 
-/// Options for sending an email (`POST /emails`).
-///
-/// ```no_run
-/// use senddart::SendEmailOptions;
-///
-/// let email = SendEmailOptions::new(
-///     "Acme <hello@yourdomain.com>",
-///     ["user@example.com"],
-///     "Hello",
-/// )
-/// .with_html("<p>Hi 👋</p>");
-/// ```
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(remote = "Self")]
-pub struct SendEmailOptions {
-    /// Sender — `"Name <addr@domain>"` or a bare address — on one of your
-    /// verified domains. Leave it empty ONLY when a template is referenced:
-    /// the key is then omitted and the template's own from address fills it.
-    pub from: String,
-    pub to: Vec<String>,
-    /// Required for an ordinary send. When a template is referenced an empty
-    /// value is omitted so the template's rendered subject fills it; without a
-    /// template `""` is a legal empty subject and is delivered as one.
-    pub subject: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bcc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_to: Option<Vec<String>>,
-    /// HTML body. Write ordinary links — every destination becomes a tracked
-    /// redirect AT SEND TIME (when the sending domain has click tracking on):
-    /// `<a href>` targets, markdown-style `[text](url)` links, and bare URLs or
-    /// domains (`https://…`, `www.…`, `acme.com`) in the body text. Link text is
-    /// preserved; content inside `<a>` tags, attributes and `<pre>`/`<code>`
-    /// blocks is untouched, and opt-out links are never wrapped. The content you
-    /// send is stored and returned UNCHANGED — only the delivered copy carries
-    /// the tracking URL.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub html: Option<String>,
-    /// Plain-text body (the `text/plain` alternative). URLs in it are rewritten
-    /// to tracked redirects at send time under the same rule as `html`, so a
-    /// click counts whichever alternative the recipient's client renders.
-    /// Omit to derive it from `html`; pass `""` to send no text part.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// Inbox preview text (preheader) shown next to the subject in the
-    /// recipient's inbox list. Max 150 characters.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preview_text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub headers: Option<HashMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<Vec<Attachment>>,
-    /// ISO 8601 timestamp to schedule the send.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scheduled_at: Option<String>,
-    /// Drop recipients unsubscribed from this topic (topic gating).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub topic_id: Option<String>,
-    /// Send using a saved template. Its rendered html/text become the body
-    /// (passing `html`/`text` as well is a 422), and its own `from`, `reply_to`
-    /// and `subject` fill whichever of those you leave empty or unset.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template_id: Option<String>,
-    /// Nested template reference (`template` OR `html`/`text`, not both).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template: Option<TemplateRef>,
-    /// Values for the template's `{{ placeholder }}` variables.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub variables: Option<Map<String, Value>>,
+// Emit flat public structs so downstream struct literals and the Serde field order stay compatible.
+macro_rules! email_options {
+    ($(#[$doc:meta])* $name:ident { $($single_only:tt)* }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Default, Serialize)]
+        #[serde(remote = "Self")]
+        pub struct $name {
+            /// Sender — `"Name <addr@domain>"` or a bare address — on one of your
+            /// verified domains. Leave it empty ONLY when a template is referenced:
+            /// the key is then omitted and the template's own from address fills it.
+            pub from: String,
+            pub to: Vec<String>,
+            /// Required for an ordinary send. When a template is referenced an empty
+            /// value is omitted so the template's rendered subject fills it; without a
+            /// template `""` is a legal empty subject and is delivered as one.
+            pub subject: String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub cc: Option<Vec<String>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub bcc: Option<Vec<String>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub reply_to: Option<Vec<String>>,
+            /// HTML body. Write ordinary links — every destination becomes a tracked
+            /// redirect AT SEND TIME (when the sending domain has click tracking on):
+            /// `<a href>` targets, markdown-style `[text](url)` links, and bare URLs or
+            /// domains (`https://…`, `www.…`, `acme.com`) in the body text. Link text is
+            /// preserved; content inside `<a>` tags, attributes and `<pre>`/`<code>`
+            /// blocks is untouched, and opt-out links are never wrapped. The content you
+            /// send is stored and returned UNCHANGED — only the delivered copy carries
+            /// the tracking URL.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub html: Option<String>,
+            /// Plain-text body (the `text/plain` alternative). URLs in it are rewritten
+            /// to tracked redirects at send time under the same rule as `html`, so a
+            /// click counts whichever alternative the recipient's client renders.
+            /// Omit to derive it from `html`; pass `""` to send no text part.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub text: Option<String>,
+            /// Inbox preview text (preheader) shown next to the subject in the
+            /// recipient's inbox list. Max 150 characters.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub preview_text: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub headers: Option<HashMap<String, String>>,
+            $($single_only)*
+            /// Drop recipients unsubscribed from this topic (topic gating).
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub topic_id: Option<String>,
+            /// Send using a saved template. Its rendered html/text become the body
+            /// (passing `html`/`text` as well is a 422), and its own `from`, `reply_to`
+            /// and `subject` fill whichever of those you leave empty or unset.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub template_id: Option<String>,
+            /// Nested template reference (`template` OR `html`/`text`, not both).
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub template: Option<TemplateRef>,
+            /// Values for the template's `{{ placeholder }}` variables.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub variables: Option<Map<String, Value>>,
+        }
+    };
+}
+
+email_options! {
+    /// Options for sending an email (`POST /emails`).
+    ///
+    /// ```no_run
+    /// use senddart::SendEmailOptions;
+    ///
+    /// let email = SendEmailOptions::new(
+    ///     "Acme <hello@yourdomain.com>",
+    ///     ["user@example.com"],
+    ///     "Hello",
+    /// )
+    /// .with_html("<p>Hi 👋</p>");
+    /// ```
+    SendEmailOptions {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub attachments: Option<Vec<Attachment>>,
+        /// ISO 8601 timestamp to schedule the send.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub scheduled_at: Option<String>,
+    }
+}
+
+macro_rules! email_message_builders {
+    () => {
+        pub fn new(
+            from: impl Into<String>,
+            to: impl IntoIterator<Item = impl Into<String>>,
+            subject: impl Into<String>,
+        ) -> Self {
+            Self {
+                from: from.into(),
+                to: to.into_iter().map(Into::into).collect(),
+                subject: subject.into(),
+                ..Default::default()
+            }
+        }
+
+        super::message_fields::addresses_setter!(with_cc, cc);
+
+        super::message_fields::addresses_setter!(with_bcc, bcc);
+
+        pub fn with_reply_to(
+            mut self,
+            reply_to: impl IntoIterator<Item = impl Into<String>>,
+        ) -> Self {
+            self.reply_to = Some(reply_to.into_iter().map(Into::into).collect());
+            self
+        }
+
+        super::message_fields::text_setter!(with_html, html);
+
+        super::message_fields::text_setter!(with_text, text);
+
+        super::message_fields::text_setter!(with_preview_text, preview_text);
+
+        pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+            self.headers
+                .get_or_insert_with(HashMap::new)
+                .insert(name.into(), value.into());
+            self
+        }
+
+        pub fn with_topic_id(mut self, topic_id: impl Into<String>) -> Self {
+            self.topic_id = Some(topic_id.into());
+            self
+        }
+
+        pub fn with_template_id(mut self, template_id: impl Into<String>) -> Self {
+            self.template_id = Some(template_id.into());
+            self
+        }
+
+        pub fn with_template(mut self, template: TemplateRef) -> Self {
+            self.template = Some(template);
+            self
+        }
+
+        pub fn with_variable(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+            self.variables
+                .get_or_insert_with(Map::new)
+                .insert(key.into(), value.into());
+            self
+        }
+    };
 }
 
 impl SendEmailOptions {
-    pub fn new(
-        from: impl Into<String>,
-        to: impl IntoIterator<Item = impl Into<String>>,
-        subject: impl Into<String>,
-    ) -> Self {
-        Self {
-            from: from.into(),
-            to: to.into_iter().map(Into::into).collect(),
-            subject: subject.into(),
-            ..Default::default()
-        }
-    }
-
-    pub fn with_cc(mut self, cc: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.cc = Some(cc.into_iter().map(Into::into).collect());
-        self
-    }
-
-    pub fn with_bcc(mut self, bcc: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.bcc = Some(bcc.into_iter().map(Into::into).collect());
-        self
-    }
-
-    pub fn with_reply_to(mut self, reply_to: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.reply_to = Some(reply_to.into_iter().map(Into::into).collect());
-        self
-    }
-
-    pub fn with_html(mut self, html: impl Into<String>) -> Self {
-        self.html = Some(html.into());
-        self
-    }
-
-    pub fn with_text(mut self, text: impl Into<String>) -> Self {
-        self.text = Some(text.into());
-        self
-    }
-
-    pub fn with_preview_text(mut self, preview_text: impl Into<String>) -> Self {
-        self.preview_text = Some(preview_text.into());
-        self
-    }
-
-    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers
-            .get_or_insert_with(HashMap::new)
-            .insert(name.into(), value.into());
-        self
-    }
+    email_message_builders!();
 
     pub fn with_attachment(mut self, attachment: Attachment) -> Self {
         self.attachments
@@ -255,28 +283,6 @@ impl SendEmailOptions {
 
     pub fn with_scheduled_at(mut self, scheduled_at: impl Into<String>) -> Self {
         self.scheduled_at = Some(scheduled_at.into());
-        self
-    }
-
-    pub fn with_topic_id(mut self, topic_id: impl Into<String>) -> Self {
-        self.topic_id = Some(topic_id.into());
-        self
-    }
-
-    pub fn with_template_id(mut self, template_id: impl Into<String>) -> Self {
-        self.template_id = Some(template_id.into());
-        self
-    }
-
-    pub fn with_template(mut self, template: TemplateRef) -> Self {
-        self.template = Some(template);
-        self
-    }
-
-    pub fn with_variable(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.variables
-            .get_or_insert_with(Map::new)
-            .insert(key.into(), value.into());
         self
     }
 }
@@ -298,149 +304,35 @@ impl SendEmailOptions {
 // `serialize`, leaving the trait slot to this impl; the derive stays the single
 // source of truth for the field list, so a field added above needs no change
 // here.
-impl Serialize for SendEmailOptions {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        if template_ref(self.template.as_ref(), self.template_id.as_deref()).is_none() {
-            return SendEmailOptions::serialize(self, serializer);
+macro_rules! serialize_email_message {
+    ($kind:ident) => {
+        impl Serialize for $kind {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                if template_ref(self.template.as_ref(), self.template_id.as_deref()).is_none() {
+                    return $kind::serialize(self, serializer);
+                }
+                let value = $kind::serialize(self, serde_json::value::Serializer)
+                    .map_err(serde::ser::Error::custom)?;
+                drop_empty_from_and_subject(value).serialize(serializer)
+            }
         }
-        let value = SendEmailOptions::serialize(self, serde_json::value::Serializer)
-            .map_err(serde::ser::Error::custom)?;
-        drop_empty_from_and_subject(value).serialize(serializer)
-    }
+    };
 }
+serialize_email_message!(SendEmailOptions);
 
-/// A single email in a batch send (`POST /emails/batch`). Identical to
-/// [`SendEmailOptions`] minus `attachments` and `scheduled_at` — the
-/// batch endpoint rejects both per item; send those individually via
-/// `emails.send`.
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(remote = "Self")]
-pub struct BatchEmailOptions {
-    /// Sender — see [`SendEmailOptions::from`]; empty is omitted when this item
-    /// references a template (the batch route resolves templates per item).
-    pub from: String,
-    pub to: Vec<String>,
-    /// See [`SendEmailOptions::subject`] — empty is omitted for a template
-    /// item, and sent as `""` otherwise.
-    pub subject: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bcc: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_to: Option<Vec<String>>,
-    /// HTML body. Write ordinary links — every destination becomes a tracked
-    /// redirect AT SEND TIME (when the sending domain has click tracking on):
-    /// `<a href>` targets, markdown-style `[text](url)` links, and bare URLs or
-    /// domains (`https://…`, `www.…`, `acme.com`) in the body text. Link text is
-    /// preserved; content inside `<a>` tags, attributes and `<pre>`/`<code>`
-    /// blocks is untouched, and opt-out links are never wrapped. The content you
-    /// send is stored and returned UNCHANGED — only the delivered copy carries
-    /// the tracking URL.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub html: Option<String>,
-    /// Plain-text body (the `text/plain` alternative). URLs in it are rewritten
-    /// to tracked redirects at send time under the same rule as `html`, so a
-    /// click counts whichever alternative the recipient's client renders.
-    /// Omit to derive it from `html`; pass `""` to send no text part.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// Inbox preview text (preheader). Max 150 characters.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preview_text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub headers: Option<HashMap<String, String>>,
-    /// Drop recipients unsubscribed from this topic (topic gating).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub topic_id: Option<String>,
-    /// Send using a saved template. Its rendered html/text become the body
-    /// (passing `html`/`text` as well is a 422), and its own `from`, `reply_to`
-    /// and `subject` fill whichever of those you leave empty or unset.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template_id: Option<String>,
-    /// Nested template reference (`template` OR `html`/`text`, not both).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template: Option<TemplateRef>,
-    /// Values for the template's `{{ placeholder }}` variables.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub variables: Option<Map<String, Value>>,
+email_options! {
+    /// A single email in a batch send (`POST /emails/batch`). Identical to
+    /// [`SendEmailOptions`] minus `attachments` and `scheduled_at` — the
+    /// batch endpoint rejects both per item; send those individually via
+    /// `emails.send`.
+    BatchEmailOptions {}
 }
 
 impl BatchEmailOptions {
-    pub fn new(
-        from: impl Into<String>,
-        to: impl IntoIterator<Item = impl Into<String>>,
-        subject: impl Into<String>,
-    ) -> Self {
-        Self {
-            from: from.into(),
-            to: to.into_iter().map(Into::into).collect(),
-            subject: subject.into(),
-            ..Default::default()
-        }
-    }
-
-    pub fn with_cc(mut self, cc: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.cc = Some(cc.into_iter().map(Into::into).collect());
-        self
-    }
-
-    pub fn with_bcc(mut self, bcc: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.bcc = Some(bcc.into_iter().map(Into::into).collect());
-        self
-    }
-
-    pub fn with_reply_to(mut self, reply_to: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.reply_to = Some(reply_to.into_iter().map(Into::into).collect());
-        self
-    }
-
-    pub fn with_html(mut self, html: impl Into<String>) -> Self {
-        self.html = Some(html.into());
-        self
-    }
-
-    pub fn with_text(mut self, text: impl Into<String>) -> Self {
-        self.text = Some(text.into());
-        self
-    }
-
-    pub fn with_preview_text(mut self, preview_text: impl Into<String>) -> Self {
-        self.preview_text = Some(preview_text.into());
-        self
-    }
-
-    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers
-            .get_or_insert_with(HashMap::new)
-            .insert(name.into(), value.into());
-        self
-    }
-
-    pub fn with_topic_id(mut self, topic_id: impl Into<String>) -> Self {
-        self.topic_id = Some(topic_id.into());
-        self
-    }
-
-    pub fn with_template_id(mut self, template_id: impl Into<String>) -> Self {
-        self.template_id = Some(template_id.into());
-        self
-    }
-
-    pub fn with_template(mut self, template: TemplateRef) -> Self {
-        self.template = Some(template);
-        self
-    }
-
-    pub fn with_variable(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.variables
-            .get_or_insert_with(Map::new)
-            .insert(key.into(), value.into());
-        self
-    }
+    email_message_builders!();
 }
 
 // One batch item follows the same rule as a single send — the batch route
@@ -448,19 +340,7 @@ impl BatchEmailOptions {
 // references one must not pin `from`/`subject` to "". See the impl for
 // [`SendEmailOptions`] above for why key presence, not emptiness, is what
 // matters.
-impl Serialize for BatchEmailOptions {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        if template_ref(self.template.as_ref(), self.template_id.as_deref()).is_none() {
-            return BatchEmailOptions::serialize(self, serializer);
-        }
-        let value = BatchEmailOptions::serialize(self, serde_json::value::Serializer)
-            .map_err(serde::ser::Error::custom)?;
-        drop_empty_from_and_subject(value).serialize(serializer)
-    }
-}
+serialize_email_message!(BatchEmailOptions);
 
 /// Reply to a received email's sender, threaded into the same conversation.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -484,20 +364,11 @@ impl ReplyReceivedEmailOptions {
         }
     }
 
-    pub fn with_html(mut self, html: impl Into<String>) -> Self {
-        self.html = Some(html.into());
-        self
-    }
+    super::message_fields::text_setter!(with_html, html);
 
-    pub fn with_text(mut self, text: impl Into<String>) -> Self {
-        self.text = Some(text.into());
-        self
-    }
+    super::message_fields::text_setter!(with_text, text);
 
-    pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
-        self.subject = Some(subject.into());
-        self
-    }
+    super::message_fields::text_setter!(with_subject, subject);
 }
 
 /// Forward a received email to other recipients.
@@ -519,10 +390,7 @@ impl ForwardReceivedEmailOptions {
         }
     }
 
-    pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
-        self.subject = Some(subject.into());
-        self
-    }
+    super::message_fields::text_setter!(with_subject, subject);
 }
 
 // ── Responses ────────────────────────────────────────────────────────────────

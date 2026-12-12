@@ -131,7 +131,11 @@ public class SendDart {
      * one, and following it would replay the request elsewhere); yours should not either.
      */
     public SendDart(String apiKey, String baseUrl, HttpTransport transport) {
-        ApiClient api = new ApiClient(apiKey, baseUrl, USER_AGENT, transport);
+        this(apiKey, baseUrl, transport, null);
+    }
+
+    public SendDart(String apiKey, String baseUrl, HttpTransport transport, String locale) {
+        ApiClient api = new ApiClient(apiKey, baseUrl, USER_AGENT, transport, locale);
         this.api = api;
         this.emails = new Emails(api);
         this.batch = new Batch(api);

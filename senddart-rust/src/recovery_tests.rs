@@ -131,6 +131,7 @@ async fn shared_recovery_corpus() {
             String::new(),
         );
         let config = Config {
+            locale: None,
             api_key: "mb_test".into(),
             base_url: server.url.clone(),
             client: reqwest::Client::builder()
@@ -343,6 +344,7 @@ async fn inbox_send_paths_treat_trailing_slash_and_query_like_emails() {
     async fn attempts(path: &str) -> usize {
         let server = Server::new(503, "proxy unavailable".into(), String::new());
         let config = Config {
+            locale: None,
             api_key: "mb_test".into(),
             base_url: server.url.clone(),
             client: reqwest::Client::builder()

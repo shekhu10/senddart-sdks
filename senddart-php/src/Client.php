@@ -48,6 +48,7 @@ class Client
 
     private string $apiKey;
     private string $baseUrl;
+    private ?string $locale;
     private TransportInterface $transport;
     private ?ResponseMeta $lastResponse = null;
 
@@ -89,10 +90,14 @@ class Client
     {
         if ($apiKey === '') {
             throw new \InvalidArgumentException(
-                'SendDart: an API key is required, e.g. SendDart::client("mb_...").'
+                LocaleMessages::message($options['locale'] ?? null, 'auth.missingKey', 'SendDart: an API key is required, e.g. SendDart::client("mb_...").')
             );
         }
         $this->apiKey = $apiKey;
+        $this->locale = $options['locale'] ?? null;
+        if ($this->locale !== null && !preg_match('/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/D', $this->locale)) {
+            throw new \InvalidArgumentException('Expected a language tag for locale.');
+        }
         $this->baseUrl = rtrim((string) (self::opt($options, 'baseUrl') ?? self::DEFAULT_BASE_URL), '/');
         $transport = $options['transport'] ?? new CurlTransport(
             (int) ($options['timeout'] ?? 30),
@@ -187,7 +192,7 @@ class Client
     public function autoPaginate(callable $listPage, array $params = []): \Generator
     {
         if (isset($params['before'])) {
-            throw new \InvalidArgumentException("SendDart: autoPaginate() pages forward with 'after'; 'before' is not supported.");
+            throw new \InvalidArgumentException(LocaleMessages::message($this->locale, 'pagination.forward', "SendDart: autoPaginate() pages forward with 'after'; 'before' is not supported."));
         }
         while (true) {
             $page = $listPage($params);
@@ -201,8 +206,8 @@ class Client
             $cursor = self::pageCursor($data === [] ? null : $data[array_key_last($data)]);
             if ($cursor === null) {
                 throw new SendDartException(
-                    "SendDart: autoPaginate() got a page that reports 'has_more' but whose last row has no 'id' or "
-                    . "'email_id' to continue from — stopping here would silently drop the remaining rows.",
+                    LocaleMessages::message($this->locale, 'pagination.cursor', "SendDart: autoPaginate() got a page that reports 'has_more' but whose last row has no 'id' or "
+                    . "'email_id' to continue from — stopping here would silently drop the remaining rows."),
                     0,
                     'pagination_error'
                 );
@@ -285,7 +290,7 @@ class Client
         $decoded = $res['body'] !== '' ? json_decode($res['body'], true) : null;
 
         if ($res['status'] < 200 || $res['status'] >= 300) {
-            throw SendDartException::fromHttpResponse($res['status'], is_array($decoded) ? $decoded : [], $this->lastResponse?->headers ?? []);
+            throw SendDartException::fromHttpResponse($res['status'], is_array($decoded) ? $decoded : [], $this->lastResponse?->headers ?? [], $this->locale);
         }
 
         return is_array($decoded) ? $decoded : [];
@@ -313,7 +318,7 @@ class Client
 
         if ($res['status'] < 200 || $res['status'] >= 300) {
             $decoded = $res['body'] !== '' ? json_decode($res['body'], true) : null;
-            throw SendDartException::fromHttpResponse($res['status'], is_array($decoded) ? $decoded : [], $this->lastResponse?->headers ?? []);
+            throw SendDartException::fromHttpResponse($res['status'], is_array($decoded) ? $decoded : [], $this->lastResponse?->headers ?? [], $this->locale);
         }
 
         return $res['body'];
@@ -330,6 +335,9 @@ class Client
     private function send(string $method, string $path, array $headers, ?string $body): array
     {
         $this->lastResponse = null;
+        if ($this->locale !== null) {
+            $headers[] = 'Accept-Language: ' . $this->locale;
+        }
         $res = $this->transport->request($method, $this->baseUrl . $path, $headers, $body);
         $raw = $res['headers'] ?? [];
         $this->lastResponse = new ResponseMeta($res['status'], ResponseMeta::normalize(is_array($raw) ? $raw : []));
@@ -359,6 +367,11 @@ class Client
         return '?' . http_build_query($clean, '', '&', PHP_QUERY_RFC3986);
     }
 
+    public function pathSegment(string $id): string
+    {
+        return self::e($id, $this->locale);
+    }
+
     /**
      * Percent-encode a single path segment, so an id like '../api-keys' can't
      * traverse the URL path and forge a request to a different endpoint.
@@ -370,12 +383,12 @@ class Client
      *
      * @throws SendDartException named `validation_error` (status 0: nothing was sent).
      */
-    public static function e(string $segment): string
+    public static function e(string $segment, ?string $locale = null): string
     {
         if ($segment === '' || $segment === '.' || $segment === '..') {
             throw new SendDartException(
-                'SendDart: ' . var_export($segment, true)
-                . ' is not a usable id — a URL path segment cannot be empty, "." or "..".',
+                LocaleMessages::message($locale, 'validation.pathId', 'SendDart: ' . var_export($segment, true)
+                . ' is not a usable id — a URL path segment cannot be empty, "." or "..".'),
                 0,
                 'validation_error'
             );

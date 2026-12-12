@@ -35,10 +35,7 @@ class CurlTransport implements TransportInterface
      * /events (an event definition) and any longer path that merely ends the
      * same way are not retried.
      */
-    private const KEYED_SEND_PATH = '~^/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?'
-        . '|campaigns(?:/[^/]+/(?:test|followups|send|continue))?'
-        . '|events/send'
-        . '|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$~';
+    private const KEYED_SEND_PATH = HttpPolicy::KEYED_SEND_PATH;
 
     /**
      * The base URL's own path, removed before matching KEYED_SEND_PATH. Starts
@@ -48,7 +45,7 @@ class CurlTransport implements TransportInterface
     private string $basePath = '/api';
 
     /** Hard cap on any single backoff wait, in seconds. */
-    private const MAX_BACKOFF_SECONDS = 30.0;
+    private const MAX_BACKOFF_SECONDS = HttpPolicy::MAX_BACKOFF_SECONDS;
 
     /**
      * Requests the server works on for longer than the default 30 s timeout,
@@ -57,14 +54,7 @@ class CurlTransport implements TransportInterface
      * batch is not abandoned half way (and then repeated by the caller). POST
      * only; a disabled timeout (0) stays disabled.
      */
-    public const TIMEOUT_FLOORS = [
-        '~/emails/batch$~' => 120,
-        '~/contacts/batch$~' => 120, // flat and /audiences/:id/contacts/batch
-        '~/audiences/[^/]+/contacts/import(?:/preview)?$~' => 300,
-        '~/audiences/[^/]+/contacts/import-sheet$~' => 120,
-        '~/automations/[^/]+/ai$~' => 120,
-        '~/segments/[^/]+/move$~' => 300,
-    ];
+    public const TIMEOUT_FLOORS = HttpPolicy::TIMEOUT_FLOORS;
 
     /**
      * @param int $timeoutSeconds Per-request timeout in seconds; 0 disables the timeout.
@@ -168,8 +158,7 @@ class CurlTransport implements TransportInterface
                     && ($body['reputation']['retryable'] ?? null) === true);
         }
         if ($status !== 503 || in_array($method, ['GET', 'HEAD'], true)) return true;
-        if (in_array($body['name'] ?? null, ['service_unavailable', 'sending_service_unavailable',
-            'sending_configuration_unavailable', 'contacts_busy', 'contacts_timeout'], true)) return true;
+        if (in_array($body['name'] ?? null, HttpPolicy::PRE_APPLICATION_ERRORS, true)) return true;
         foreach ($headers as $header) {
             if (strncasecmp($header, 'Idempotency-Key:', 16) === 0 && trim(substr($header, 16)) !== '') {
                 return $method === 'POST' && (bool) preg_match(self::KEYED_SEND_PATH, $path);

@@ -27,7 +27,7 @@ public final class Webhooks extends Resource {
 
     /** {@code GET /webhooks/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/webhooks/" + enc(id));
+        return api.request("GET", "/webhooks/" + api.pathSegment(id));
     }
 
     /**
@@ -43,7 +43,7 @@ public final class Webhooks extends Resource {
 
     /** Returns the slim ack {@code { object: 'webhook', id }}. {@code PATCH /webhooks/:id} */
     public SendDartResponse update(String id, UpdateWebhookRequest request) {
-        return api.request("PATCH", "/webhooks/" + enc(id), request);
+        return api.request("PATCH", "/webhooks/" + api.pathSegment(id), request);
     }
 
     /**
@@ -52,7 +52,7 @@ public final class Webhooks extends Resource {
      * {@code POST /webhooks/:id/rotate}
      */
     public SendDartResponse rotate(String id) {
-        return api.request("POST", "/webhooks/" + enc(id) + "/rotate");
+        return api.request("POST", "/webhooks/" + api.pathSegment(id) + "/rotate");
     }
 
     /**
@@ -67,12 +67,12 @@ public final class Webhooks extends Resource {
      * validation_error}. {@code POST /webhooks/:id/test}
      */
     public SendDartResponse test(String id) {
-        return api.request("POST", "/webhooks/" + enc(id) + "/test");
+        return api.request("POST", "/webhooks/" + api.pathSegment(id) + "/test");
     }
 
     /** {@code DELETE /webhooks/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/webhooks/" + enc(id));
+        return api.request("DELETE", "/webhooks/" + api.pathSegment(id));
     }
 
     /** The first page (20) of what this endpoint was sent, newest first. {@code GET /webhooks/:id/events} */
@@ -88,7 +88,7 @@ public final class Webhooks extends Resource {
     public SendDartResponse listEvents(String id, ListWebhookEventsParams params) {
         Query q = new Query();
         if (params != null) params.applyTo(q);
-        return api.request("GET", "/webhooks/" + enc(id) + "/events" + q);
+        return api.request("GET", "/webhooks/" + api.pathSegment(id) + "/events" + q);
     }
 
     /**
@@ -97,7 +97,7 @@ public final class Webhooks extends Resource {
      * {@code GET /webhooks/:id/events/:eventId}
      */
     public SendDartResponse getEvent(String id, String eventId) {
-        return api.request("GET", "/webhooks/" + enc(id) + "/events/" + enc(eventId));
+        return api.request("GET", "/webhooks/" + api.pathSegment(id) + "/events/" + api.pathSegment(eventId));
     }
 
     /**
@@ -107,7 +107,7 @@ public final class Webhooks extends Resource {
      * {@code GET /webhooks/:id/events/:eventId/attempts}
      */
     public SendDartResponse listEventAttempts(String id, String eventId) {
-        return api.request("GET", "/webhooks/" + enc(id) + "/events/" + enc(eventId) + "/attempts");
+        return api.request("GET", "/webhooks/" + api.pathSegment(id) + "/events/" + api.pathSegment(eventId) + "/attempts");
     }
 
     /**
@@ -122,7 +122,7 @@ public final class Webhooks extends Resource {
      * {@code POST /webhooks/:id/events/:eventId/replay}
      */
     public SendDartResponse replayEvent(String id, String eventId) {
-        return api.request("POST", "/webhooks/" + enc(id) + "/events/" + enc(eventId) + "/replay");
+        return api.request("POST", "/webhooks/" + api.pathSegment(id) + "/events/" + api.pathSegment(eventId) + "/replay");
     }
 
     /** Instance alias of {@link #verifyWebhookSignature(String, Map, String)}. */

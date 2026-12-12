@@ -1,34 +1,23 @@
 package com.senddart.requests;
 
+import com.senddart.ListParams;
 import com.senddart.http.Query;
 
 /** Query for {@code GET /inboxes}: cursor pagination ({@code limit} 1–100, {@code after} / {@code before} inbox ids). */
-public final class ListInboxesParams {
-    private final Integer limit;
-    private final String after;
-    private final String before;
+public final class ListInboxesParams extends InboxPage {
 
     private ListInboxesParams(Builder b) {
-        this.limit = b.limit;
-        this.after = b.after;
-        this.before = b.before;
+        super(b.page);
     }
 
     public static Builder builder() { return new Builder(); }
 
-    /** Append these params to a query string being built. */
-    public void applyTo(Query q) {
-        q.add("limit", limit).add("after", after).add("before", before);
-    }
-
     public static final class Builder {
-        private Integer limit;
-        private String after;
-        private String before;
+        private final ListParams.Builder page = ListParams.builder();
 
-        public Builder limit(int limit) { this.limit = limit; return this; }
-        public Builder after(String after) { this.after = after; return this; }
-        public Builder before(String before) { this.before = before; return this; }
+        public Builder limit(int limit) { page.limit(limit); return this; }
+        public Builder after(String after) { page.after(after); return this; }
+        public Builder before(String before) { page.before(before); return this; }
 
         public ListInboxesParams build() { return new ListInboxesParams(this); }
     }

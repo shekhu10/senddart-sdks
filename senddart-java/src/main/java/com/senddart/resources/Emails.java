@@ -62,13 +62,13 @@ public final class Emails extends Resource {
      */
     @Deprecated
     public SendDartResponse batch(List<SendEmailRequest> requests) {
-        return api.request("POST", "/emails/batch", requests);
+        return Batch.post(api, requests, null);
     }
 
     /** @deprecated use {@code batch().sendEmails(requests, idempotencyKey)} — see {@link #batch(List)}. */
     @Deprecated
     public SendDartResponse batch(List<SendEmailRequest> requests, String idempotencyKey) {
-        return api.request("POST", "/emails/batch", requests, idempotencyKey);
+        return Batch.post(api, requests, idempotencyKey);
     }
 
     /** List sent emails (trimmed items — no status/html/text/events). {@code GET /emails} */
@@ -152,33 +152,33 @@ public final class Emails extends Resource {
      * expires_at }}. Needs write scope. {@code POST /emails/:id/share}
      */
     public SendDartResponse share(String id) {
-        return api.request("POST", "/emails/" + enc(id) + "/share");
+        return api.request("POST", "/emails/" + api.pathSegment(id) + "/share");
     }
 
     /** Retrieve a sent email and its events. {@code GET /emails/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/emails/" + enc(id));
+        return api.request("GET", "/emails/" + api.pathSegment(id));
     }
 
     /** List a sent email's attachments. {@code GET /emails/:id/attachments} */
     public SendDartResponse listAttachments(String id) {
-        return api.request("GET", "/emails/" + enc(id) + "/attachments");
+        return api.request("GET", "/emails/" + api.pathSegment(id) + "/attachments");
     }
 
     /** Retrieve one attachment's metadata. {@code GET /emails/:id/attachments/:attachmentId} */
     public SendDartResponse getAttachment(String id, String attachmentId) {
-        return api.request("GET", "/emails/" + enc(id) + "/attachments/" + enc(attachmentId));
+        return api.request("GET", "/emails/" + api.pathSegment(id) + "/attachments/" + api.pathSegment(attachmentId));
     }
 
     /** Reschedule a scheduled email. {@code PATCH /emails/:id} */
     public SendDartResponse update(String id, String scheduledAt) {
-        return api.request("PATCH", "/emails/" + enc(id),
+        return api.request("PATCH", "/emails/" + api.pathSegment(id),
                 Collections.singletonMap("scheduled_at", scheduledAt));
     }
 
     /** Cancel a scheduled email. {@code POST /emails/:id/cancel} */
     public SendDartResponse cancel(String id) {
-        return api.request("POST", "/emails/" + enc(id) + "/cancel");
+        return api.request("POST", "/emails/" + api.pathSegment(id) + "/cancel");
     }
 
     /** Inbound (received) email — {@code senddart.emails().receiving()}. */
@@ -231,7 +231,7 @@ public final class Emails extends Resource {
          * {@code read_at}). {@code GET /emails/receiving/:id}
          */
         public SendDartResponse get(String id) {
-            return api.request("GET", "/emails/receiving/" + enc(id));
+            return api.request("GET", "/emails/receiving/" + api.pathSegment(id));
         }
 
         /**
@@ -240,7 +240,7 @@ public final class Emails extends Resource {
          * {@code read_at}. Needs write scope. {@code PATCH /emails/receiving/:id}
          */
         public SendDartResponse update(String id, boolean read) {
-            return api.request("PATCH", "/emails/receiving/" + enc(id),
+            return api.request("PATCH", "/emails/receiving/" + api.pathSegment(id),
                     Collections.singletonMap("read", read));
         }
 
@@ -256,7 +256,7 @@ public final class Emails extends Resource {
         }
 
         public SendDartResponse listAttachments(String id, ListParams params) {
-            return api.request("GET", "/emails/receiving/" + enc(id) + "/attachments" + paginate(params));
+            return api.request("GET", "/emails/receiving/" + api.pathSegment(id) + "/attachments" + paginate(params));
         }
 
         /**
@@ -264,12 +264,12 @@ public final class Emails extends Resource {
          * file, not JSON). {@code GET /emails/receiving/:id/attachments/:attachmentId}
          */
         public byte[] getAttachment(String id, String attachmentId) {
-            return api.requestRaw("GET", "/emails/receiving/" + enc(id) + "/attachments/" + enc(attachmentId));
+            return api.requestRaw("GET", "/emails/receiving/" + api.pathSegment(id) + "/attachments/" + api.pathSegment(attachmentId));
         }
 
         /** Download the original RFC822/MIME message as raw bytes. {@code GET /emails/receiving/:id/raw} */
         public byte[] getRaw(String id) {
-            return api.requestRaw("GET", "/emails/receiving/" + enc(id) + "/raw");
+            return api.requestRaw("GET", "/emails/receiving/" + api.pathSegment(id) + "/raw");
         }
 
         /**
@@ -284,7 +284,7 @@ public final class Emails extends Resource {
 
         /** Forward with a stable operation key; reuse it only for the same request. */
         public SendDartResponse forward(String id, ForwardEmailRequest request, String idempotencyKey) {
-            return api.request("POST", "/emails/receiving/" + enc(id) + "/forward", request, idempotencyKey);
+            return api.request("POST", "/emails/receiving/" + api.pathSegment(id) + "/forward", request, idempotencyKey);
         }
 
         /**
@@ -297,12 +297,12 @@ public final class Emails extends Resource {
 
         /** Reply with a stable operation key; reuse it only for the same request. */
         public SendDartResponse reply(String id, ReplyEmailRequest request, String idempotencyKey) {
-            return api.request("POST", "/emails/receiving/" + enc(id) + "/reply", request, idempotencyKey);
+            return api.request("POST", "/emails/receiving/" + api.pathSegment(id) + "/reply", request, idempotencyKey);
         }
 
         /** Delete a received email. {@code DELETE /emails/receiving/:id} */
         public SendDartResponse remove(String id) {
-            return api.request("DELETE", "/emails/receiving/" + enc(id));
+            return api.request("DELETE", "/emails/receiving/" + api.pathSegment(id));
         }
     }
 }

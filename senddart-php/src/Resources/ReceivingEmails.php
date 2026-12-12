@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Inbound (received) email — `$senddart->emails->receiving`.
@@ -42,7 +41,7 @@ class ReceivingEmails extends Resource
     /** Retrieve a received email (includes 'read' and 'read_at'). GET /emails/receiving/:id */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/emails/receiving/' . Client::e($id));
+        return $this->client->request('GET', '/emails/receiving/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -57,7 +56,7 @@ class ReceivingEmails extends Resource
     {
         return $this->client->request(
             'GET',
-            '/emails/receiving/' . Client::e($id) . '/attachments' . $this->paginationQuery($params)
+            '/emails/receiving/' . $this->client->pathSegment($id) . '/attachments' . $this->paginationQuery($params)
         );
     }
 
@@ -70,7 +69,7 @@ class ReceivingEmails extends Resource
     {
         return $this->client->requestRaw(
             'GET',
-            '/emails/receiving/' . Client::e($id) . '/attachments/' . Client::e($attachmentId)
+            '/emails/receiving/' . $this->client->pathSegment($id) . '/attachments/' . $this->client->pathSegment($attachmentId)
         );
     }
 
@@ -80,7 +79,7 @@ class ReceivingEmails extends Resource
      */
     public function getRaw(string $id): string
     {
-        return $this->client->requestRaw('GET', '/emails/receiving/' . Client::e($id) . '/raw');
+        return $this->client->requestRaw('GET', '/emails/receiving/' . $this->client->pathSegment($id) . '/raw');
     }
 
     /**
@@ -94,7 +93,7 @@ class ReceivingEmails extends Resource
      */
     public function forward(string $id, array $payload, array $options = []): array
     {
-        return $this->client->request('POST', '/emails/receiving/' . Client::e($id) . '/forward', $payload, $options);
+        return $this->client->request('POST', '/emails/receiving/' . $this->client->pathSegment($id) . '/forward', $payload, $options);
     }
 
     /**
@@ -107,7 +106,7 @@ class ReceivingEmails extends Resource
      */
     public function reply(string $id, array $payload, array $options = []): array
     {
-        return $this->client->request('POST', '/emails/receiving/' . Client::e($id) . '/reply', $payload, $options);
+        return $this->client->request('POST', '/emails/receiving/' . $this->client->pathSegment($id) . '/reply', $payload, $options);
     }
 
     /**
@@ -120,12 +119,12 @@ class ReceivingEmails extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/emails/receiving/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/emails/receiving/' . $this->client->pathSegment($id), $payload);
     }
 
     /** Delete a received email. DELETE /emails/receiving/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/emails/receiving/' . Client::e($id));
+        return $this->client->request('DELETE', '/emails/receiving/' . $this->client->pathSegment($id));
     }
 }

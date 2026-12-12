@@ -36,31 +36,7 @@ public final class DefaultHttpTransport implements HttpTransport {
     /** Default number of automatic retries (total attempts = maxRetries + 1). */
     public static final int DEFAULT_MAX_RETRIES = 2;
     /** Upper bound on any single wait between retries. */
-    private static final long MAX_BACKOFF_MS = 30_000L;
-    /**
-     * Writes the server deduplicates by {@code Idempotency-Key} (one answer per key for
-     * 24h): POST /emails, /emails/batch, received-email reply/forward, /campaigns,
-     * campaign test, follow-up create, send and continue, /events/send, inbox
-     * reply/forward and inbox draft send. A generic 503 on a write is retried only for
-     * these, and only when a non-blank key was sent. POST /events (an event definition)
-     * is not one of them. Matched against the whole raw path.
-     */
-    private static final java.util.regex.Pattern KEYED_SEND_PATH = java.util.regex.Pattern.compile(
-            ".*/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
-            + "|campaigns(?:/[^/]+/(?:test|followups|send|continue))?|events/send"
-            + "|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))");
-    /**
-     * Routes whose server-side budget is longer than the 30s default, with the least
-     * time a request to each is given. POST only; matched against the raw path.
-     */
-    private static final Map<java.util.regex.Pattern, Duration> TIMEOUT_FLOORS = Map.of(
-            java.util.regex.Pattern.compile(".*/emails/batch"), Duration.ofSeconds(120),
-            // POST /contacts/batch and POST /audiences/:id/contacts/batch
-            java.util.regex.Pattern.compile(".*/contacts/batch"), Duration.ofSeconds(120),
-            java.util.regex.Pattern.compile(".*/audiences/[^/]+/contacts/import(?:/preview)?"), Duration.ofSeconds(300),
-            java.util.regex.Pattern.compile(".*/audiences/[^/]+/contacts/import-sheet"), Duration.ofSeconds(120),
-            java.util.regex.Pattern.compile(".*/automations/[^/]+/ai"), Duration.ofSeconds(120),
-            java.util.regex.Pattern.compile(".*/segments/[^/]+/move"), Duration.ofSeconds(300));
+    private static final long MAX_BACKOFF_MS = HttpPolicy.MAX_BACKOFF_MS;
 
     private final HttpClient client;
     private final Duration requestTimeout;
@@ -102,6 +78,16 @@ public final class DefaultHttpTransport implements HttpTransport {
 
     @Override
     public HttpResult execute(String method, String url, Map<String, String> headers, String body) throws Exception {
+        String path = URI.create(url).getRawPath();
+        return executeAtPath(method, url, path.startsWith("/api/") ? path.substring(4) : path, headers, body);
+    }
+
+    @Override
+    public HttpResult executeRoute(String method, String baseUrl, String path, Map<String, String> headers, String body) throws Exception {
+        return executeAtPath(method, baseUrl + path, path.split("[?#]", 2)[0], headers, body);
+    }
+
+    private HttpResult executeAtPath(String method, String url, String path, Map<String, String> headers, String body) throws Exception {
         for (int attempt = 0; ; attempt++) {
             HttpRequest.Builder builder = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -119,7 +105,7 @@ public final class DefaultHttpTransport implements HttpTransport {
             HttpResponse<byte[]> res = client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
             int status = res.statusCode();
 
-            if (!isRetryable(status) || attempt >= maxRetries || !retryAllowed(method, url, headers, status, res.body())) {
+            if (!isRetryable(status) || attempt >= maxRetries || !retryAllowed(method, path, headers, status, res.body())) {
                 return new HttpResult(status, res.body(), flatten(res.headers().map()));
             }
 
@@ -148,7 +134,7 @@ public final class DefaultHttpTransport implements HttpTransport {
         return out;
     }
 
-    private static boolean retryAllowed(String method, String url, Map<String, String> headers, int status, byte[] raw) {
+    private static boolean retryAllowed(String method, String path, Map<String, String> headers, int status, byte[] raw) {
         Map<?, ?> body = java.util.Collections.emptyMap();
         try {
             Object parsed = com.senddart.json.Json.parse(new String(raw, java.nio.charset.StandardCharsets.UTF_8));
@@ -171,11 +157,10 @@ public final class DefaultHttpTransport implements HttpTransport {
                     && Boolean.TRUE.equals(((Map<?, ?>) reputation).get("retryable"));
         }
         if ("GET".equals(method) || "HEAD".equals(method)) return true;
-        if (java.util.Arrays.asList("service_unavailable", "sending_service_unavailable", "sending_configuration_unavailable",
-                "contacts_busy", "contacts_timeout").contains(body.get("name"))) return true;
+        if (HttpPolicy.PRE_APPLICATION_ERRORS.contains(body.get("name"))) return true;
         String key = headers.entrySet().stream().filter(e -> "Idempotency-Key".equalsIgnoreCase(e.getKey()))
                 .map(Map.Entry::getValue).findFirst().orElse("");
-        return "POST".equals(method) && !key.trim().isEmpty() && KEYED_SEND_PATH.matcher(URI.create(url).getRawPath()).matches();
+        return "POST".equals(method) && !key.trim().isEmpty() && HttpPolicy.KEYED_SEND_PATH.matcher(path).matches();
     }
 
     /**
@@ -192,7 +177,7 @@ public final class DefaultHttpTransport implements HttpTransport {
     public static Duration timeoutFor(String method, String url, Duration configured) {
         if (!isPositive(configured) || !"POST".equals(method)) return configured;
         String path = URI.create(url).getRawPath();
-        for (Map.Entry<java.util.regex.Pattern, Duration> floor : TIMEOUT_FLOORS.entrySet()) {
+        for (Map.Entry<java.util.regex.Pattern, Duration> floor : HttpPolicy.TIMEOUT_FLOORS.entrySet()) {
             if (floor.getKey().matcher(path).matches()) {
                 return configured.compareTo(floor.getValue()) < 0 ? floor.getValue() : configured;
             }

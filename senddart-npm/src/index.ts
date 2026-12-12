@@ -1,3 +1,4 @@
+import { sdkMessage } from './locales';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { HttpClient, type ClientConfig, DEFAULT_BASE_URL, VERSION, USER_AGENT, IDEMPOTENCY_KEY_MAX_LENGTH } from './client';
 import type {
@@ -138,7 +139,7 @@ class ReceivingEmails {
 class Emails {
   /** Inbound email sub-resource. */
   readonly receiving: ReceivingEmails;
-  constructor(private readonly http: HttpClient) {
+  constructor(private readonly http: HttpClient, private readonly batches: Batch) {
     this.receiving = new ReceivingEmails(http);
   }
   /** Send a single email. POST /emails */
@@ -167,7 +168,7 @@ class Emails {
    * mid-request cannot tell what was already sent.
    */
   batch(payloads: BatchEmailOptions[], options?: RequestOptions): Promise<Result<BatchSendResponse>> {
-    return this.http.request('POST', '/emails/batch', payloads, options);
+    return this.batches.send(payloads, options);
   }
   /**
    * List sent emails. GET /emails — returns trimmed {@link SentEmailListItem}s
@@ -1441,8 +1442,9 @@ export class SendDartPaginationError extends Error {
 export async function* autoPaginate<T extends { id: string } | { email_id: string }>(
   listPage: (page: PaginationParams) => Promise<Result<ListResponse<T>>>,
   params: PaginationParams = {},
+  locale?: string,
 ): AsyncGenerator<T, void, undefined> {
-  if (params.before != null) throw new RangeError('autoPaginate pages forward only; pass `after`, not `before`.');
+  if (params.before != null) throw new RangeError(sdkMessage(locale, 'pagination.forward', 'autoPaginate pages forward only; pass `after`, not `before`.'));
   let after = params.after;
   const limit = params.limit ?? 100;
   for (;;) {
@@ -1457,7 +1459,7 @@ export async function* autoPaginate<T extends { id: string } | { email_id: strin
       throw new SendDartPaginationError({
         statusCode: 0,
         name: 'pagination_error',
-        message: 'autoPaginate: the list reports has_more but its last row has no `id` or `email_id` to page from.',
+        message: sdkMessage(locale, 'pagination.cursor', 'autoPaginate: the list reports has_more but its last row has no `id` or `email_id` to page from.'),
       });
     }
     const last = String(cursor);
@@ -1507,8 +1509,8 @@ export class SendDart {
 
   constructor(apiKey: string, options: SendDartOptions = {}) {
     const http = new HttpClient(apiKey, options);
-    this.emails = new Emails(http);
     this.batch = new Batch(http);
+    this.emails = new Emails(http, this.batch);
     this.domains = new Domains(http);
     this.audiences = new Audiences(http);
     this.contacts = new Contacts(http);

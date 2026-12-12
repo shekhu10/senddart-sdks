@@ -44,7 +44,7 @@ module SendDart
       # second argument to retry safely. The request is given at least 120 s
       # to answer (see SendDart::Client::TIMEOUT_FLOORS).
       def batch(payloads, options = {})
-        Client.request(:post, "/emails/batch", body: payloads, options: options)
+        Batch.send(payloads, options)
       end
 
       # List sent emails (trimmed list items) — cursor pagination plus optional

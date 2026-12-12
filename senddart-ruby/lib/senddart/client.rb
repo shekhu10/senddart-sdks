@@ -4,6 +4,8 @@ require "net/http"
 require "json"
 require "uri"
 require "time"
+require_relative "http_policy"
+require_relative "locales"
 
 # Only CGI.escape is used. Ruby 4.0 removed the rest of the cgi library and
 # warns on `require "cgi"`, so load the escape part alone where that is enough
@@ -35,8 +37,7 @@ module SendDart
     RETRYABLE_STATUSES = [429, 503].freeze
 
     # A 503 with one of these names was refused before anything was applied.
-    PRE_APPLICATION_ERRORS = %w[service_unavailable sending_service_unavailable sending_configuration_unavailable
-                                contacts_busy contacts_timeout].freeze
+    PRE_APPLICATION_ERRORS = HttpPolicy::PRE_APPLICATION_ERRORS
 
     # What a network failure looks like coming out of Net::HTTP: timeouts
     # (Net::OpenTimeout / Net::ReadTimeout / Net::WriteTimeout are all
@@ -54,14 +55,7 @@ module SendDart
     # read timeout, so a slow but successful import or batch is not abandoned
     # half way (and then repeated by the caller). POST only; a disabled
     # timeout (0) stays disabled.
-    TIMEOUT_FLOORS = [
-      [%r{/emails/batch\z}, 120],
-      [%r{/contacts/batch\z}, 120], # flat and /audiences/:id/contacts/batch
-      [%r{/audiences/[^/]+/contacts/import(?:/preview)?\z}, 300],
-      [%r{/audiences/[^/]+/contacts/import-sheet\z}, 120],
-      [%r{/automations/[^/]+/ai\z}, 120],
-      [%r{/segments/[^/]+/move\z}, 300]
-    ].freeze
+    TIMEOUT_FLOORS = HttpPolicy::TIMEOUT_FLOORS
 
     # Writes the server deduplicates by Idempotency-Key (one answer per key for
     # 24h): POST /emails, /emails/batch, received-email reply/forward,
@@ -71,10 +65,10 @@ module SendDart
     # sent. Matched on the whole API path (the base URL's own path removed), so
     # POST /events (an event definition) and any longer path that merely ends
     # the same way are not retried.
-    KEYED_SEND_PATH = %r{\A/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?|campaigns(?:/[^/]+/(?:test|followups|send|continue))?|events/send|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))\z}
+    KEYED_SEND_PATH = HttpPolicy::KEYED_SEND_PATH
 
     # Upper bound (seconds) on any single backoff wait.
-    MAX_BACKOFF_SECONDS = 30.0
+    MAX_BACKOFF_SECONDS = HttpPolicy::MAX_BACKOFF_SECONDS
 
     # `Idempotency-Key` is stored in a VARCHAR(255) column, so the API accepts
     # 1-255 characters measured after it trims the value — 255, not 256 — and
@@ -104,7 +98,7 @@ module SendDart
       key = SendDart.api_key
       if key.nil? || key.to_s.strip.empty?
         raise SendDart::Error.new(
-          'SendDart.api_key is not set. Configure it first: SendDart.api_key = "mb_xxxxxxxxx"',
+          Locales.message(opt(options, :locale) || SendDart.locale, "auth.missingKey", 'SendDart.api_key is not set. Configure it first: SendDart.api_key = "mb_xxxxxxxxx"'),
           error_name: "missing_api_key"
         )
       end
@@ -116,7 +110,7 @@ module SendDart
 
       req = build_request(verb, uri, body, options, key)
       resp = deliver_with_retries(req, uri)
-      handle_response(resp, raw: raw, response: record_response(resp))
+      handle_response(resp, raw: raw, response: record_response(resp), locale: req["Accept-Language"])
     end
 
     # Snapshot the final attempt's status + headers as a SendDart::Response
@@ -245,6 +239,8 @@ module SendDart
       klass = VERBS.fetch(verb) { raise ArgumentError, "unsupported HTTP verb: #{verb.inspect}" }
       req = klass.new(uri)
       req["Authorization"] = "Bearer #{key}"
+      locale = opt(options, :locale) || SendDart.locale
+      req["Accept-Language"] = locale if locale
       req["User-Agent"] = "senddart-ruby/#{SendDart::VERSION}"
       req["Accept"] = "application/json"
       idem = idempotency_key(opt(options, :idempotency_key))
@@ -292,7 +288,7 @@ module SendDart
       match ? match[1] : 0
     end
 
-    def handle_response(resp, raw: false, response: nil)
+    def handle_response(resp, raw: false, response: nil, locale: SendDart.locale)
       code = resp.code.to_i
       body = resp.body
 
@@ -316,7 +312,8 @@ module SendDart
         # gates add `reputation`, and a partial batch failure adds
         # `sent`/`sent_count` (see SendDart::Error).
         raise SendDart::Error.new(
-          parsed["message"] || "Request failed with status #{code}",
+          (parsed["message"].is_a?(String) && !parsed["message"].strip.empty? ? parsed["message"] :
+            Locales.message(locale, "http.failure", "Request failed with status #{code}").sub("{status}", code.to_s)),
           status_code: code,
           error_name: parsed["name"] || "application_error",
           body: parsed,
@@ -337,7 +334,8 @@ module SendDart
       segment = value.to_s
       if segment.empty? || segment == "." || segment == ".."
         raise SendDart::Error.new(
-          "SendDart: #{value.inspect} is not a usable id — a URL path segment cannot be empty, \".\" or \"..\".",
+          Locales.message(SendDart.locale, "validation.pathId",
+                         "SendDart: #{value.inspect} is not a usable id — a URL path segment cannot be empty, \".\" or \"..\"."),
           status_code: 0,
           error_name: "validation_error"
         )

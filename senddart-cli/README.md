@@ -22,6 +22,8 @@ Or pass `--api-key mb_xxxxxxxxx` to any command. Use `SENDDART_BASE_URL` (or `--
 
 ### Timeout
 
+Set `SENDDART_LOCALE=fr-CA` or pass `--locale fr-CA` on an API command to select the response language. The flag takes precedence.
+
 Requests time out after 30 seconds. Change it with `--timeout <ms>` on any command, or `SENDDART_TIMEOUT_MS` for every command (the flag wins); whole milliseconds, `0` disables the timeout. The long-running commands always wait at least their route's own budget, whatever the setting: `emails batch` and `contacts batch` 120 s, `contacts import` and `contacts import-preview` 300 s, `audiences import-sheet` 120 s, `automations ai` 120 s, `segments move` 300 s. A larger value is kept.
 
 ## Output

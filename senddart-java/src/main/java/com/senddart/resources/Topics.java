@@ -18,7 +18,7 @@ public final class Topics extends Resource {
 
     /** {@code GET /topics/:id} */
     public SendDartResponse get(String id) {
-        return api.request("GET", "/topics/" + enc(id));
+        return api.request("GET", "/topics/" + api.pathSegment(id));
     }
 
     /**
@@ -37,11 +37,11 @@ public final class Topics extends Resource {
 
     /** {@code PATCH /topics/:id} */
     public SendDartResponse update(String id, UpdateTopicRequest request) {
-        return api.request("PATCH", "/topics/" + enc(id), request);
+        return api.request("PATCH", "/topics/" + api.pathSegment(id), request);
     }
 
     /** {@code DELETE /topics/:id} */
     public SendDartResponse remove(String id) {
-        return api.request("DELETE", "/topics/" + enc(id));
+        return api.request("DELETE", "/topics/" + api.pathSegment(id));
     }
 }

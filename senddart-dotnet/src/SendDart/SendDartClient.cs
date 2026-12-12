@@ -48,52 +48,18 @@ public partial class SendDartClient : ISendDart, IDisposable
     public const int MaxIdempotencyKeyLength = 255;
 
     /// <summary>Maximum wait between eligible retries (see RetryAllowed).</summary>
-    private static readonly TimeSpan MaxRetryWait = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MaxRetryWait = TimeSpan.FromSeconds(HttpPolicy.MaxWaitSeconds);
 
-    /// <summary>
-    /// Writes the server deduplicates by <c>Idempotency-Key</c> (one answer per
-    /// key for 24h): POST /emails, /emails/batch, received-email reply/forward,
-    /// /campaigns, campaign test, follow-up create, send and continue,
-    /// /events/send, inbox reply/forward and inbox draft send. A generic 503 on
-    /// a write is retried only for these, and only when a non-blank key was
-    /// sent. POST /events (an event definition) is not one of them.
-    /// </summary>
-    private static readonly System.Text.RegularExpressions.Regex KeyedSendPath = new(
-        @"/(?:emails(?:/batch|/receiving/[^/]+/(?:reply|forward))?"
-        + @"|campaigns(?:/[^/]+/(?:test|followups|send|continue))?|events/send"
-        + @"|inboxes/[^/]+/(?:drafts/[^/]+/send|threads/[^/]+/emails/[^/]+/(?:reply|forward)))$",
-        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
-    /// <summary>
-    /// Requests the server works on for longer than the default 30 s timeout,
-    /// with the shortest time the client waits on each. A request to one of
-    /// these runs under the larger of <see cref="SendDartClientOptions.Timeout"/>
-    /// and its floor, so a slow but successful import or batch is not abandoned
-    /// half way (and then repeated by the caller). POST only; a disabled
-    /// timeout (<see cref="TimeSpan.Zero"/>) stays disabled.
-    /// </summary>
-    private static readonly (System.Text.RegularExpressions.Regex Route, TimeSpan Floor)[] TimeoutFloors =
-    {
-        (Route(@"/emails/batch$"), TimeSpan.FromSeconds(120)),
-        (Route(@"/contacts/batch$"), TimeSpan.FromSeconds(120)), // flat and /audiences/:id/contacts/batch
-        (Route(@"/audiences/[^/]+/contacts/import(?:/preview)?$"), TimeSpan.FromSeconds(300)),
-        (Route(@"/audiences/[^/]+/contacts/import-sheet$"), TimeSpan.FromSeconds(120)),
-        (Route(@"/automations/[^/]+/ai$"), TimeSpan.FromSeconds(120)),
-        (Route(@"/segments/[^/]+/move$"), TimeSpan.FromSeconds(300)),
-    };
-
-    private static System.Text.RegularExpressions.Regex Route(string pattern)
-        => new(pattern, System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
     /// The timeout one attempt runs under: <paramref name="configured"/>, raised
-    /// to the route's floor on a long-running POST (see <see cref="TimeoutFloors"/>).
+    /// to the route's floor on a long-running POST (see <see cref="HttpPolicy.TimeoutFloors"/>).
     /// <see cref="TimeSpan.Zero"/> (no timeout) stays zero.
     /// </summary>
     private static TimeSpan EffectiveTimeout(TimeSpan configured, HttpMethod method, string absolutePath)
     {
         if (configured <= TimeSpan.Zero || method != HttpMethod.Post) return configured;
-        foreach (var (route, floor) in TimeoutFloors)
+        foreach (var (route, floor) in HttpPolicy.TimeoutFloors)
         {
             if (route.IsMatch(absolutePath)) return floor > configured ? floor : configured;
         }
@@ -104,6 +70,7 @@ public partial class SendDartClient : ISendDart, IDisposable
     private readonly bool _ownsHttpClient;
     private readonly string _apiKey;
     private readonly string _baseUrl;
+    private readonly string? _locale;
     private readonly TimeSpan _timeout;
     private readonly int _maxRetries;
     private SendDartResponseInfo? _lastResponse;
@@ -122,11 +89,12 @@ public partial class SendDartClient : ISendDart, IDisposable
     {
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            throw new ArgumentException("SendDart: an API key is required, e.g. SendDartClient.Create(\"mb_...\").", nameof(apiKey));
+            throw new ArgumentException(LocaleMessages.Message(options?.Locale, "auth.missingKey", "SendDart: an API key is required, e.g. SendDartClient.Create(\"mb_...\")."), nameof(apiKey));
         }
 
         _apiKey = apiKey;
         options ??= new SendDartClientOptions();
+        _locale = options.Locale;
         _baseUrl = string.IsNullOrEmpty(options.BaseUrl) ? DefaultBaseUrl : options.BaseUrl.TrimEnd('/');
         _timeout = options.Timeout < TimeSpan.Zero ? TimeSpan.Zero : options.Timeout;
         _maxRetries = options.MaxRetries < 0 ? 0 : options.MaxRetries;
@@ -161,6 +129,7 @@ public partial class SendDartClient : ISendDart, IDisposable
     {
         var request = new HttpRequestMessage(method, _baseUrl + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        if (!string.IsNullOrEmpty(_locale)) request.Headers.AcceptLanguage.ParseAdd(_locale);
         request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
         // Sent verbatim: the server trims the value and owns the 1–255 bound
         // (see MaxIdempotencyKeyLength), answering an out-of-range key with
@@ -182,13 +151,13 @@ public partial class SendDartClient : ISendDart, IDisposable
         // Snapshot once: caller mutations during backoff must not change the
         // content associated with the original operation key.
         var json = body is null ? null : JsonSerializer.Serialize(body, SendDartJson.Options);
-        using var response = await SendWithRetriesAsync(
+        using var response = await SendWithRetriesAsync(path,
             () => BuildRequest(method, path, json, idempotencyKey), cancellationToken).ConfigureAwait(false);
 
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            throw CreateError((int)response.StatusCode, text).WithResponse(SendDartResponseInfo.From(response));
+            throw CreateError((int)response.StatusCode, text, _locale).WithResponse(SendDartResponseInfo.From(response));
         }
         try
         {
@@ -213,13 +182,13 @@ public partial class SendDartClient : ISendDart, IDisposable
     /// <summary>For endpoints that stream raw binary bytes (attachment / raw MIME downloads).</summary>
     private async Task<byte[]> RequestBytesAsync(HttpMethod method, string path, CancellationToken cancellationToken)
     {
-        using var response = await SendWithRetriesAsync(
+        using var response = await SendWithRetriesAsync(path,
             () => BuildRequest(method, path, body: null, idempotencyKey: null), cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
             var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            throw CreateError((int)response.StatusCode, text).WithResponse(SendDartResponseInfo.From(response));
+            throw CreateError((int)response.StatusCode, text, _locale).WithResponse(SendDartResponseInfo.From(response));
         }
         return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -227,14 +196,14 @@ public partial class SendDartClient : ISendDart, IDisposable
     /// <summary>For endpoints that return a non-JSON text document (e.g. the DNS records CSV).</summary>
     private async Task<string> RequestTextAsync(HttpMethod method, string path, CancellationToken cancellationToken)
     {
-        using var response = await SendWithRetriesAsync(
+        using var response = await SendWithRetriesAsync(path,
             () => BuildRequest(method, path, body: null, idempotencyKey: null), cancellationToken).ConfigureAwait(false);
 
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             // Errors on these routes still use the JSON envelope, not the document type.
-            throw CreateError((int)response.StatusCode, text).WithResponse(SendDartResponseInfo.From(response));
+            throw CreateError((int)response.StatusCode, text, _locale).WithResponse(SendDartResponseInfo.From(response));
         }
         return text;
     }
@@ -253,7 +222,7 @@ public partial class SendDartClient : ISendDart, IDisposable
     /// with the real wait on <see cref="SendDartException.RateLimit"/>.
     /// </para>
     /// </summary>
-    private async Task<HttpResponseMessage> SendWithRetriesAsync(Func<HttpRequestMessage> requestFactory, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> SendWithRetriesAsync(string path, Func<HttpRequestMessage> requestFactory, CancellationToken cancellationToken)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -265,7 +234,7 @@ public partial class SendDartClient : ISendDart, IDisposable
             {
                 isRead = request.Method == HttpMethod.Get || request.Method == HttpMethod.Head;
                 protectedSend = request.Method == HttpMethod.Post
-                    && KeyedSendPath.IsMatch(request.RequestUri!.AbsolutePath)
+                    && HttpPolicy.KeyedSendPath.IsMatch(path.Split('?', '#')[0])
                     && request.Headers.TryGetValues("Idempotency-Key", out var keys) && keys.Any(key => !string.IsNullOrWhiteSpace(key));
                 var timeout = EffectiveTimeout(_timeout, request.Method, request.RequestUri!.AbsolutePath);
                 if (timeout > TimeSpan.Zero)
@@ -344,8 +313,7 @@ public partial class SendDartClient : ISendDart, IDisposable
                     && reputation.TryGetProperty("retryable", out var retryable)
                     && retryable.ValueKind == JsonValueKind.True);
         }
-        return status != 503 || isRead || protectedSend || error.Name is "service_unavailable"
-            or "sending_service_unavailable" or "sending_configuration_unavailable" or "contacts_busy" or "contacts_timeout";
+        return status != 503 || isRead || protectedSend || HttpPolicy.IsPreApplicationError(error.Name);
     }
 
     /// <summary>
@@ -387,11 +355,12 @@ public partial class SendDartClient : ISendDart, IDisposable
         return TimeSpan.FromSeconds(seconds);
     }
 
-    private static SendDartException CreateError(int httpStatus, string body)
+    private static SendDartException CreateError(int httpStatus, string body, string? locale = null)
     {
         var status = httpStatus;
         var name = "application_error";
-        var message = $"Request failed with status {httpStatus}.";
+        var message = LocaleMessages.Message(locale, "http.failure", $"Request failed with status {httpStatus}.")
+            .Replace("{status}", httpStatus.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Dictionary<string, JsonElement>? extra = null;
         if (!string.IsNullOrEmpty(body))
         {
@@ -408,7 +377,7 @@ public partial class SendDartClient : ISendDart, IDisposable
                         {
                             if (field.Value.ValueKind != JsonValueKind.String) continue;
                             var value = field.Value.GetString();
-                            if (string.IsNullOrEmpty(value)) continue;
+                            if (string.IsNullOrWhiteSpace(value)) continue;
                             if (field.Name == "name") name = value; else message = value;
                         }
                         else extra[field.Name] = field.Value.Clone();
@@ -433,13 +402,13 @@ public partial class SendDartClient : ISendDart, IDisposable
     /// different endpoint. Throws <see cref="SendDartException"/>
     /// <c>validation_error</c> with <c>StatusCode</c> 0 (nothing was sent).
     /// </summary>
-    private static string E(string value)
+    private string E(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
         if (value.Length == 0 || value == "." || value == "..")
         {
             throw new SendDartException(0, "validation_error",
-                $"SendDart: \"{value}\" is not a usable id — a URL path segment cannot be empty, \".\" or \"..\".");
+                LocaleMessages.Message(_locale, "validation.pathId", $"SendDart: \"{value}\" is not a usable id — a URL path segment cannot be empty, \".\" or \"..\"."));
         }
         return Uri.EscapeDataString(value);
     }

@@ -73,20 +73,7 @@ impl ListSuppressionsParams {
         Self::default()
     }
 
-    pub fn with_limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
-    pub fn with_after(mut self, after: impl Into<String>) -> Self {
-        self.after = Some(after.into());
-        self
-    }
-
-    pub fn with_before(mut self, before: impl Into<String>) -> Self {
-        self.before = Some(before.into());
-        self
-    }
+    crate::types::cursor_builders!(both);
 
     pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
         self.origin = Some(origin.into());
@@ -98,15 +85,9 @@ impl ListSuppressionsParams {
         self
     }
 
-    pub fn with_created_after(mut self, created_after: impl Into<String>) -> Self {
-        self.created_after = Some(created_after.into());
-        self
-    }
+    super::message_fields::text_setter!(with_created_after, created_after);
 
-    pub fn with_created_before(mut self, created_before: impl Into<String>) -> Self {
-        self.created_before = Some(created_before.into());
-        self
-    }
+    super::message_fields::text_setter!(with_created_before, created_before);
 
     pub(crate) fn to_query(&self) -> Vec<(&'static str, String)> {
         let mut q = Vec::new();

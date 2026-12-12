@@ -1,9 +1,6 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,15 +12,11 @@ import java.util.Map;
  * {@code contains} | {@code exists}) and an optional campaign-engagement
  * predicate.
  */
-public final class SegmentFilter implements JsonPayload {
-    private final Map<String, Object> body;
+public final class SegmentFilter extends RequestBody {
 
-    private SegmentFilter(Map<String, Object> body) { this.body = body; }
+    private SegmentFilter(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -77,6 +70,6 @@ public final class SegmentFilter implements JsonPayload {
          */
         public Builder clearEngagement() { m.put("engagement", null); return this; }
 
-        public SegmentFilter build() { return new SegmentFilter(new LinkedHashMap<>(m)); }
+        public SegmentFilter build() { return new SegmentFilter(m); }
     }
 }

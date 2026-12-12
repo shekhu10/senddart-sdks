@@ -24,6 +24,7 @@ pub mod inbox_thread_types;
 pub mod inbox_threads;
 pub mod inboxes;
 pub mod logs;
+mod message_fields;
 pub mod polls;
 pub mod reputation;
 pub mod segments;

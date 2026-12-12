@@ -156,22 +156,9 @@ public class InboxThreadSetLabelsOptions
     public IEnumerable<string> Labels { get; set; } = Array.Empty<string>();
 }
 
-/// <summary>
-/// Payload for POST …/threads/:thread_id/emails/:email_id/reply. <c>HtmlBody</c>
-/// or <c>TextBody</c> (or an attachment) is required. Goes to the sender —
-/// everyone with <see cref="ReplyAll"/> — unless <see cref="To"/> is given.
-/// </summary>
-public class InboxThreadReplyOptions
+/// <summary>Editable content and optional copy recipients for inbox messages.</summary>
+public abstract class InboxMessageFields
 {
-    [JsonPropertyName("html")]
-    public string? HtmlBody { get; set; }
-
-    [JsonPropertyName("text")]
-    public string? TextBody { get; set; }
-
-    [JsonPropertyName("to")]
-    public EmailAddressList? To { get; set; }
-
     [JsonPropertyName("cc")]
     public EmailAddressList? Cc { get; set; }
 
@@ -181,11 +168,35 @@ public class InboxThreadReplyOptions
     [JsonPropertyName("subject")]
     public string? Subject { get; set; }
 
-    [JsonPropertyName("reply_all")]
+    [JsonPropertyName("html")]
+    public virtual string? HtmlBody { get; set; }
+
+    [JsonPropertyName("text")]
+    public virtual string? TextBody { get; set; }
+}
+
+/// <summary>
+/// Payload for POST …/threads/:thread_id/emails/:email_id/reply. <c>HtmlBody</c>
+/// or <c>TextBody</c> (or an attachment) is required. Goes to the sender —
+/// everyone with <see cref="ReplyAll"/> — unless <see cref="To"/> is given.
+/// </summary>
+public class InboxThreadReplyOptions : InboxMessageFields
+{
+    // Replies historically serialize the quoted content before the address fields.
+    [JsonPropertyName("html"), JsonPropertyOrder(-2)]
+    public override string? HtmlBody { get => base.HtmlBody; set => base.HtmlBody = value; }
+
+    [JsonPropertyName("text"), JsonPropertyOrder(-2)]
+    public override string? TextBody { get => base.TextBody; set => base.TextBody = value; }
+
+    [JsonPropertyName("to"), JsonPropertyOrder(-1)]
+    public EmailAddressList? To { get; set; }
+
+    [JsonPropertyName("reply_all"), JsonPropertyOrder(1)]
     public bool? ReplyAll { get; set; }
 
     /// <summary>Up to 20 files (<c>Content</c> or <c>Path</c>).</summary>
-    [JsonPropertyName("attachments")]
+    [JsonPropertyName("attachments"), JsonPropertyOrder(1)]
     public List<EmailAttachment>? Attachments { get; set; }
 }
 
@@ -193,27 +204,12 @@ public class InboxThreadReplyOptions
 /// Payload for POST …/threads/:thread_id/emails/:email_id/forward. <see cref="To"/>
 /// is required; the original is quoted and its stored files are attached.
 /// </summary>
-public class InboxThreadForwardOptions
+public class InboxThreadForwardOptions : InboxMessageFields
 {
-    [JsonPropertyName("to")]
+    [JsonPropertyName("to"), JsonPropertyOrder(-1)]
     public EmailAddressList To { get; set; } = new();
 
-    [JsonPropertyName("cc")]
-    public EmailAddressList? Cc { get; set; }
-
-    [JsonPropertyName("bcc")]
-    public EmailAddressList? Bcc { get; set; }
-
-    [JsonPropertyName("subject")]
-    public string? Subject { get; set; }
-
-    [JsonPropertyName("html")]
-    public string? HtmlBody { get; set; }
-
-    [JsonPropertyName("text")]
-    public string? TextBody { get; set; }
-
-    [JsonPropertyName("attachments")]
+    [JsonPropertyName("attachments"), JsonPropertyOrder(1)]
     public List<EmailAttachment>? Attachments { get; set; }
 }
 
@@ -223,34 +219,19 @@ public class InboxThreadForwardOptions
 /// compose needs <see cref="EmailId"/>. Attachments take base64
 /// <c>Content</c>, never <c>Path</c>.
 /// </summary>
-public class InboxDraftCreateOptions
+public class InboxDraftCreateOptions : InboxMessageFields
 {
-    [JsonPropertyName("mode")]
+    [JsonPropertyName("mode"), JsonPropertyOrder(-1)]
     public string? Mode { get; set; }
 
     /// <summary>The thread email being answered.</summary>
-    [JsonPropertyName("email_id")]
+    [JsonPropertyName("email_id"), JsonPropertyOrder(-1)]
     public string? EmailId { get; set; }
 
-    [JsonPropertyName("to")]
+    [JsonPropertyName("to"), JsonPropertyOrder(-1)]
     public EmailAddressList? To { get; set; }
 
-    [JsonPropertyName("cc")]
-    public EmailAddressList? Cc { get; set; }
-
-    [JsonPropertyName("bcc")]
-    public EmailAddressList? Bcc { get; set; }
-
-    [JsonPropertyName("subject")]
-    public string? Subject { get; set; }
-
-    [JsonPropertyName("html")]
-    public string? HtmlBody { get; set; }
-
-    [JsonPropertyName("text")]
-    public string? TextBody { get; set; }
-
-    [JsonPropertyName("attachments")]
+    [JsonPropertyName("attachments"), JsonPropertyOrder(1)]
     public List<EmailAttachment>? Attachments { get; set; }
 }
 
@@ -260,25 +241,10 @@ public class InboxDraftListOptions : PaginationOptions
 }
 
 /// <summary>Payload for PATCH /inboxes/:id/drafts/:draft_id — at least one field.</summary>
-public class InboxDraftUpdateOptions
+public class InboxDraftUpdateOptions : InboxMessageFields
 {
-    [JsonPropertyName("to")]
+    [JsonPropertyName("to"), JsonPropertyOrder(-1)]
     public EmailAddressList? To { get; set; }
-
-    [JsonPropertyName("cc")]
-    public EmailAddressList? Cc { get; set; }
-
-    [JsonPropertyName("bcc")]
-    public EmailAddressList? Bcc { get; set; }
-
-    [JsonPropertyName("subject")]
-    public string? Subject { get; set; }
-
-    [JsonPropertyName("html")]
-    public string? HtmlBody { get; set; }
-
-    [JsonPropertyName("text")]
-    public string? TextBody { get; set; }
 }
 
 /// <summary>

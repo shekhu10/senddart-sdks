@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SendDart\Resources;
 
-use SendDart\Client;
 
 /**
  * Campaigns — bulk sends to a domain's contact pool (or a segment of it).
@@ -45,7 +44,7 @@ class Campaigns extends Resource
      */
     public function get(string $id): array
     {
-        return $this->client->request('GET', '/campaigns/' . Client::e($id));
+        return $this->client->request('GET', '/campaigns/' . $this->client->pathSegment($id));
     }
 
     /**
@@ -72,7 +71,7 @@ class Campaigns extends Resource
      */
     public function update(string $id, array $payload): array
     {
-        return $this->client->request('PATCH', '/campaigns/' . Client::e($id), $payload);
+        return $this->client->request('PATCH', '/campaigns/' . $this->client->pathSegment($id), $payload);
     }
 
     /**
@@ -105,7 +104,7 @@ class Campaigns extends Resource
      */
     public function send(string $id, array $payload = [], array $options = []): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/send', $payload, $options);
+        return $this->client->request('POST', '/campaigns/' . $this->client->pathSegment($id) . '/send', $payload, $options);
     }
 
     /**
@@ -125,13 +124,13 @@ class Campaigns extends Resource
      */
     public function cancel(string $id): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/cancel');
+        return $this->client->request('POST', '/campaigns/' . $this->client->pathSegment($id) . '/cancel');
     }
 
     /** Per-campaign analytics (counts, engagement rates, top 50 links). GET /campaigns/:id/stats */
     public function stats(string $id): array
     {
-        return $this->client->request('GET', '/campaigns/' . Client::e($id) . '/stats');
+        return $this->client->request('GET', '/campaigns/' . $this->client->pathSegment($id) . '/stats');
     }
 
     /**
@@ -141,13 +140,13 @@ class Campaigns extends Resource
      */
     public function engagement(string $id): array
     {
-        return $this->client->request('GET', '/campaigns/' . Client::e($id) . '/engagement');
+        return $this->client->request('GET', '/campaigns/' . $this->client->pathSegment($id) . '/engagement');
     }
 
     /** A/B winner evaluation for an A/B campaign. GET /campaigns/:id/ab */
     public function ab(string $id): array
     {
-        return $this->client->request('GET', '/campaigns/' . Client::e($id) . '/ab');
+        return $this->client->request('GET', '/campaigns/' . $this->client->pathSegment($id) . '/ab');
     }
 
     /**
@@ -158,7 +157,7 @@ class Campaigns extends Resource
      */
     public function duplicate(string $id): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/duplicate');
+        return $this->client->request('POST', '/campaigns/' . $this->client->pathSegment($id) . '/duplicate');
     }
 
     /**
@@ -176,7 +175,7 @@ class Campaigns extends Resource
      */
     public function test(string $id, array $payload, array $options = []): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/test', $payload, $options);
+        return $this->client->request('POST', '/campaigns/' . $this->client->pathSegment($id) . '/test', $payload, $options);
     }
 
     /**
@@ -187,7 +186,7 @@ class Campaigns extends Resource
      */
     public function saveAsTemplate(string $id): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/template');
+        return $this->client->request('POST', '/campaigns/' . $this->client->pathSegment($id) . '/template');
     }
 
     /**
@@ -209,7 +208,7 @@ class Campaigns extends Resource
      */
     public function continueSending(string $id, array $options = []): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/continue', null, $options);
+        return $this->client->request('POST', '/campaigns/' . $this->client->pathSegment($id) . '/continue', null, $options);
     }
 
     /**
@@ -221,7 +220,7 @@ class Campaigns extends Resource
      */
     public function bouncedContacts(string $id): array
     {
-        return $this->client->request('GET', '/campaigns/' . Client::e($id) . '/bounced-contacts');
+        return $this->client->request('GET', '/campaigns/' . $this->client->pathSegment($id) . '/bounced-contacts');
     }
 
     /**
@@ -238,7 +237,7 @@ class Campaigns extends Resource
      */
     public function removeBouncedContacts(string $id, array $payload): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/bounced-contacts', $payload);
+        return $this->client->request('POST', '/campaigns/' . $this->client->pathSegment($id) . '/bounced-contacts', $payload);
     }
 
     /**
@@ -257,7 +256,7 @@ class Campaigns extends Resource
      */
     public function batches(string $id): array
     {
-        return $this->client->request('GET', '/campaigns/' . Client::e($id) . '/batches');
+        return $this->client->request('GET', '/campaigns/' . $this->client->pathSegment($id) . '/batches');
     }
 
     /**
@@ -282,7 +281,7 @@ class Campaigns extends Resource
      */
     public function createFollowup(string $id, array $payload, array $options = []): array
     {
-        return $this->client->request('POST', '/campaigns/' . Client::e($id) . '/followups', $payload, $options);
+        return $this->client->request('POST', '/campaigns/' . $this->client->pathSegment($id) . '/followups', $payload, $options);
     }
 
     /**
@@ -301,7 +300,7 @@ class Campaigns extends Resource
     {
         return $this->client->request(
             'GET',
-            '/campaigns/' . Client::e($id) . '/followups/' . Client::e($followupId)
+            '/campaigns/' . $this->client->pathSegment($id) . '/followups/' . $this->client->pathSegment($followupId)
         );
     }
 
@@ -319,7 +318,7 @@ class Campaigns extends Resource
     {
         return $this->client->request(
             'PATCH',
-            '/campaigns/' . Client::e($id) . '/followups/' . Client::e($followupId),
+            '/campaigns/' . $this->client->pathSegment($id) . '/followups/' . $this->client->pathSegment($followupId),
             $payload
         );
     }
@@ -335,7 +334,7 @@ class Campaigns extends Resource
     {
         return $this->client->request(
             'DELETE',
-            '/campaigns/' . Client::e($id) . '/followups/' . Client::e($followupId)
+            '/campaigns/' . $this->client->pathSegment($id) . '/followups/' . $this->client->pathSegment($followupId)
         );
     }
 
@@ -355,7 +354,7 @@ class Campaigns extends Resource
     {
         return $this->client->request(
             'POST',
-            '/campaigns/' . Client::e($id) . '/followups/' . Client::e($followupId) . '/retry'
+            '/campaigns/' . $this->client->pathSegment($id) . '/followups/' . $this->client->pathSegment($followupId) . '/retry'
         );
     }
 
@@ -377,7 +376,7 @@ class Campaigns extends Resource
     {
         return $this->client->request(
             'GET',
-            '/campaigns/' . Client::e($id) . '/recipients' . $this->listQuery($params, ['type', 'limit', 'after'])
+            '/campaigns/' . $this->client->pathSegment($id) . '/recipients' . $this->listQuery($params, ['type', 'limit', 'after'])
         );
     }
 
@@ -392,13 +391,13 @@ class Campaigns extends Resource
     {
         return $this->client->request(
             'GET',
-            '/campaigns/' . Client::e($id) . '/clicked-links' . $this->listQuery($params, ['limit'])
+            '/campaigns/' . $this->client->pathSegment($id) . '/clicked-links' . $this->listQuery($params, ['limit'])
         );
     }
 
     /** Delete a campaign. DELETE /campaigns/:id */
     public function remove(string $id): array
     {
-        return $this->client->request('DELETE', '/campaigns/' . Client::e($id));
+        return $this->client->request('DELETE', '/campaigns/' . $this->client->pathSegment($id));
     }
 }

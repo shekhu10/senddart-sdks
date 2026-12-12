@@ -21,6 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
       - run: node scripts/check-versions.mjs
+      - run: node scripts/generate-http-policy.mjs --check
 
   npm:
     runs-on: ubuntu-latest

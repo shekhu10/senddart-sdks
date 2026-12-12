@@ -1,10 +1,7 @@
 package com.senddart.requests;
 
-import com.senddart.json.JsonPayload;
-
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,15 +20,11 @@ import java.util.Map;
  * ({@code rate_limit_exceeded} 429) and spends AI credits
  * ({@code ai_credits_exceeded} 429).
  */
-public final class AutomationAiRequest implements JsonPayload {
-    private final Map<String, Object> body;
+public final class AutomationAiRequest extends RequestBody {
 
-    private AutomationAiRequest(Map<String, Object> body) { this.body = body; }
+    private AutomationAiRequest(Map<String, Object> body) { super(body); }
 
     public static Builder builder() { return new Builder(); }
-
-    @Override
-    public Map<String, Object> toMap() { return Collections.unmodifiableMap(body); }
 
     public static final class Builder {
         private final Map<String, Object> m = new LinkedHashMap<>();
@@ -80,6 +73,6 @@ public final class AutomationAiRequest implements JsonPayload {
             return this;
         }
 
-        public AutomationAiRequest build() { return new AutomationAiRequest(new LinkedHashMap<>(m)); }
+        public AutomationAiRequest build() { return new AutomationAiRequest(m); }
     }
 }

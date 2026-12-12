@@ -17,6 +17,6 @@ public final class Polls extends Resource {
 
     /** The aggregated answer breakdown for one email. {@code GET /polls/:emailId} */
     public SendDartResponse get(String emailId) {
-        return api.request("GET", "/polls/" + enc(emailId));
+        return api.request("GET", "/polls/" + api.pathSegment(emailId));
     }
 }

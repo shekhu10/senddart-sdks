@@ -15,19 +15,19 @@ public partial class SendDartClient
     [Obsolete("Use the BatchEmailMessage overload — batch items reject attachments and scheduled_at (send those individually via EmailSendAsync), which BatchEmailMessage enforces at compile time.")]
     public async Task<List<EmailCreated>> EmailBatchAsync(IEnumerable<EmailMessage> messages, string? idempotencyKey = null, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(messages);
-        var payload = messages as IList<EmailMessage> ?? messages.ToList();
-        var response = await RequestAsync<BatchSendResponse>(HttpMethod.Post, "/emails/batch", payload, idempotencyKey, cancellationToken).ConfigureAwait(false);
-        return response.Data;
+        return (await SendBatchAsync(messages, idempotencyKey, cancellationToken).ConfigureAwait(false)).Data;
     }
 
     public async Task<List<EmailCreated>> EmailBatchAsync(IEnumerable<BatchEmailMessage> messages, string? idempotencyKey = null, CancellationToken cancellationToken = default)
         => (await EmailBatchSendAsync(messages, idempotencyKey, cancellationToken).ConfigureAwait(false)).Data;
 
     public Task<BatchSendResponse> EmailBatchSendAsync(IEnumerable<BatchEmailMessage> messages, string? idempotencyKey = null, CancellationToken cancellationToken = default)
+        => SendBatchAsync(messages, idempotencyKey, cancellationToken);
+
+    private Task<BatchSendResponse> SendBatchAsync<T>(IEnumerable<T> messages, string? idempotencyKey, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(messages);
-        var payload = messages as IList<BatchEmailMessage> ?? messages.ToList();
+        var payload = messages as IList<T> ?? messages.ToList();
         return RequestAsync<BatchSendResponse>(HttpMethod.Post, "/emails/batch", payload, idempotencyKey, cancellationToken);
     }
 
